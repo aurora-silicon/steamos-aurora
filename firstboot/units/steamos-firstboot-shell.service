@@ -1,0 +1,15 @@
+# Development images only: a root shell on the console once the check has run.
+[Unit]
+Description=Development shell for the SteamOS first-boot installer
+After=steamos-firstboot.service
+ConditionPathExists=/usr/lib/steamos-aurora/debug
+
+[Service]
+ExecStart=/bin/bash -l
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+Restart=always
+

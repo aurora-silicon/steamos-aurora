@@ -1,0 +1,7 @@
+# Pinned sources the image build fetches and checks. Same pins as
+# alarm-aurora's sources.json (aurora-firstboot) at d1ca870.
+AURORA_PLATFORM_URL=https://codeload.github.com/aurora-silicon/aurora-platform/tar.gz/ddf5285e116b3551ed2b025112f86effaadf299d
+AURORA_PLATFORM_SHA256=fd6d1f03a1d64709611a600d885f5857ec71f3e2f6f2a3eead76d06733dfd644
+AURORA_PLATFORM_ROOT=aurora-platform-ddf5285e116b3551ed2b025112f86effaadf299d
+CTXR_STAGE2_URL=https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/d1ca8707075ee761f3c6652dc248e72527c437a3/scripts/prepare-ctxr-stage2.py
+CTXR_STAGE2_SHA256=5be8967b0588b186cacf8a042290ac2ed29015c62e8ffd4d6e821031121436f6

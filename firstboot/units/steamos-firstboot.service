@@ -1,0 +1,11 @@
+[Unit]
+Description=Check this Mac for the SteamOS installation
+After=basic.target aurora-vendor-firmware.service systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/steamos-aurora/firstboot
+StandardOutput=journal+console
+StandardError=journal+console

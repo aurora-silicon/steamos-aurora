@@ -1,0 +1,6 @@
+[Unit]
+Description=SteamOS first-boot installer
+Requires=basic.target
+Wants=aurora-vendor-firmware.service steamos-firstboot.service steamos-firstboot-shell.service
+After=basic.target
+AllowIsolate=yes

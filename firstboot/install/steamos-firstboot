@@ -1,0 +1,20 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The SteamOS first-boot installer in the systemd initramfs. It boots into
+# steamos-firstboot.target (rd.systemd.unit=) and never mounts a root.
+build() {
+  local binary unit
+  map add_module ext4 vfat btrfs nls_cp437? nls_iso8859-1? apple_wdt?
+  for binary in bash blkid lsblk findmnt mount umount sfdisk mkdir cat ls grep awk sed tr \
+    head cut date sync tee dmesg udevadm iw ip uname sha256sum sort cp less; do
+    add_binary "$(command -v "$binary")"
+  done
+  add_full_dir /usr/lib/steamos-aurora
+  for unit in steamos-firstboot.target steamos-firstboot.service steamos-firstboot-shell.service; do
+    add_file "/usr/lib/steamos-aurora/units/$unit" "/usr/lib/systemd/system/$unit"
+  done
+}
+
+help() {
+  echo 'SteamOS first-boot installer: boots into steamos-firstboot.target.'
+}

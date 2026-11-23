@@ -1,0 +1,140 @@
+#!/bin/bash
+# Build the SteamOS first-boot image: the filesystems bundle the Aurora
+# installer's assemble-distribution-payload.py turns into a payload.
+#
+# usage: build-image OUTPUT_DIR
+#
+# Runs without root: it re-executes itself in a user namespace mapped to the
+# account's subordinate IDs, so packages keep their real file ownership.
+# STEAMOS_AURORA_DEBUG=0 leaves out the development shell (default 1).
+set -euo pipefail
+trap 'echo "build-image failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+out=$(realpath -m "${1:?output directory required}")
+debug=${STEAMOS_AURORA_DEBUG:-1}
+[[ $debug == 0 || $debug == 1 ]] || { echo "STEAMOS_AURORA_DEBUG must be 0 or 1" >&2; exit 2; }
+
+if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
+  [[ $(uname -m) == aarch64 ]] || { echo "build-image runs on aarch64" >&2; exit 2; }
+  [[ ! -e $out ]] || { echo "$out exists; use a new output directory" >&2; exit 2; }
+  mkdir -p "$out"
+  export STEAMOS_AURORA_IN_NAMESPACE=1
+  exec unshare --map-auto --map-root-user --mount --pid --fork --kill-child "$0" "$@"
+fi
+
+source "$root/image/sources"
+work=$out/work
+sysroot=$work/root
+bundle=$out/bundle
+mkdir -p "$sysroot"/{dev,proc,sys,run,etc/pacman.d,var/lib/pacman} "$work/cache" "$work/src" "$bundle"
+mount --rbind /dev "$sysroot/dev"
+mount -t proc proc "$sysroot/proc"
+mount --rbind /sys "$sysroot/sys"
+mount -t tmpfs tmpfs "$sysroot/run"
+cp /etc/resolv.conf "$sysroot/etc/resolv.conf"
+
+# Pinned Aurora tools: Stage 2 splitting and the startup-disk-only GRUB.
+fetch() {
+  local url=$1 sha=$2 path=$3
+  curl -sSfL --proto '=https' -o "$path" "$url"
+  echo "$sha  $path" | sha256sum -c --quiet -
+}
+fetch "$AURORA_PLATFORM_URL" "$AURORA_PLATFORM_SHA256" "$work/src/aurora-platform.tar.gz"
+tar -xzf "$work/src/aurora-platform.tar.gz" -C "$work/src"
+platform=$work/src/$AURORA_PLATFORM_ROOT
+fetch "$CTXR_STAGE2_URL" "$CTXR_STAGE2_SHA256" "$work/src/prepare-ctxr-stage2.py"
+
+# Packages, verified against the repositories' keys.
+gpg=$sysroot/etc/pacman.d/gnupg
+# shortcut: the repository keys come from this machine's installed keyrings;
+# pin them in this repository, as alarm-aurora does, before a release build.
+pacman-key --gpgdir "$gpg" --init > /dev/null 2>&1
+pacman-key --gpgdir "$gpg" --populate archlinuxarm asahi-alarm aurora > /dev/null 2>&1
+mapfile -t packages < <(grep -v '^#' "$root/image/packages" | grep .)
+pacman --root "$sysroot" --dbpath "$sysroot/var/lib/pacman" --config "$root/image/pacman.conf" \
+  --cachedir "$work/cache" --gpgdir "$gpg" --noconfirm -Sy "${packages[@]}"
+chroot "$sysroot" pacman -Q > "$bundle/packages.txt"
+kernels=("$sysroot"/usr/lib/modules/*/vmlinuz)
+(( ${#kernels[@]} == 1 )) || { echo "expected exactly one kernel" >&2; exit 1; }
+kernel=$(basename "$(dirname "${kernels[0]}")")
+
+# Identities the installer and the first boot both rely on.
+boot_uuid=$(cat /proc/sys/kernel/random/uuid)
+root_uuid=$(cat /proc/sys/kernel/random/uuid)
+volume_id=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n' | tr a-f A-F)
+efi_uuid=${volume_id:0:4}-${volume_id:4:4}
+version=$(date -u +%Y%m%d%H%M)-$(git -C "$root" rev-parse --short=12 HEAD)
+
+# The first-boot installer and its initramfs.
+lib=$sysroot/usr/lib/steamos-aurora
+install -Dm755 "$root/firstboot/firstboot" "$lib/firstboot"
+install -Dm644 -t "$lib/units" "$root"/firstboot/units/*
+install -Dm644 "$root/firstboot/install/steamos-firstboot" "$sysroot/usr/lib/initcpio/install/steamos-firstboot"
+printf 'IMAGE_VERSION=%s\nBOOT_UUID=%s\nROOT_UUID=%s\n' "$version" "$boot_uuid" "$root_uuid" > "$lib/layout"
+if (( debug )); then echo "development image" > "$lib/debug"; fi
+install -Dm644 "$root/firstboot/mkinitcpio.conf" "$sysroot/etc/steamos-aurora/mkinitcpio.conf"
+mkdir -p "$sysroot/boot/efi/EFI/BOOT" "$sysroot/boot/grub"
+chroot "$sysroot" mkinitcpio -k "$kernel" -c /etc/steamos-aurora/mkinitcpio.conf \
+  -g /boot/initramfs-steamos-firstboot.img
+chroot "$sysroot" lsinitcpio -a /boot/initramfs-steamos-firstboot.img > "$bundle/initramfs.txt"
+chroot "$sysroot" lsinitcpio /boot/initramfs-steamos-firstboot.img > "$work/initramfs-files.txt"
+grep -q 'usr/lib/systemd/system/steamos-firstboot.target' "$work/initramfs-files.txt"
+grep -q 'aurora-vendor-firmware.service' "$work/initramfs-files.txt"
+install -m644 "${kernels[0]}" "$sysroot/boot/vmlinuz-linux-aurora"
+
+# GRUB: its core finds Boot by UUID on the startup disk only, then reads this.
+cat > "$sysroot/boot/grub/grub.cfg" <<EOF
+set timeout=0
+echo "Starting the SteamOS installer ($version)"
+linux /vmlinuz-linux-aurora rd.systemd.unit=steamos-firstboot.target console=tty0 loglevel=4
+initrd /initramfs-steamos-firstboot.img
+boot
+EOF
+cp -r "$sysroot/usr/lib/grub/arm64-efi" "$sysroot/boot/grub/"
+: > "$sysroot/boot/efi/EFI/BOOT/BOOTAA64.EFI"
+python3 "$platform/images/harden-grub.py" "$sysroot" --flavor arch \
+  --boot-uuid "$boot_uuid" --efi-uuid "$efi_uuid"
+[[ -s $sysroot/boot/efi/EFI/BOOT/BOOTAA64.EFI && -s $sysroot/boot/efi/EFI/BOOT/grub.cfg ]]
+
+# Stage 2 for every Mac: aura, every board's device trees and U-Boot. In the C
+# locale a board's main tree sorts last, which is the one aura boots.
+mkdir -p "$sysroot/boot/efi/m1n1"
+LC_ALL=C AURORA_DEVICE_TREE_COMPATIBLE=/nonexistent chroot "$sysroot" update-m1n1 /boot/efi/m1n1/boot.bin
+esp=$bundle/esp
+cp -a "$sysroot/boot/efi" "$esp"
+install -Dm644 "$sysroot/usr/share/aura/stage1/aura-raw.bin" "$esp/aurora/stage1.bin"
+install -Dm644 "$sysroot/usr/share/aura/stage1/aura-boot.macho" "$esp/aurora/stage1.macho"
+python3 "$platform/images/prepare-stage2.py" --combined "$esp/m1n1/boot.bin" \
+  --aura "$sysroot/usr/lib/asahi-boot/m1n1.bin" --output "$esp/m1n1" --manifest "$bundle/stage2.json"
+if [[ -e $sysroot/usr/share/aura/monitor-free ]]; then
+  python3 "$work/src/prepare-ctxr-stage2.py" "$esp/m1n1"
+fi
+
+# Boot: kernel, initramfs and GRUB's configuration. Root: the placeholder the
+# first boot replaces with SteamOS's partitions.
+cp -a "$sysroot/boot" "$work/bootfs"
+rm -r -- "$work/bootfs/efi"
+truncate -s 1G "$bundle/boot.img"
+mke2fs -q -F -t ext4 -b 4096 -L AURORA_BOOT -U "$boot_uuid" -d "$work/bootfs" "$bundle/boot.img"
+mkdir -p "$work/placeholder"
+printf 'SteamOS (unofficial, Aurora): this partition is replaced on first boot.\n' > "$work/placeholder/README"
+truncate -s 16M "$bundle/root.img"
+mke2fs -q -F -t ext4 -b 4096 -L STEAMOS_PLACEHOLDER -U "$root_uuid" -d "$work/placeholder" "$bundle/root.img"
+
+python3 - "$bundle" "$boot_uuid" "$root_uuid" "$efi_uuid" "$volume_id" "$version" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+images = {}
+for name in ('boot.img', 'root.img'):
+    with (out / name).open('rb') as stream:
+        images[name] = {'bytes': (out / name).stat().st_size,
+                        'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
+(out / 'image.json').write_text(json.dumps({
+    'schema': 1, 'installation_profile': 'steamos-gamemode', 'layout_kind': 'steamos-ab-v1',
+    'boot_uuid': sys.argv[2], 'root_uuid': sys.argv[3], 'efi_uuid': sys.argv[4],
+    'efi_volume_id': sys.argv[5], 'efi_bytes': 536870912, 'image_version': sys.argv[6],
+    'images': images}, indent=2) + '\n')
+PY
+echo "First-boot image $version (kernel $kernel) in $bundle"
