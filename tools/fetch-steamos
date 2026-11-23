@@ -1,0 +1,32 @@
+#!/bin/bash
+# Fetch one SteamOS for ARM release from Valve, verify it against the pinned
+# Valve CA and rebuild its root filesystem image, for building and testing the
+# hardware layer on a development machine. The first-boot installer does the
+# same onto the Mac's own partition.
+#
+# usage: fetch-steamos RELEASE OUTPUT_DIR
+#   RELEASE names a file in releases/ (for example 0.4.5).
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+source "$root/lib/valve-bundle.sh"
+
+(( $# == 2 )) || valve_die "usage: fetch-steamos RELEASE OUTPUT_DIR"
+release="$root/releases/$1"
+out=$2
+[[ -f $release ]] || valve_die "unknown release $1"
+source "$release"
+[[ $BUNDLE_URL =~ $VALVE_HOSTS_RE && $STORE_URL =~ $VALVE_HOSTS_RE ]] \
+  || valve_die "release $1 does not name Valve hosts"
+mkdir -p "$out"
+bundle="$out/${BUNDLE_URL##*/}"
+[[ -f $bundle ]] || curl -sSfL --proto '=https' -o "$bundle.part" "$BUNDLE_URL"
+[[ -f $bundle ]] || mv "$bundle.part" "$bundle"
+valve_split "$bundle" "$out"
+valve_verify "$out" "$root/keys/valve-steamos-ca.pem"
+rm -rf "$out/bundle"
+valve_unpack "$out"
+[[ $(valve_manifest "$out" update.version) == "$BUILD_ID" ]] \
+  || valve_die "bundle is not build $BUILD_ID"
+valve_extract "$out" "$STORE_URL" "$out/rootfs.img"
+echo "SteamOS $1 (build $BUILD_ID) verified and rebuilt at $out/rootfs.img"
