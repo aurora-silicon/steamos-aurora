@@ -1,0 +1,136 @@
+#!/bin/bash
+# On macOS: build an ad-hoc signed developer Aurora Installer that offers the
+# SteamOS profile and installs a local payload, trusting a throwaway test key.
+# Nothing here uses or needs the production catalog key, and nothing is
+# published. Bash 3.2 compatible (macOS's /bin/bash).
+#
+# usage: macos-developer-build INSTALLER_CHECKOUT PAYLOAD_DIR OUTPUT_DIR
+#   INSTALLER_CHECKOUT  aurora-installer at a revision that knows steamos-gamemode
+#   PAYLOAD_DIR         tools/assemble-payload output: the payload zip and
+#                       installer-data-steamos-gamemode.json
+#   OUTPUT_DIR          new directory: the test key, catalogs, app and .pkg
+#
+# Needs Xcode, python3, git, curl and OpenSSL 3 first on PATH (Homebrew
+# openssl@3: PATH="/opt/homebrew/opt/openssl@3/bin:$PATH").
+set -euo pipefail
+
+fail() { echo "macos-developer-build: $*" >&2; exit 1; }
+(( $# == 3 )) || fail "usage: macos-developer-build INSTALLER_CHECKOUT PAYLOAD_DIR OUTPUT_DIR"
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "runs on an Apple silicon Mac in macOS"
+openssl version | grep -qE '^OpenSSL [3-9]' || fail "put OpenSSL 3 or later first on PATH (brew install openssl@3)"
+installer=$(cd "$1" && pwd -P)
+payload_dir=$(cd "$2" && pwd -P)
+[[ ! -e $3 ]] || fail "$3 exists; use a new output directory"
+mkdir -p "$3"
+out=$(cd "$3" && pwd -P)
+work=$out/work
+mkdir -p "$work/Profiles"
+metadata=$payload_dir/installer-data-steamos-gamemode.json
+[[ -f $metadata ]] || fail "no installer-data-steamos-gamemode.json in $payload_dir"
+payload=$(python3 -I -c 'import json, sys
+t = [o for o in json.load(open(sys.argv[1]))["os_list"] if o.get("omarchy_target") == "apple-silicon-full-os"]
+print(t[0]["package"])' "$metadata")
+[[ -f $payload_dir/$payload ]] || fail "missing $payload"
+grep -q steamos-gamemode "$installer/macOS/scripts/prepare-distribution-release.py" \
+  || fail "$installer does not know the SteamOS profile"
+
+# The throwaway trust root. It never leaves this directory.
+openssl genpkey -algorithm ED25519 -out "$work/test-key.pem"
+chmod 600 "$work/test-key.pem"
+openssl pkey -in "$work/test-key.pem" -pubout -outform DER | tail -c 32 > "$work/trust-root.ed25519.pub"
+fingerprint="sha256:$(shasum -a 256 "$work/trust-root.ed25519.pub" | awk '{print $1}')"
+sign() { openssl pkeyutl -sign -inkey "$work/test-key.pem" -rawin -in "$1" -out "$1.sig"; }
+
+# The nine standard profiles: their current catalogs, byte for byte, signed
+# with the test key. Pinned to one aurora-distributions commit.
+distributions=$(curl -sSfL --proto '=https' https://api.github.com/repos/aurora-silicon/aurora-distributions/commits/main \
+  | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["sha"])')
+echo "Standard profiles from aurora-distributions $distributions"
+raw=https://raw.githubusercontent.com/aurora-silicon/aurora-distributions/$distributions/site/installer/Profiles
+descriptor() {
+  # release.json with the test trust root; SteamOS gets its own channel URLs.
+  python3 -I - "$1" "$2" "$fingerprint" <<'PY'
+import json, sys
+path, profile, fingerprint = sys.argv[1:]
+document = json.load(open(path))
+document["trust_root_fingerprint"] = fingerprint
+if profile == "steamos-gamemode":
+    for channel in document["channels"].values():
+        channel["catalog_url"] = channel["catalog_url"].replace("/Profiles/fedora-kde/", "/Profiles/steamos-gamemode/")
+json.dump(document, open(path, "w"), indent=2)
+open(path, "a").write("\n")
+PY
+}
+for distribution in fedora arch nixos; do
+  for desktop in kde gnome minimal; do
+    profile=$distribution-$desktop
+    directory=$work/Profiles/$profile
+    mkdir -p "$directory"
+    curl -sSfL --proto '=https' -o "$directory/catalog.json" "$raw/$profile/catalog.json"
+    curl -sSfL --proto '=https' -o "$directory/release.json" "$raw/$profile/release.json"
+    descriptor "$directory/release.json" "$profile"
+    cp "$work/trust-root.ed25519.pub" "$directory/"
+    sign "$directory/catalog.json"
+  done
+done
+
+# The SteamOS catalog for the local payload, from the installer's own
+# generator. The base URL is never fetched: the local payload test build reads
+# the cache below and never falls back to a download.
+steamos=$work/Profiles/steamos-gamemode
+mkdir -p "$steamos" "$work/assets"
+cp "$payload_dir/$payload" "$metadata" "$work/assets/"
+python3 -I - "$work/Profiles/fedora-kde/catalog.json" "$installer/macOS/scripts/supported-models.json" \
+  "$payload" "$(git -C "$installer" rev-parse HEAD)" "$work/catalog-inputs.json" <<'PY'
+import json, sys
+catalog, models, payload, revision, output = sys.argv[1:]
+model = json.load(open(catalog))["models"][0]
+identifiers = json.load(open(models))
+identifiers = identifiers.get("supported", identifiers) if isinstance(identifiers, dict) else identifiers
+installer = json.load(open(catalog))["installer"]
+json.dump({
+    "schema_version": 5, "installation_profile": "steamos-gamemode",
+    "payload_name": payload, "metadata_name": "installer-data-steamos-gamemode.json",
+    "evidence_revision": "steamos-developer-test",
+    "asahi_installer_tag": model["asahiInstallerTag"],
+    "asahi_installer_revision": model["asahiInstallerRevision"],
+    "asahi_installer_data_revision": model["asahiInstallerDataRevision"],
+    "downstream_revision": revision, "device_identifiers": identifiers,
+    "installer": {"minimum_version": installer["minimumVersion"],
+                  "latest_version": installer["latestVersion"],
+                  "download_url": installer["downloadURL"]},
+}, open(output, "w"), indent=2)
+PY
+python3 "$installer/macOS/scripts/make-unsigned-catalog.py" --base-url https://aurorasilicon.org/steamos-aurora/local-test \
+  --assets-dir "$work/assets" --inputs "$work/catalog-inputs.json" --output "$steamos/catalog.json"
+cp "$work/Profiles/fedora-kde/release.json" "$steamos/release.json"
+descriptor "$steamos/release.json" steamos-gamemode
+cp "$work/trust-root.ed25519.pub" "$steamos/"
+sign "$steamos/catalog.json"
+
+# A copy of the installer that trusts the test key. The checkout stays as it is.
+mkdir "$work/installer"
+(cd "$installer" && git archive HEAD) | tar -x -C "$work/installer"
+cp "$work/trust-root.ed25519.pub" "$work/installer/macOS/Release/trust-root.ed25519.pub"
+cd "$work/installer/macOS"
+export AURORA_ENABLE_STEAMOS=1 AURORA_DEVELOPER_BUILD=1 AURORA_LOCAL_PAYLOAD_TEST_BUILD=1
+python3 scripts/prepare-distribution-release.py --profiles "$work/Profiles" --output "$work/release" --sealed
+bash Packaging/build-app.sh "$work/release" "$out/app"
+bash Packaging/build-developer-pkg.sh "$out/app/Aurora Installer.app" "$out/Aurora-Installer-SteamOS-developer.pkg"
+
+# The local payload cache the test build reads, addressed by digest.
+cache=/Users/Shared/AuroraInstallerTestPayloads
+for file in "$payload_dir/$payload" "$metadata"; do
+  digest=$(shasum -a 256 "$file" | awk '{print $1}')
+  mkdir -p "$cache/$digest"
+  cp "$file" "$cache/$digest/$(basename "$file")"
+done
+
+cat <<EOF
+
+Built $out/Aurora-Installer-SteamOS-developer.pkg (ad-hoc signed, trusts only
+the test key in $work). The SteamOS payload is seeded in $cache.
+
+Install it with:  sudo installer -pkg "$out/Aurora-Installer-SteamOS-developer.pkg" -target /
+Then open Aurora Installer, choose SteamOS (unofficial, Aurora) and install.
+EOF
