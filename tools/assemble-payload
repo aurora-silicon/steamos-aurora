@@ -1,0 +1,46 @@
+#!/bin/bash
+# Turn a first-boot image bundle into the installer payload and metadata, with
+# the Aurora installer's own assembler, as aurora-distributions' CI does.
+#
+# usage: assemble-payload INSTALLER_CHECKOUT BUNDLE OUTPUT_DIR
+#   INSTALLER_CHECKOUT is an aurora-installer tree that knows steamos-gamemode.
+set -euo pipefail
+
+installer=$(realpath "${1:?aurora-installer checkout required}")
+bundle=$(realpath "${2:?image bundle required}")
+out=$(realpath -m "${3:?new output directory required}")
+[[ -f $installer/macOS/scripts/assemble-distribution-payload.py && -f $bundle/image.json ]] \
+  || { echo "not an installer checkout and an image bundle" >&2; exit 2; }
+[[ ! -e $out ]] || { echo "$out exists" >&2; exit 2; }
+
+# The native Recovery template, signed by the installer's release key.
+base=https://github.com/aurora-silicon/aurora-installer/releases/download/native-runtime-v0.9.2-aurora.14
+name=aurora-recovery-template-alpha1.tar.gz
+runtime=$(mktemp -d)
+trap 'rm -r -- "$runtime"' EXIT
+curl -sSfL --proto '=https' -o "$runtime/manifest.json" "$base/runtime-manifest.json"
+curl -sSfL --proto '=https' -o "$runtime/manifest.json.sig" "$base/runtime-manifest.json.sig"
+python3 -I - "$installer/macOS/Release/trust-root.ed25519.pub" "$runtime/public.der" <<'PY'
+import sys
+key = open(sys.argv[1], 'rb').read()
+assert len(key) == 32
+open(sys.argv[2], 'wb').write(bytes.fromhex('302a300506032b6570032100') + key)
+PY
+openssl pkeyutl -verify -pubin -keyform DER -inkey "$runtime/public.der" -rawin \
+  -in "$runtime/manifest.json" -sigfile "$runtime/manifest.json.sig" > /dev/null
+curl -sSfL --proto '=https' -o "$runtime/$name" "$base/$name"
+python3 -I - "$runtime/manifest.json" "$runtime/$name" <<'PY'
+import hashlib, json, os, sys
+record = json.load(open(sys.argv[1]))['assets'][os.path.basename(sys.argv[2])]
+with open(sys.argv[2], 'rb') as stream:
+    assert os.path.getsize(sys.argv[2]) == record['bytes']
+    assert hashlib.file_digest(stream, 'sha256').hexdigest() == record['sha256']
+PY
+mkdir "$runtime/recovery"
+python3 -I -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="data")' \
+  "$runtime/$name" "$runtime/recovery"
+
+python3 "$installer/macOS/scripts/assemble-distribution-payload.py" --filesystems "$bundle" \
+  --recovery-app "$runtime/recovery/Aurora Installer.app" --output "$out" \
+  --release-id "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["image_version"])' "$bundle/image.json")"
+ls -l "$out"

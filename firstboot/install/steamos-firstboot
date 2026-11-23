@@ -4,7 +4,8 @@
 # steamos-firstboot.target (rd.systemd.unit=) and never mounts a root.
 build() {
   local binary unit
-  map add_module ext4 vfat btrfs nls_cp437? nls_iso8859-1? apple_wdt?
+  # Broadcom Wi-Fi (M1 to M4); aurora-vendor adds the MacBook Neo's MediaTek.
+  map add_module ext4 vfat btrfs nls_cp437? nls_iso8859-1? apple_wdt? brcmfmac? brcmfmac-wcc?
   for binary in bash blkid lsblk findmnt mount umount sfdisk mkdir cat ls grep awk sed tr \
     head cut date sync tee dmesg udevadm iw ip uname sha256sum sort cp; do
     add_binary "$(command -v "$binary")"

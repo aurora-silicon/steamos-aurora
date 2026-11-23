@@ -120,7 +120,7 @@ mke2fs -q -F -t ext4 -b 4096 -L AURORA_BOOT -U "$boot_uuid" -d "$work/bootfs" "$
 mkdir -p "$work/placeholder"
 printf 'SteamOS (unofficial, Aurora): this partition is replaced on first boot.\n' > "$work/placeholder/README"
 truncate -s 16M "$bundle/root.img"
-mke2fs -q -F -t ext4 -b 4096 -L STEAMOS_PLACEHOLDER -U "$root_uuid" -d "$work/placeholder" "$bundle/root.img"
+mke2fs -q -F -t ext4 -b 4096 -L STEAMOS_ROOT -U "$root_uuid" -d "$work/placeholder" "$bundle/root.img"
 
 python3 - "$bundle" "$boot_uuid" "$root_uuid" "$efi_uuid" "$volume_id" "$version" <<'PY'
 import hashlib, json, sys
