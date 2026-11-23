@@ -6,7 +6,7 @@ build() {
   local binary unit
   map add_module ext4 vfat btrfs nls_cp437? nls_iso8859-1? apple_wdt?
   for binary in bash blkid lsblk findmnt mount umount sfdisk mkdir cat ls grep awk sed tr \
-    head cut date sync tee dmesg udevadm iw ip uname sha256sum sort cp less; do
+    head cut date sync tee dmesg udevadm iw ip uname sha256sum sort cp; do
     add_binary "$(command -v "$binary")"
   done
   add_full_dir /usr/lib/steamos-aurora
