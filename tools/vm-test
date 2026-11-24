@@ -94,8 +94,9 @@ var_a=$(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[] | select(.name =
 cat > "$work/vm-test.service" <<'EOF'
 [Unit]
 Description=steamos-aurora VM test
-Wants=network-online.target
-After=network-online.target rauc.service
+# The VM has no RTC: Valve's certificates verify once the clock is synced.
+Wants=network-online.target systemd-time-wait-sync.service
+After=network-online.target time-sync.target rauc.service
 [Service]
 Type=oneshot
 ExecStartPre=/usr/bin/mkdir -p /run/vmtest
