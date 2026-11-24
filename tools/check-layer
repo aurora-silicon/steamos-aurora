@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -I
+# Check whether Aurora packages run on one SteamOS release as built.
+#
+# usage: check-layer ROOTFS CACHE PACKAGE...
+#   ROOTFS   a SteamOS root filesystem tree (tools/fetch-steamos, then btrfs restore)
+#   CACHE    directory for the repository database and packages
+#   PACKAGE  [aurora] package names
+#
+# Every ELF file in the packages is checked against the rootfs and the other
+# packages: each library it needs must be there and define every symbol
+# version it asks for (GLIBC_2.43, GLIBCXX_3.4.34, ...). The repository
+# database is verified with the pacman keyring, each package against the
+# database's SHA-256. Files of an x86 guest root (usr/share/guestos) belong to
+# FEX's guest, not to SteamOS, and are left out. Exit status 1 on any problem.
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
+import aurora_layer  # noqa: E402
+
+if len(sys.argv) < 4:
+    sys.exit('usage: check-layer ROOTFS CACHE PACKAGE...')
+rootfs, cache = Path(sys.argv[1]), Path(sys.argv[2])
+cache.mkdir(parents=True, exist_ok=True)
+packages = aurora_layer.database(cache)
+print(f'SteamOS rootfs glibc {".".join(map(str, aurora_layer.glibc(rootfs)))}')
+work = Path(tempfile.mkdtemp(dir=cache))
+trees = {}
+for name in sys.argv[3:]:
+    if name not in packages:
+        sys.exit(f'{name}: not in [aurora]')
+    trees[name] = work / name
+    # Packages carry absolute symlinks; only regular files are read.
+    aurora_layer.package(cache, packages[name]).extractall(trees[name], filter='tar')
+problems = aurora_layer.check_trees(rootfs, trees, skip=('usr/share/guestos/',))
+shutil.rmtree(work)
+for name, found in problems.items():
+    print(f'{name} {packages[name]["VERSION"][0]}: {"ok" if not found else f"{len(found)} problem(s)"}')
+    for problem in found:
+        print(f'  {problem}')
+sys.exit(1 if any(problems.values()) else 0)

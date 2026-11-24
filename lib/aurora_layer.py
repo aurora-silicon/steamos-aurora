@@ -1,0 +1,130 @@
+# Shared by tools/check-layer and tools/assemble-layer: the [aurora]
+# repository, verified with the pacman keyring, and the ELF check of files
+# against a SteamOS root filesystem.
+import hashlib
+import io
+import re
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from compression import zstd
+from pathlib import Path
+
+REPO = 'https://aurorasilicon.org/alarm-aurora/testing/aarch64'
+KEYRING = '/etc/pacman.d/gnupg'
+LIBDIRS = ('usr/lib', 'usr/lib/aarch64-linux-gnu')
+
+
+def fetch(url, path):
+    if not path.exists():
+        with urllib.request.urlopen(url) as response:
+            path.write_bytes(response.read())
+    return path
+
+
+def database(cache):
+    """{name: desc} of the signed [aurora] database."""
+    db = fetch(f'{REPO}/aurora.db', cache / 'aurora.db')
+    sig = fetch(f'{REPO}/aurora.db.sig', cache / 'aurora.db.sig')
+    subprocess.run(['gpg', '--homedir', KEYRING, '--quiet', '--verify', sig, db],
+                   check=True, stderr=subprocess.DEVNULL)
+    packages = {}
+    with tarfile.open(db) as archive:
+        for member in archive:
+            if member.name.endswith('/desc'):
+                fields = archive.extractfile(member).read().decode().split('\n\n')
+                desc = {f.split('\n')[0].strip('%'): f.split('\n')[1:] for f in fields if f.startswith('%')}
+                packages[desc['NAME'][0]] = desc
+    return packages
+
+
+def package(cache, desc):
+    """The package's tar archive, checked against the signed database."""
+    name = desc['FILENAME'][0]
+    path = fetch(f'{REPO}/{name}', cache / name)
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != desc['SHA256SUM'][0]:
+        sys.exit(f'{name}: SHA-256 does not match the signed database')
+    if name.endswith('.zst'):
+        data = zstd.decompress(data)
+    return tarfile.open(fileobj=io.BytesIO(data))
+
+
+def elf_info(path):
+    """(soname, needed sonames, {soname: required versions}, defined versions)"""
+    out = subprocess.run(['readelf', '-W', '-d', '-V', path], capture_output=True, text=True).stdout
+    needed = re.findall(r'\(NEEDED\)\s+Shared library: \[(.+?)\]', out)
+    soname = re.search(r'\(SONAME\)\s+Library soname: \[(.+?)\]', out)
+    required, current, defined, section = {}, None, set(), None
+    for line in out.splitlines():
+        if line.startswith('Version definition section'):
+            section = 'def'
+        elif line.startswith('Version needs section'):
+            section = 'need'
+        elif line.startswith('Version symbols section'):
+            section = None
+        elif section == 'def':
+            match = re.search(r'Name: (\S+)', line)
+            if match:
+                defined.add(match.group(1))
+        elif section == 'need':
+            match = re.search(r'File: (\S+)', line)
+            if match:
+                current = match.group(1)
+                required.setdefault(current, set())
+            match = re.search(r'Name: (\S+)\s+Flags', line)
+            if match and current:
+                required[current].add(match.group(1))
+    return soname.group(1) if soname else None, needed, required, defined
+
+
+def elf_files(tree):
+    for path in sorted(tree.rglob('*')):
+        if path.is_file() and not path.is_symlink():
+            with open(path, 'rb') as stream:
+                if stream.read(4) == b'\x7fELF':
+                    yield path
+
+
+def glibc(rootfs):
+    versions = elf_info(rootfs / 'usr/lib/libc.so.6')[3]
+    return max(tuple(map(int, v[6:].split('.'))) for v in versions if re.fullmatch(r'GLIBC_[\d.]+', v))
+
+
+def check_trees(rootfs, trees, skip=()):
+    """{tree name: [problems]}: every library each ELF file needs is in the
+    trees or the rootfs and defines every symbol version asked of it."""
+    provided = {}
+    for tree in trees.values():
+        for path in elf_files(tree):
+            info = elf_info(path)
+            if info[0]:
+                provided[info[0]] = info[3]
+
+    def from_rootfs(soname):
+        for libdir in LIBDIRS:
+            candidate = rootfs / libdir / soname
+            if candidate.exists():
+                return elf_info(candidate.resolve())[3]
+        return None
+
+    problems = {}
+    for name, tree in trees.items():
+        problems[name] = []
+        for path in elf_files(tree):
+            relative = str(path.relative_to(tree))
+            if any(relative.startswith(prefix) for prefix in skip):
+                continue
+            _, needed, required, _ = elf_info(path)
+            for soname in needed:
+                defined = provided.get(soname)
+                if defined is None:
+                    defined = from_rootfs(soname)
+                if defined is None:
+                    problems[name].append(f'{relative}: needs {soname}, not in SteamOS or the layer')
+                    continue
+                missing = sorted(required.get(soname, set()) - defined)
+                if missing:
+                    problems[name].append(f'{relative}: needs {", ".join(missing)} from {soname}')
+    return problems
