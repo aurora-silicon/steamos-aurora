@@ -1,0 +1,20 @@
+# The SteamOS files the Aurora layer is written against, as they are in
+# SteamOS for ARM 0.4.5 (20261022.6150929). tools/assemble-layer stops when a
+# release changes one of them: review the change, adapt the layer, then
+# update the digest here.
+#
+# post-install.sh: the layer replaces it (layer/files/usr/lib/rauc/post-install.sh)
+# and must take over every step it does.
+9940aaa40423cfded9507a585a0b89a6e0e264965e95682645de015fe2f8324c  /usr/lib/rauc/post-install.sh
+# Called by RAUC and by the layer's post-install.sh.
+71ff6dd8a0c52a66abf21de676f30a561d200c84f1ef8cb446d07aae6f6894e6  /usr/lib/rauc/pre-install.sh
+8370a0fc223a4b739f149884a91ca28f1a580b5deac0c7ec7532a2d02d114f1b  /usr/lib/rauc/bootloader-custom-backend.sh
+59c8109c15282104f8f23898eb3b3bf726dfb98a010a3d02f0c7ff3c9aa327cf  /usr/bin/steamos-chroot
+f0db5cfc8fb5fd142056e4a700a0c9b0375c5f694de861e1425f2fef526cc392  /usr/bin/steamos-finalize-install
+c00c9172fb38a5eb607662201b04e009a49810693c83ed67a8e54b868f70154e  /usr/lib/steamos/holo-sync-var
+805cac2cfac298f8a1bb8aeb18d73dd742b25494cdc7b6449c22724d49a12c27  /etc/rauc/system.conf
+# The EFI boot configuration tool the layer selects as steamos-bootconf.
+6cda675f394681493c377686fc703a30ed7ca6e09715d2c1c96e079111be53fc  /usr/lib/steamos-efi/steamos-bootconf
+# The initramfs units do what these hooks do.
+cae013fec812212ad815d933bfb07e895941b5db3c64e8949802d6a135770db0  /usr/lib/initcpio/hooks/partsets
+f2f6d05d782795d64da19a58211669d6f87b27fa00dc4129bddecea03ee7d7fc  /usr/lib/initcpio/hooks/etc_overlay

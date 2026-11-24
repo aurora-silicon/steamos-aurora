@@ -1,0 +1,11 @@
+[Unit]
+Description=Name SteamOS's partitions by partition set
+DefaultDependencies=no
+Wants=systemd-udevd.service systemd-udev-trigger.service
+After=systemd-udevd.service systemd-udev-trigger.service
+Before=initrd-root-device.target sysroot.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/steamos-aurora/initrd/steamos-partsets

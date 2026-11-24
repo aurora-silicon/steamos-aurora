@@ -1,0 +1,18 @@
+# SteamOS files the layer replaces while it is merged, as shell patterns.
+# tools/assemble-layer refuses any other file the layer has in common with
+# the SteamOS release.
+
+# The EFI flavour of SteamOS's boot configuration tool, for steamcl on the ESP.
+/usr/bin/steamos-bootconf
+# The update's post-install step (see the file).
+/usr/lib/rauc/post-install.sh
+# Mesa: Aurora's GL, EGL, GBM and DRI drivers in place of SteamOS's.
+/usr/lib/libEGL_mesa.so*
+/usr/lib/libGLX_mesa.so*
+/usr/lib/libgbm.so*
+/usr/lib/libgallium-*.so
+/usr/lib/dri/*
+/usr/lib/gbm/*
+/usr/share/glvnd/egl_vendor.d/50_mesa.json
+/usr/share/drirc.d/*
+/usr/share/vulkan/icd.d/*

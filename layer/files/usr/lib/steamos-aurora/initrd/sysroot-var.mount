@@ -1,0 +1,11 @@
+[Unit]
+Description=SteamOS /var of the booted slot
+DefaultDependencies=no
+After=sysroot.mount
+Requires=sysroot.mount
+Before=initrd-fs.target
+
+[Mount]
+What=/dev/disk/by-partsets/self/var
+Where=/sysroot/var
+Type=ext4

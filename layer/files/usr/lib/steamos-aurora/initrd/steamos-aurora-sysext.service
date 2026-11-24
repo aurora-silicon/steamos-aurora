@@ -1,0 +1,13 @@
+[Unit]
+Description=Merge the Aurora layer into SteamOS's /usr before it starts
+# Here rather than in the booted system, so /usr already holds Aurora's kernel
+# modules, firmware and units when systemd starts and udev coldplugs.
+DefaultDependencies=no
+After=sysroot-var.mount steamos-etc-overlay.service
+Requires=sysroot-var.mount
+Before=initrd-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/systemd-sysext merge --root=/sysroot

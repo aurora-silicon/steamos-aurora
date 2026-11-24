@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Boot SteamOS from Aurora's systemd initramfs: SteamOS's partition sets,
+# the slot's /var and /etc overlay, and the Aurora layer merged into /usr.
+
+build() {
+  local binary unit
+  add_module btrfs
+  add_module ext4
+  add_module vfat
+  add_module overlay
+  for binary in bash mount umount mkdir udevadm systemd-sysext; do
+    add_binary "$(command -v "$binary")"
+  done
+  add_file /usr/lib/steamos-aurora/initrd/steamos-partsets
+  for unit in steamos-partsets.service sysroot-var.mount steamos-etc-overlay.service steamos-aurora-sysext.service; do
+    add_file "/usr/lib/steamos-aurora/initrd/$unit" "/usr/lib/systemd/system/$unit"
+    add_symlink "/usr/lib/systemd/system/initrd.target.wants/$unit" "../$unit"
+  done
+}
+
+help() {
+  echo "Boot SteamOS's A/B partition sets with the Aurora layer, in the systemd initramfs."
+}

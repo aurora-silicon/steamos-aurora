@@ -11,41 +11,58 @@ import urllib.request
 from compression import zstd
 from pathlib import Path
 
-REPO = 'https://aurorasilicon.org/alarm-aurora/testing/aarch64'
+# [aurora] signs its database; Arch Linux ARM signs each package instead.
+REPOS = {
+    'aurora': ('https://aurorasilicon.org/alarm-aurora/testing/aarch64', True),
+    'core': ('http://mirror.archlinuxarm.org/aarch64/core', False),
+    'extra': ('http://mirror.archlinuxarm.org/aarch64/extra', False),
+}
 KEYRING = '/etc/pacman.d/gnupg'
 LIBDIRS = ('usr/lib', 'usr/lib/aarch64-linux-gnu')
 
 
 def fetch(url, path):
     if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
         with urllib.request.urlopen(url) as response:
             path.write_bytes(response.read())
     return path
 
 
-def database(cache):
-    """{name: desc} of the signed [aurora] database."""
-    db = fetch(f'{REPO}/aurora.db', cache / 'aurora.db')
-    sig = fetch(f'{REPO}/aurora.db.sig', cache / 'aurora.db.sig')
-    subprocess.run(['gpg', '--homedir', KEYRING, '--quiet', '--verify', sig, db],
+def verify(signature, data):
+    subprocess.run(['gpg', '--homedir', KEYRING, '--quiet', '--verify', signature, data],
                    check=True, stderr=subprocess.DEVNULL)
+
+
+def database(cache, repo='aurora'):
+    """{name: desc} of one repository's database."""
+    url, signed = REPOS[repo]
+    db = fetch(f'{url}/{repo}.db', cache / repo / f'{repo}.db')
+    if signed:
+        verify(fetch(f'{url}/{repo}.db.sig', cache / repo / f'{repo}.db.sig'), db)
     packages = {}
     with tarfile.open(db) as archive:
         for member in archive:
             if member.name.endswith('/desc'):
                 fields = archive.extractfile(member).read().decode().split('\n\n')
                 desc = {f.split('\n')[0].strip('%'): f.split('\n')[1:] for f in fields if f.startswith('%')}
+                desc['REPO'] = [repo]
                 packages[desc['NAME'][0]] = desc
     return packages
 
 
 def package(cache, desc):
-    """The package's tar archive, checked against the signed database."""
+    """The package's tar archive, checked against its signed database or its
+    own signature."""
+    repo = desc['REPO'][0]
+    url, signed = REPOS[repo]
     name = desc['FILENAME'][0]
-    path = fetch(f'{REPO}/{name}', cache / name)
+    path = fetch(f'{url}/{name}', cache / repo / name)
+    if not signed:
+        verify(fetch(f'{url}/{name}.sig', cache / repo / f'{name}.sig'), path)
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != desc['SHA256SUM'][0]:
-        sys.exit(f'{name}: SHA-256 does not match the signed database')
+        sys.exit(f'{name}: SHA-256 does not match the database')
     if name.endswith('.zst'):
         data = zstd.decompress(data)
     return tarfile.open(fileobj=io.BytesIO(data))

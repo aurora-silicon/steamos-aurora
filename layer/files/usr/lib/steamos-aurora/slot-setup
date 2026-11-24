@@ -1,0 +1,126 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Make one SteamOS slot bootable on a Mac: install the Aurora layer built for
+# the slot's SteamOS build into its /var, build its initramfs and GRUB from the
+# slot's own SteamOS tools, and write them to the slot's efi partition, where
+# SteamOS's chainloader (steamcl) starts \EFI\steamos\grubaa64.efi.
+#
+# usage: slot-setup LAYER_DIR ROOTFS VAR EFI
+#   LAYER_DIR  layer.json, layer.json.sig and the archive it names
+#   ROOTFS     the slot's root filesystem, mounted (read-only is fine)
+#   VAR        the slot's var partition, mounted read-write
+#   EFI        the slot's efi partition, mounted read-write; its
+#              SteamOS/partsets/self names this slot's partitions
+#
+# The first-boot installer and the update hook (post-install.sh) both run it,
+# as root. Nothing outside VAR and EFI changes.
+set -euo pipefail
+
+fail() { echo "slot-setup: $*" >&2; exit 1; }
+(( $# == 4 )) || fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI"
+layer=$1 rootfs=$2 var=$3 efi=$4
+here=$(dirname "$(readlink -f "$0")")
+key=$here/layer-key.pub
+
+# The layer is Aurora's: its manifest carries Aurora's signature, and names
+# the archive's digest and the one SteamOS build it was made for.
+manifest=$layer/layer.json
+[[ -f $manifest && -f $manifest.sig ]] || fail "no signed layer manifest in $layer"
+openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$manifest" -sigfile "$manifest.sig" > /dev/null \
+  || fail "the layer manifest's signature does not verify"
+field() { jq -er --arg k "$1" '.[$k]' "$manifest"; }
+archive=$layer/$(basename "$(field archive)")
+build=$(. "$rootfs/usr/lib/os-release" && echo "$BUILD_ID")
+[[ $(field steamos_build_id) == "$build" ]] || fail "the layer is for SteamOS $(field steamos_build_id), the slot is $build"
+[[ $(stat -c %s "$archive") == "$(field bytes)" && $(sha256sum < "$archive" | cut -d' ' -f1) == "$(field sha256)" ]] \
+  || fail "$archive does not match its manifest"
+
+# The extension, replaced whole. The initramfs merges it into the slot's /usr.
+extensions=$var/lib/extensions
+mkdir -p "$extensions"
+rm -rf -- "$extensions/.steamos-aurora.new"
+mkdir "$extensions/.steamos-aurora.new"
+zstd -dc "$archive" | tar -x -C "$extensions/.steamos-aurora.new"
+release=$extensions/.steamos-aurora.new/usr/lib/extension-release.d/extension-release.steamos-aurora
+[[ $(. "$release" && echo "$STEAMOS_BUILD_ID") == "$build" ]] || fail "the archive's extension is not for $build"
+rm -rf -- "$extensions/steamos-aurora"
+mv -- "$extensions/.steamos-aurora.new" "$extensions/steamos-aurora"
+ext=$extensions/steamos-aurora
+# The signed layer stays with the slot: an update to the same SteamOS build
+# reuses it, and holo-sync-var carries it to the other slot.
+kept=$var/lib/steamos-aurora/layer
+if [[ $(realpath -m "$layer") != "$(realpath -m "$kept")" ]]; then
+  rm -rf -- "$kept"
+  mkdir -p "$kept"
+  cp "$manifest" "$manifest.sig" "$archive" "$kept/"
+fi
+kernels=("$ext"/usr/lib/modules/*/vmlinuz)
+(( ${#kernels[@]} == 1 )) || fail "the layer must carry exactly one kernel"
+kver=$(basename "$(dirname "${kernels[0]}")")
+
+# The slot as it boots: SteamOS with the extension over /usr. Its own
+# mkinitcpio, systemd and GRUB build the boot files, in a private mount
+# namespace: its mounts end with it, so the work directory below holds none
+# when it is removed.
+work=$(mktemp -d /run/steamos-aurora-slot.XXXXXX)
+cleanup() {
+  if findmnt -rn -o TARGET | grep -q "^$work/"; then
+    echo "slot-setup: $work still has mounts; leaving it" >&2
+  else
+    rm -rf --one-file-system -- "$work"
+  fi
+}
+trap cleanup EXIT
+mkdir -p "$work/root" "$work/out"
+unshare --mount --propagation private /bin/bash -euo pipefail -s -- "$work" "$rootfs" "$ext" "$kver" <<'BUILD' \
+  || { tail -n 30 "$work/build.log" >&2; fail "building the slot's boot files failed"; }
+work=$1 rootfs=$2 ext=$3 kver=$4
+exec > "$work/build.log" 2>&1
+mount --bind -o ro "$rootfs" "$work/root"
+mount -t overlay overlay -o "ro,lowerdir=$ext/usr:$rootfs/usr" "$work/root/usr"
+mount --rbind /dev "$work/root/dev"
+mount -t proc proc "$work/root/proc"
+mount --rbind /sys "$work/root/sys"
+mount -t tmpfs tmpfs "$work/root/run"
+mount --bind "$work/out" "$work/root/tmp"
+in_slot() { chroot "$work/root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 "$@"; }
+in_slot mkinitcpio -k "$kver" -c /usr/lib/steamos-aurora/mkinitcpio.conf -g /tmp/initramfs.img
+in_slot lsinitcpio /tmp/initramfs.img > "$work/initramfs.txt"
+# SteamOS keeps GRUB's own tools in /usr/lib/grub.
+in_slot /usr/lib/grub/grub-mkimage -O arm64-efi -p /EFI/steamos -o /tmp/grubaa64.efi part_gpt fat normal configfile echo test linux
+BUILD
+# A systemd initramfs: SteamOS's own busybox hooks would not run in it.
+for unit in steamos-partsets.service steamos-aurora-sysext.service aurora-vendor-firmware.service; do
+  grep -qx "usr/lib/systemd/system/$unit" "$work/initramfs.txt" || fail "the initramfs lacks $unit"
+done
+
+# Aurora's kernel arguments, from the same GRUB snippets Aurora's other
+# systems use, then SteamOS's: root from this slot's partition set.
+read -r _ efi_uuid < <(grep '^efi ' "$efi/SteamOS/partsets/self")
+[[ $efi_uuid =~ ^[0-9a-f-]{36}$ ]] || fail "$efi/SteamOS/partsets/self names no efi partition"
+GRUB_CMDLINE_LINUX= GRUB_CMDLINE_LINUX_DEFAULT=
+for snippet in "$ext"/usr/share/steamos-aurora/grub.d/*.cfg; do
+  . "$snippet"
+done
+cmdline="root=/dev/disk/by-partsets/self/rootfs rootfstype=btrfs ro steamos.efi=PARTUUID=$efi_uuid"
+cmdline+=" ${GRUB_CMDLINE_LINUX} ${GRUB_CMDLINE_LINUX_DEFAULT} loglevel=3"
+
+# The efi partition: new files first, then renamed into place.
+mkdir -p "$efi/aurora" "$efi/EFI/steamos"
+cp "${kernels[0]}" "$efi/aurora/vmlinuz.new"
+cp "$work/out/initramfs.img" "$efi/aurora/initramfs.img.new"
+cp "$work/out/grubaa64.efi" "$efi/EFI/steamos/grubaa64.efi.new"
+cat > "$efi/EFI/steamos/grub.cfg.new" <<EOF
+# Written by steamos-aurora slot-setup for SteamOS $build, kernel $kver.
+terminal_output console
+set timeout=0
+linux /aurora/vmlinuz $cmdline
+initrd /aurora/initramfs.img
+boot
+EOF
+sync -f "$efi/aurora/vmlinuz.new"
+for file in aurora/vmlinuz aurora/initramfs.img EFI/steamos/grubaa64.efi EFI/steamos/grub.cfg; do
+  mv -- "$efi/$file.new" "$efi/$file"
+done
+sync -f "$efi/EFI/steamos/grub.cfg"
+echo "slot-setup: SteamOS $build, kernel $kver, layer $(field version)"

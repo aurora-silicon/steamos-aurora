@@ -1,0 +1,163 @@
+#!/usr/bin/python3 -I
+# Assemble and sign the Aurora layer for one SteamOS build: a systemd system
+# extension that slot-setup installs into a slot's /var/lib/extensions.
+#
+# usage: assemble-layer ROOTFS BUILD CACHE KEY OUT
+#   ROOTFS  the SteamOS root filesystem the layer is for
+#   BUILD   tools/build-layer output (BUILD/stage/mesa)
+#   CACHE   [aurora] package cache (as for check-layer)
+#   KEY     Ed25519 private key (PEM) that signs layer.json; its public key
+#           goes into the layer, which then trusts only layers it signed
+#   OUT     new directory: layer.json, layer.json.sig, the archive and
+#           layer-key.pub, which the first-boot image trusts
+#
+# Stops when the release changes a SteamOS file the layer is written against
+# (layer/valve-interfaces), when the layer would replace a SteamOS file not in
+# layer/overrides, or when an ELF file in it does not run on the release.
+import fnmatch
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from compression import zstd
+from pathlib import Path
+
+repo = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(repo / 'lib'))
+import aurora_layer  # noqa: E402
+
+
+def fail(message):
+    sys.exit(f'assemble-layer: {message}')
+
+
+def os_release(rootfs):
+    values = {}
+    for line in (rootfs / 'usr/lib/os-release').read_text().splitlines():
+        if '=' in line:
+            key, value = line.split('=', 1)
+            values[key] = value.strip('"')
+    return values
+
+
+def entries(path):
+    return [line.split() for line in path.read_text().splitlines() if line.strip() and not line.startswith('#')]
+
+
+def main():
+    if len(sys.argv) != 6:
+        fail('usage: assemble-layer ROOTFS BUILD CACHE KEY OUT')
+    rootfs, build, cache, key, out = (Path(a).resolve() for a in sys.argv[1:])
+    if out.exists():
+        fail(f'{out} exists; use a new output directory')
+    release = os_release(rootfs)
+    sources = dict(line.split('=', 1) for line in (repo / 'layer/sources').read_text().splitlines()
+                   if '=' in line and not line.startswith('#'))
+
+    for digest, path in entries(repo / 'layer/valve-interfaces'):
+        actual = hashlib.sha256((rootfs / path.lstrip('/')).read_bytes()).hexdigest()
+        if actual != digest:
+            fail(f'SteamOS {release["BUILD_ID"]} changed {path}; review it, adapt the layer, '
+                 'then update layer/valve-interfaces')
+
+    work = Path(tempfile.mkdtemp(dir=cache))
+    tree = work / 'tree'
+    repositories = {}
+    versions = {}
+    for entry in entries(repo / 'layer/packages'):
+        # PACKAGE is [aurora]'s unless it names a repository: core/cpio.
+        source_repo, _, name = entry[0].rpartition('/')
+        source_repo = source_repo or 'aurora'
+        if source_repo not in repositories:
+            repositories[source_repo] = aurora_layer.database(cache, source_repo)
+        packages = repositories[source_repo]
+        source = entry[1].rstrip('/')
+        destination = entry[2] if len(entry) > 2 else entry[1]
+        if entry[0] not in versions:
+            aurora_layer.package(cache, packages[name]).extractall(work / name, filter='tar')
+            versions[entry[0]] = packages[name]['VERSION'][0]
+        origin = work / name / source
+        if not origin.exists():
+            fail(f'{name} has no {source}')
+        target = tree / destination.rstrip('/')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if origin.is_dir():
+            shutil.copytree(origin, target, symlinks=True, dirs_exist_ok=True)
+        else:
+            shutil.copy2(origin, target, follow_symlinks=False)
+
+    # Mesa from build-layer: the runtime only.
+    shutil.copytree(build / 'stage/mesa/usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
+    for development in ('usr/include', 'usr/lib/pkgconfig'):
+        shutil.rmtree(tree / development, ignore_errors=True)
+    shutil.copytree(repo / 'layer/files/usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
+    wants = tree / 'usr/lib/systemd/system/multi-user.target.wants'
+    wants.mkdir(parents=True, exist_ok=True)
+    (wants / 'aurora-peripherals.service').symlink_to('../aurora-peripherals.service')
+
+    public = subprocess.run(['openssl', 'pkey', '-in', key, '-pubout'], check=True, capture_output=True).stdout
+    (tree / 'usr/lib/steamos-aurora/layer-key.pub').write_bytes(public)
+    revision = subprocess.run(['git', '-C', repo, 'rev-parse', '--short=12', 'HEAD'],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    kernels = sorted(p.parent.name for p in tree.glob('usr/lib/modules/*/vmlinuz'))
+    if len(kernels) != 1:
+        fail(f'expected one kernel, found {kernels}')
+    version = f'{release["VERSION_ID"]}-{revision}'
+    extension_release = tree / 'usr/lib/extension-release.d/extension-release.steamos-aurora'
+    extension_release.parent.mkdir(parents=True, exist_ok=True)
+    extension_release.write_text(
+        f'ID=steamos\nVERSION_ID={release["VERSION_ID"]}\nARCHITECTURE=arm64\n'
+        f'SYSEXT_SCOPE="initrd system"\nSTEAMOS_BUILD_ID={release["BUILD_ID"]}\n'
+        f'AURORA_LAYER_VERSION={version}\n')
+
+    # Nothing of SteamOS's is replaced unless layer/overrides says so.
+    allowed = [line[0] for line in entries(repo / 'layer/overrides')]
+    for path in sorted(tree.rglob('*')):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        absolute = '/' + str(path.relative_to(tree))
+        if os.path.lexists(rootfs / absolute.lstrip('/')) and not any(fnmatch.fnmatch(absolute, p) for p in allowed):
+            fail(f'the layer would replace SteamOS\'s {absolute} (not in layer/overrides)')
+
+    problems = aurora_layer.check_trees(rootfs, {'layer': tree})['layer']
+    if problems:
+        fail('ELF files that do not run on SteamOS {}:\n  {}'.format(release['BUILD_ID'], '\n  '.join(problems)))
+
+    # A reproducible archive: sorted, owned by root, one timestamp.
+    out.mkdir()
+    name = f'steamos-aurora-layer-{release["BUILD_ID"]}-{revision}.tar.zst'
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w', format=tarfile.PAX_FORMAT) as archive:
+        for path in sorted(tree.rglob('*')):
+            info = archive.gettarinfo(path, str(path.relative_to(tree)))
+            info.uid = info.gid = 0
+            info.uname = info.gname = 'root'
+            info.mtime = 0
+            if info.isreg():
+                with open(path, 'rb') as stream:
+                    archive.addfile(info, stream)
+            else:
+                archive.addfile(info)
+    data = zstd.compress(buffer.getvalue(), level=19)
+    (out / name).write_bytes(data)
+    manifest = {
+        'schema': 1, 'version': version, 'archive': name, 'bytes': len(data),
+        'sha256': hashlib.sha256(data).hexdigest(), 'kernel': kernels[0],
+        'steamos_build_id': release['BUILD_ID'], 'steamos_version': release['VERSION_ID'],
+        'packages': versions, 'sources': sources,
+    }
+    (out / 'layer.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    (out / 'layer-key.pub').write_bytes(public)
+    subprocess.run(['openssl', 'pkeyutl', '-sign', '-inkey', key, '-rawin', '-in', out / 'layer.json',
+                    '-out', out / 'layer.json.sig'], check=True)
+    shutil.rmtree(work)
+    print(f'Layer {version} for SteamOS {release["BUILD_ID"]}, kernel {kernels[0]}: {out / name} '
+          f'({len(data) // 1048576} MiB)')
+
+
+main()

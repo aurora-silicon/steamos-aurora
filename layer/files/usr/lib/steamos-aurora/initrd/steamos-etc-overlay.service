@@ -1,0 +1,12 @@
+[Unit]
+Description=SteamOS /etc overlay, backed by the slot's /var
+DefaultDependencies=no
+After=sysroot-var.mount
+Requires=sysroot-var.mount
+Before=initrd-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mkdir -p /sysroot/var/lib/overlays/etc/upper /sysroot/var/lib/overlays/etc/work
+ExecStart=/usr/bin/mount -t overlay overlay -o index=off,metacopy=off,lowerdir=/sysroot/etc,upperdir=/sysroot/var/lib/overlays/etc/upper,workdir=/sysroot/var/lib/overlays/etc/work /sysroot/etc
