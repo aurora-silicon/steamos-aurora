@@ -1,0 +1,172 @@
+#!/bin/bash
+# Test the first-boot install and a SteamOS update in a VM (KVM, qemu virt).
+#
+# usage: vm-test BUNDLE EDK2 WORK
+#   BUNDLE  build-image's bundle directory (image.json, esp/, boot.img, root.img)
+#   EDK2    QEMU_EFI.fd (edk2 aarch64), checked by the caller
+#   WORK    new directory: the disk, logs and reports
+#
+# 1. A disk laid out as the Aurora installer leaves a Mac: another system's
+#    partition, then the ESP, Boot and the Root placeholder.
+# 2. First boot: Boot's kernel and initramfs, with the device tree property
+#    m1n1 sets on a Mac (chosen/asahi,efi-system-partition). It installs
+#    SteamOS from Valve over the VM's network and restarts.
+# 3. SteamOS: edk2 runs the ESP's steamcl, which starts slot A's GRUB. A test
+#    unit checks the slot, then updates it with `rauc install` as SteamOS's
+#    updater does, and powers off. 4. The updated slot boots and is checked.
+#
+# The VM has no Apple hardware: vendor firmware, Wi-Fi and the GPU are absent.
+# Only the test unit is added to the installed system, in slot A's /etc overlay.
+set -euo pipefail
+trap 'echo "vm-test failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+(( $# == 3 )) || { echo "usage: vm-test BUNDLE EDK2 WORK" >&2; exit 2; }
+bundle=$(realpath "$1")
+edk2=$(realpath "$2")
+work=$(realpath -m "$3")
+[[ -f $bundle/image.json && -f $bundle/boot.img ]] || { echo "$bundle is not an image bundle" >&2; exit 2; }
+[[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
+mkdir -p "$work"
+source "$root/releases/$(jq -r .steamos_release "$bundle/image.json")"
+
+# mtools for the FAT ESP, from the image's own repositories.
+unshare --map-auto --map-root-user bash -c '
+  mkdir -p "$1/tools/var/lib/pacman" "$1/tools/cache"
+  pacman --root "$1/tools" --dbpath "$1/tools/var/lib/pacman" --cachedir "$1/tools/cache" \
+    --config "$2" --noconfirm --nodeps --nodeps -Sy mtools > "$1/tools.log" 2>&1' _ "$work" "$root/image/pacman.conf"
+mtools=$work/tools/usr/bin
+export MTOOLS_SKIP_CHECK=1
+
+# The disk.
+disk=$work/disk.img
+efi_bytes=$(jq -r .efi_bytes "$bundle/image.json")
+boot_bytes=$(stat -c %s "$bundle/boot.img")
+truncate -s 64G "$disk"
+esp_uuid=$(cat /proc/sys/kernel/random/uuid)
+sfdisk -q "$disk" <<EOF
+label: gpt
+size=1GiB, type=7C3457EF-0000-11AA-AA11-00306543ECAC, name="Another system"
+size=$(( efi_bytes / 512 )), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$esp_uuid
+size=$(( boot_bytes / 512 )), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+size=44GiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+EOF
+offset() { sfdisk -J "$disk" | jq -r --argjson n "$1" '.partitiontable.partitions[$n - 1].start * 512'; }
+esp=$work/esp.img
+truncate -s "$efi_bytes" "$esp"
+mkfs.vfat -F 32 -i "$(jq -r .efi_volume_id "$bundle/image.json")" "$esp" > /dev/null
+"$mtools/mcopy" -s -i "$esp" "$bundle"/esp/* ::/
+printf 'encrypt=0\n' > "$work/install.conf"
+"$mtools/mmd" -i "$esp" ::/omarchy
+"$mtools/mcopy" -i "$esp" "$work/install.conf" ::/omarchy/install.conf
+dd if="$esp" of="$disk" bs=1M seek=$(( $(offset 2) / 1048576 )) conv=notrunc status=none
+dd if="$bundle/boot.img" of="$disk" bs=1M seek=$(( $(offset 3) / 1048576 )) conv=notrunc,sparse status=none
+dd if="$bundle/root.img" of="$disk" bs=1M seek=$(( $(offset 4) / 1048576 )) conv=notrunc,sparse status=none
+rm "$esp"
+
+# No ACPI: like a Mac, the VM hands the kernel a device tree (the kernel has no ACPI).
+machine=(-machine virt,gic-version=host,acpi=off -accel kvm -cpu host -smp "$(nproc)" -m 12G -nographic -no-reboot
+  -drive "if=none,id=disk,file=$disk,format=raw,cache=unsafe" -device virtio-blk-pci,drive=disk
+  -netdev user,id=net -device virtio-net-pci,netdev=net -device virtio-rng-pci)
+
+# 2. First boot, with the ESP named in the device tree as on a Mac.
+qemu-system-aarch64 "${machine[@]}" -machine dumpdtb="$work/virt.dtb" > /dev/null
+dtc -q -I dtb -O dts "$work/virt.dtb" > "$work/virt.dts"
+sed -i "0,/chosen {/s//chosen {\n\t\tasahi,efi-system-partition = \"$esp_uuid\";/" "$work/virt.dts"
+dtc -q -I dts -O dtb "$work/virt.dts" > "$work/firstboot.dtb"
+debugfs -R 'dump /vmlinuz-linux-aurora /dev/stdout' "$bundle/boot.img" 2> /dev/null > "$work/vmlinuz"
+debugfs -R 'dump /initramfs-steamos-firstboot.img /dev/stdout' "$bundle/boot.img" 2> /dev/null > "$work/initramfs.img"
+echo "First boot (log: $work/firstboot.log)"
+timeout 3h qemu-system-aarch64 "${machine[@]}" -dtb "$work/firstboot.dtb" -kernel "$work/vmlinuz" \
+  -initrd "$work/initramfs.img" -append "console=ttyAMA0 loglevel=4" > "$work/firstboot.log" 2>&1 &
+vm=$!
+# A finished install restarts, which ends the VM; one that stopped does not.
+tail -n +1 --pid="$vm" -f "$work/firstboot.log" | grep -q -m1 -E '(Finished|Failed to start) .*Install SteamOS on this Mac' || :
+timeout 300 tail --pid="$vm" -f /dev/null || kill "$vm"
+wait "$vm" || :
+espat="$disk@@$(offset 2)"
+"$mtools/mcopy" -n -i "$espat" ::/aurora/steamos-firstboot-report.txt "$work/firstboot-report.txt"
+cat "$work/firstboot-report.txt"
+grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt"
+
+# 3. The test unit, in slot A's /etc overlay (var-A is the disk's 7th partition).
+var_a=$(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[] | select(.name == "var-A") | .start * 512')
+cat > "$work/vm-test.service" <<'EOF'
+[Unit]
+Description=steamos-aurora VM test
+Wants=network-online.target
+After=network-online.target rauc.service
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/mkdir -p /run/vmtest
+ExecStartPre=/usr/bin/mount /dev/disk/by-label/vmtest /run/vmtest
+ExecStart=/bin/bash /run/vmtest/run
+StandardOutput=journal+console
+[Install]
+WantedBy=multi-user.target
+EOF
+upper=/lib/overlays/etc/upper
+debugfs -w -f - "$disk?offset=$var_a" > /dev/null <<EOF
+mkdir /lib/overlays
+mkdir /lib/overlays/etc
+mkdir $upper
+mkdir $upper/systemd
+mkdir $upper/systemd/system
+mkdir $upper/systemd/system/multi-user.target.wants
+write $work/vm-test.service $upper/systemd/system/vm-test.service
+symlink $upper/systemd/system/multi-user.target.wants/vm-test.service /etc/systemd/system/vm-test.service
+EOF
+# debugfs makes its files the caller's; the overlay's must be root's.
+for path in /lib/overlays /lib/overlays/etc $upper $upper/systemd $upper/systemd/system \
+  $upper/systemd/system/multi-user.target.wants $upper/systemd/system/vm-test.service \
+  $upper/systemd/system/multi-user.target.wants/vm-test.service; do
+  printf 'sif %s uid 0\nsif %s gid 0\n' "$path" "$path"
+done | debugfs -w -f - "$disk?offset=$var_a" > /dev/null
+mkdir -p "$work/vmtest"
+cat > "$work/vmtest/run" <<EOF
+#!/bin/bash
+# Checks of the booted slot; on slot A, then a SteamOS update into slot B.
+out=/run/vmtest/\$(steamos-bootconf this-image)
+mkdir -p "\$out"
+{
+  echo "slot: \$(steamos-bootconf this-image), kernel \$(uname -r)"
+  cat /etc/os-release | grep -E '^(BUILD_ID|VERSION_ID)='
+  systemd-sysext status
+  ls /usr/lib/modules
+  ls -l /dev/disk/by-partsets/self/
+  findmnt / /var /etc /usr /efi /esp /home
+  echo "failed units:"; systemctl --failed --no-legend
+  echo "errors:"; journalctl -b -p err --no-pager | tail -n 40
+} > "\$out/checks.txt" 2>&1
+if [[ \$(steamos-bootconf this-image) == A ]]; then
+  # As SteamOS's updater does before RAUC: the seed index's rootfs link.
+  ln -sfn /dev/disk/by-partsets/self/rootfs /var/lib/steamos-atomupd/rootfs
+  rauc install "$BUNDLE_URL" > "\$out/rauc.txt" 2>&1
+  echo "rauc exit \$?" >> "\$out/rauc.txt"
+  journalctl -b -u rauc --no-pager > "\$out/rauc-journal.txt"
+  steamos-bootconf list-images > "\$out/bootconf.txt" 2>&1
+  steamos-bootconf selected-image >> "\$out/bootconf.txt" 2>&1
+fi
+sync
+systemctl poweroff
+EOF
+truncate -s 256M "$work/vmtest.img"
+mke2fs -q -F -t ext4 -L vmtest -d "$work/vmtest" "$work/vmtest.img"
+cp "$edk2" "$work/edk2-code.fd"
+truncate -s 64M "$work/edk2-code.fd"
+truncate -s 64M "$work/edk2-vars.fd"
+uefi=(-drive "if=pflash,format=raw,readonly=on,file=$work/edk2-code.fd" -drive "if=pflash,format=raw,file=$work/edk2-vars.fd"
+  -drive "if=none,id=test,file=$work/vmtest.img,format=raw" -device virtio-blk-pci,drive=test)
+for pass in A B; do
+  echo "SteamOS boot, expecting slot $pass (log: $work/steamos-$pass.log)"
+  timeout 2h qemu-system-aarch64 "${machine[@]}" "${uefi[@]}" > "$work/steamos-$pass.log" 2>&1 || :
+done
+mkdir -p "$work/results"
+( cd "$work/results" && debugfs -R 'rdump /A .' "$work/vmtest.img" 2> /dev/null; debugfs -R 'rdump /B .' "$work/vmtest.img" 2> /dev/null ) || :
+for pass in A B; do
+  echo "== slot $pass"
+  cat "$work/results/$pass/checks.txt" 2> /dev/null || echo "(no checks: see $work/steamos-$pass.log)"
+done
+cat "$work/results/A/rauc.txt" 2> /dev/null || :
+grep -q '^slot: B' "$work/results/B/checks.txt"
+echo "vm-test: install, boot and update passed"
