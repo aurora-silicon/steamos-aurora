@@ -1,11 +1,19 @@
 [Unit]
-Description=Check this Mac for the SteamOS installation
-After=basic.target aurora-vendor-firmware.service systemd-udev-settle.service
-Wants=systemd-udev-settle.service
+Description=Install SteamOS on this Mac
+After=basic.target systemd-networkd.service iwd.service aurora-peripherals.service
+Wants=systemd-networkd.service systemd-resolved.service iwd.service
+Conflicts=getty@tty1.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/lib/steamos-aurora/firstboot
-StandardOutput=journal+console
-StandardError=journal+console
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

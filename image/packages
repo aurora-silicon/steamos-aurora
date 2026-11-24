@@ -1,5 +1,6 @@
-# The first-boot image: Aurora's kernel, boot chain and firmware loading, and
-# the tools the installer uses. One package per line.
+# The first-boot system: Aurora's kernel, boot chain and firmware loading, and
+# the tools the installer uses. One package per line. go only builds desync
+# and is removed before the system is packed.
 base
 linux-aurora
 aurora-boot
@@ -13,6 +14,10 @@ iw
 iwd
 openssl
 curl
+jq
+zstd
+squashfs-tools
 e2fsprogs
 dosfstools
 btrfs-progs
+go

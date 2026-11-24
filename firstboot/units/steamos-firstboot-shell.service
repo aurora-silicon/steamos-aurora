@@ -1,15 +1,17 @@
-# Development images only: a root shell on the console once the check has run.
+# Development images only: a root shell on the second console.
 [Unit]
 Description=Development shell for the SteamOS first-boot installer
-After=steamos-firstboot.service
 ConditionPathExists=/usr/lib/steamos-aurora/debug
+Conflicts=getty@tty2.service
 
 [Service]
 ExecStart=/bin/bash -l
 StandardInput=tty-force
 StandardOutput=tty
 StandardError=tty
-TTYPath=/dev/tty1
+TTYPath=/dev/tty2
 TTYReset=yes
 Restart=always
 
+[Install]
+WantedBy=multi-user.target

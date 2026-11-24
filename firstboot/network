@@ -1,0 +1,44 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Bring the first-boot system online for the download from Valve: a wired
+# link (USB Ethernet) through systemd-networkd at once, otherwise Wi-Fi
+# through iwd, with the network chosen on this console.
+set -uo pipefail
+
+online() { /usr/lib/systemd/systemd-networkd-wait-online --any --ipv4 --timeout="$1" > /dev/null 2>&1; }
+# Any HTTPS answer from Valve's image host will do; its root itself is no file.
+reachable() { curl -sS --proto '=https' -o /dev/null --max-time 20 https://steamdeck-images.steamos.cloud/; }
+
+if online 20 && reachable; then
+  echo "network: online ($(networkctl list --no-legend | awk '$4 == "routable" {print $2}' | xargs))"
+  exit 0
+fi
+
+station=$(iwctl device list 2> /dev/null | awk '$3 == "station" {print $1; exit}')
+station=${station:-$(iw dev 2> /dev/null | awk '/Interface/ {print $2; exit}')}
+if [[ -z $station ]]; then
+  echo "network: FAIL no wired network and no Wi-Fi device; connect a USB Ethernet adapter and restart" >&2
+  exit 1
+fi
+# iwd scans on its own once the station is up; an empty answer scans again.
+while :; do
+  echo
+  iwctl station "$station" get-networks
+  read -r -p "Wi-Fi network name (empty to scan again): " ssid || exit 1
+  if [[ -z $ssid ]]; then
+    iwctl station "$station" scan
+    continue
+  fi
+  read -r -s -p "Passphrase (empty for an open network): " passphrase || exit 1
+  echo
+  if [[ -n $passphrase ]]; then
+    iwctl --passphrase "$passphrase" station "$station" connect "$ssid"
+  else
+    iwctl station "$station" connect "$ssid"
+  fi
+  if online 30 && reachable; then
+    echo "network: online on $ssid"
+    exit 0
+  fi
+  echo "network: could not reach Valve's servers through $ssid; try again"
+done

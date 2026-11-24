@@ -1,0 +1,186 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# SteamOS first-boot installer, install stage. Run by firstboot after its
+# checks pass, from RAM. It replaces the Root placeholder with SteamOS's
+# partitions in the same extent, rebuilds SteamOS from Valve's signed bundle,
+# sets slot A up with the Aurora layer and makes the ESP boot SteamOS's
+# chainloader. Every step can run again: an interrupted install resumes from
+# Boot on the next start.
+#
+# usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK
+set -euo pipefail
+
+say() { echo "install: $*"; }
+fail() { echo "install: FAIL $*" >&2; exit 1; }
+(( $# == 3 )) || fail "usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK"
+esp=$1 boot=$2 disk=$3
+lib=/usr/lib/steamos-aurora
+steam=$boot/steamos
+source "$lib/valve-bundle.sh"
+source "$steam/release"
+source "$lib/layout"
+work=/run/steamos-firstboot/install
+mkdir -p "$work"
+
+sector=$(blockdev --getss "$disk")
+record=$esp/aurora/replaced-root.json
+source "$lib/partitions.conf"
+mib=$(( 1048576 / sector ))
+efi_sectors=$(( EFI_MIB * mib ))
+var_sectors=$(( VAR_MIB * mib ))
+home_minimum=$(( HOME_MINIMUM_MIB * mib ))
+linux_type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+names=(efi-A rootfs-A var-A efi-B rootfs-B var-B home)
+
+# Valve's bundle, verified against Valve's CA, for the build this image pins.
+say "downloading SteamOS $BUILD_ID from Valve"
+bundle=$work/valve
+mkdir -p "$bundle"
+curl -sSfL --proto '=https' --retry 5 -o "$bundle/steamos.raucb" "$BUNDLE_URL"
+valve_split "$bundle/steamos.raucb" "$bundle"
+valve_verify "$bundle" "$steam/valve-steamos-ca.pem"
+rm -rf -- "$bundle/bundle"
+valve_unpack "$bundle"
+[[ $(valve_manifest "$bundle" update.version) == "$BUILD_ID" ]] || fail "Valve's bundle is not build $BUILD_ID"
+rootfs_bytes=$(valve_manifest "$bundle" image.rootfs.size)
+[[ $rootfs_bytes == "$ROOTFS_BYTES" ]] || fail "Valve's root filesystem is $rootfs_bytes bytes, the image expects $ROOTFS_BYTES"
+rootfs_sectors=$(( (rootfs_bytes + mib * sector - 1) / (mib * sector) * mib ))
+say "SteamOS $BUILD_ID verified: root filesystem $(( rootfs_bytes / 1048576 )) MiB"
+
+# Root's extent and, once recorded, the partitions that replace it.
+table() { sfdisk -J "$disk"; }
+part_by_uuid() { table | jq -r --arg u "${1^^}" '.partitiontable.partitions[] | select((.uuid | ascii_upcase) == $u)'; }
+if [[ ! -s $record ]]; then
+  root=$(blkid -t "UUID=$ROOT_UUID" -o device | head -n 1)
+  [[ -b $root && /dev/$(lsblk -no PKNAME "$root") == "$disk" ]] || fail "no Root placeholder $ROOT_UUID on $disk"
+  root_uuid=$(lsblk -no PARTUUID "$root")
+  [[ -n $root_uuid ]] || fail "Root $root has no partition UUID"
+  uuids=()
+  for _ in "${names[@]}"; do uuids+=("$(cat /proc/sys/kernel/random/uuid)"); done
+  # First on the ESP, so macOS can remove the installation at every later step.
+  mkdir -p "$esp/aurora"
+  jq -n --arg root "${root_uuid^^}" '{schema: 1, root: $root, partitions: $ARGS.positional}' \
+    --args "${uuids[@]^^}" > "$record.new"
+  sync -f "$record.new"
+  mv -- "$record.new" "$record"
+  sync -f "$record"
+  say "recorded the partitions that replace Root in aurora/replaced-root.json"
+fi
+root_uuid=$(jq -er .root "$record")
+mapfile -t uuids < <(jq -er '.partitions[]' "$record")
+(( ${#uuids[@]} == ${#names[@]} )) || fail "aurora/replaced-root.json does not name ${#names[@]} partitions"
+
+old=$(part_by_uuid "$root_uuid")
+if [[ -n $old ]]; then
+  # The extent: Root, unchanged since the Aurora installer wrote it.
+  start=$(jq -r .start <<< "$old")
+  size=$(jq -r .size <<< "$old")
+  node=$(jq -r .node <<< "$old")
+  # Still the placeholder the image wrote, not anything else in its place.
+  [[ $(blkid -o value -s UUID "$node") == "$ROOT_UUID" ]] || fail "the recorded Root $node is not the placeholder $ROOT_UUID"
+  (( size >= 2 * (efi_sectors + rootfs_sectors + var_sectors) + home_minimum )) \
+    || fail "Root is $(( size / mib )) MiB; SteamOS needs at least $(( (2 * (efi_sectors + rootfs_sectors + var_sectors) + home_minimum) / mib )) MiB"
+  (( start % mib == 0 )) || fail "Root does not start on a MiB boundary"
+  layout=$work/layout.sfdisk
+  : > "$layout"
+  at=$start
+  for i in "${!names[@]}"; do
+    case ${names[i]} in
+      efi-*) length=$efi_sectors ;;
+      rootfs-*) length=$rootfs_sectors ;;
+      var-*) length=$var_sectors ;;
+      home) length=$(( start + size - at )) ;;
+    esac
+    echo "start=$at, size=$length, type=$linux_type, uuid=${uuids[i]}, name=${names[i]}" >> "$layout"
+    at=$(( at + length ))
+  done
+  number=$(jq -r .node <<< "$old" | grep -o '[0-9]*$')
+  say "replacing Root (partition $number, $(( size / mib )) MiB) with SteamOS's partitions"
+  sfdisk --no-reread --no-tell-kernel --delete "$disk" "$number"
+  sfdisk --no-reread --no-tell-kernel --append "$disk" < "$layout"
+  partx --delete --nr "$number" "$disk"
+  partx --add "$disk" 2> /dev/null || :
+  partx --update "$disk"
+  udevadm settle
+fi
+declare -A dev
+for i in "${!names[@]}"; do
+  [[ -n $(part_by_uuid "${uuids[i]}") ]] || fail "partition ${names[i]} (${uuids[i]}) is not on $disk"
+  link=/dev/disk/by-partuuid/${uuids[i],,}
+  udevadm wait --timeout=60 "$link"
+  dev[${names[i]}]=$(realpath "$link")
+done
+
+# Slot A from Valve's chunk store, checked against the signed manifest. Slot
+# B stays empty until SteamOS's first update writes it.
+say "rebuilding SteamOS onto ${dev[rootfs-A]}"
+DESYNC=$lib/desync valve_extract "$bundle" "$STORE_URL" "${dev[rootfs-A]}"
+for slot in A B; do
+  mkfs.vfat -n "EFI-$slot" "${dev[efi-$slot]}" > /dev/null
+  mkfs.ext4 -q -F -L "var-$slot" "${dev[var-$slot]}"
+done
+if [[ $(blkid -o value -s LABEL "${dev[home]}" 2> /dev/null) != home ]]; then
+  mkfs.ext4 -q -F -L home -O casefold -T huge -m 0 "${dev[home]}"
+fi
+
+mnt=$work/mnt
+mkdir -p "$mnt"/{rootfs,var,efi-A,efi-B}
+cleanup() { for m in "$mnt"/var "$mnt"/rootfs "$mnt"/efi-A "$mnt"/efi-B; do mountpoint -q "$m" && umount "$m"; done; }
+trap cleanup EXIT
+mount -t btrfs -o ro "${dev[rootfs-A]}" "$mnt/rootfs"
+mount "${dev[var-A]}" "$mnt/var"
+mount "${dev[efi-A]}" "$mnt/efi-A"
+mount "${dev[efi-B]}" "$mnt/efi-B"
+
+# Slot A's /var starts as the one SteamOS ships in its root filesystem.
+cp -a "$mnt/rootfs/var/." "$mnt/var/"
+# The index of what is in slot A: the seed SteamOS's updater starts from.
+mkdir -p "$mnt/var/lib/steamos-atomupd"
+cp "$bundle/bundle/rootfs.img.caibx" "$mnt/var/lib/steamos-atomupd/rootfs.caibx"
+
+# The partition sets SteamOS names its partitions by, one view per slot, as
+# SteamOS's steamos-partsets writes them.
+esp_uuid=$(lsblk -no PARTUUID "$(findmnt -no SOURCE "$esp")")
+for slot in A B; do
+  sets=$mnt/efi-$slot/SteamOS/partsets
+  other=B
+  [[ $slot == B ]] && other=A
+  mkdir -p "$sets"
+  : > "$sets/all"
+  printf 'esp %s\nhome %s\n' "${esp_uuid,,}" "${uuids[6],,}" > "$sets/shared"
+  echo "esp ${esp_uuid,,}" >> "$sets/all"
+  for s in A B; do
+    : > "$sets/$s"
+    for part in efi rootfs var; do
+      for i in "${!names[@]}"; do
+        [[ ${names[i]} == "$part-$s" ]] || continue
+        echo "$part ${uuids[i],,}" >> "$sets/$s"
+        echo "$part-$s ${uuids[i],,}" >> "$sets/all"
+      done
+    done
+  done
+  echo "home ${uuids[6],,}" >> "$sets/all"
+  cp "$sets/$slot" "$sets/self"
+  cp "$sets/$other" "$sets/other"
+done
+
+# Slot A: the Aurora layer for this build, its initramfs, kernel and GRUB.
+say "setting slot A up with the Aurora layer"
+"$lib/slot-setup" "$steam/layer" "$mnt/rootfs" "$mnt/var" "$mnt/efi-A"
+
+# The ESP: SteamOS's chainloader, limited to this disk, and slot A's boot
+# configuration. Aurora's GRUB stays as aurora/firstboot.efi.
+bootconf=$mnt/rootfs/usr/lib/steamos-efi/steamos-bootconf
+mkdir -p "$esp/SteamOS/conf" "$esp/EFI/BOOT"
+[[ -e $esp/SteamOS/conf/A.conf ]] || "$bootconf" --conf-dir "$esp/SteamOS/conf" create --image A --set title A
+"$bootconf" --conf-dir "$esp/SteamOS/conf" --image A set-mode reboot
+steamcl=$mnt/rootfs/usr/lib/steamos-efi/aarch64-efi/steamcl.efi
+if [[ $(sha256sum < "$steamcl") != "$(sha256sum < "$esp/EFI/BOOT/BOOTAA64.EFI")" ]]; then
+  [[ -e $esp/aurora/firstboot.efi ]] || cp "$esp/EFI/BOOT/BOOTAA64.EFI" "$esp/aurora/firstboot.efi"
+  cp "$steamcl" "$esp/EFI/BOOT/BOOTAA64.EFI.new"
+  : > "$esp/EFI/BOOT/steamcl-restricted"
+  sync -f "$esp/EFI/BOOT/BOOTAA64.EFI.new"
+  mv -- "$esp/EFI/BOOT/BOOTAA64.EFI.new" "$esp/EFI/BOOT/BOOTAA64.EFI"
+fi
+sync
+say "SteamOS $BUILD_ID is installed in slot A"

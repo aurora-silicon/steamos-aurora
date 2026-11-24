@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy the SteamOS first-boot system into RAM
+DefaultDependencies=no
+Wants=systemd-udevd.service systemd-udev-trigger.service
+After=systemd-udevd.service systemd-udev-trigger.service aurora-vendor-firmware.service
+Before=sysroot.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/steamos-aurora/steamos-firstboot-root

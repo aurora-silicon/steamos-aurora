@@ -1,9 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# SteamOS first-boot installer, check stage (v0). It finds the installation
-# the Aurora installer wrote and checks what the install will need. It changes
-# nothing on disk except its report, aurora/steamos-firstboot-report.txt on
-# the ESP, which macOS can read.
+# SteamOS first-boot installer. It finds the installation the Aurora installer
+# wrote and checks what the install needs, then brings the network up and runs
+# install-steamos. Its report, aurora/steamos-firstboot-report.txt on the ESP,
+# can be read from macOS. A development image (debug marker) stops after the
+# checks when STEAMOS_FIRSTBOOT_CHECK_ONLY is in the kernel command line.
 set -uo pipefail
 
 source /usr/lib/steamos-aurora/layout
@@ -17,7 +18,7 @@ ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; failures=$((failures + 1)); }
 note() { echo "      $*"; }
 
-echo "SteamOS (unofficial, Aurora) first-boot check v0, $(date -u +%FT%TZ)"
+echo "SteamOS (unofficial, Aurora) first-boot installer, $(date -u +%FT%TZ)"
 echo "kernel $(uname -r), image $IMAGE_VERSION"
 model=$(tr '\000' ' ' < /sys/firmware/devicetree/base/compatible 2>/dev/null)
 echo "machine: ${model:-unknown}"
@@ -33,60 +34,89 @@ if [[ $esp_uuid =~ ^[0-9a-fA-F-]{36}$ ]]; then
 fi
 [[ -b $esp ]] && ok "ESP $esp (partition UUID ${esp_uuid,,})" || bad "no ESP from the device tree (${esp_uuid:-none})"
 
-boot=$(blkid -t "UUID=$BOOT_UUID" -o device | head -n 1)
-root=$(blkid -t "UUID=$ROOT_UUID" -o device | head -n 1)
-[[ -b $boot ]] && ok "Boot $boot (filesystem $BOOT_UUID)" || bad "Boot filesystem $BOOT_UUID not found"
-[[ -b $root ]] && ok "Root placeholder $root (filesystem $ROOT_UUID)" || bad "Root placeholder $ROOT_UUID not found"
-
-# ESP, Boot and Root must be consecutive partitions of one disk, with nothing
-# between them: Root's space is what the install will repartition.
-if [[ -b $esp && -b $boot && -b $root ]]; then
-  disk=/dev/$(lsblk -no PKNAME "$esp")
-  if [[ /dev/$(lsblk -no PKNAME "$boot") == "$disk" && /dev/$(lsblk -no PKNAME "$root") == "$disk" ]]; then
-    ok "all on $disk"
-    sfdisk -d "$disk" > "$work/table.txt"
-    awk -F'[:,=]' '/^\/dev\// { gsub(/ /, ""); print $1, $3, $5 }' "$work/table.txt" | sort -k2,2n > "$work/parts.txt"
-    order=$(awk '{print $1}' "$work/parts.txt" | tr '\n' ' ')
-    if [[ " $order" == *" $esp $boot $root "* ]]; then
-      ok "ESP, Boot and Root are consecutive"
-    else
-      bad "ESP, Boot and Root are not consecutive: $order"
-    fi
-    read -r _ root_start root_sectors < <(grep "^$root " "$work/parts.txt")
-    note "Root starts at sector $root_start, $root_sectors sectors ($(( root_sectors * $(cat /sys/block/${disk#/dev/}/queue/logical_block_size) / 1073741824 )) GiB)"
-    note "partition table: $(grep -c '^/dev/' "$work/table.txt") partitions, sector size $(cat /sys/block/${disk#/dev/}/queue/logical_block_size)"
-  else
-    bad "ESP, Boot and Root are on different disks"
-  fi
-fi
-
-# What the Aurora installer left on the ESP.
+# What the Aurora installer left on the ESP. An install that already
+# replaced Root recorded that there first.
 espdir=$work/esp
+record=
 if [[ -b $esp ]] && mkdir -p "$espdir" && mount -t vfat "$esp" "$espdir"; then
+  mkdir -p "$espdir/aurora"
   if [[ -f $espdir/omarchy/install.conf ]]; then
     ok "install.conf: $(tr '\n' ' ' < "$espdir/omarchy/install.conf")"
     grep -qx 'encrypt=0' "$espdir/omarchy/install.conf" || bad "install.conf asks for encryption; SteamOS has none"
   else
     bad "no omarchy/install.conf on the ESP"
   fi
-  [[ -s $espdir/vendorfw/firmware.cpio ]] && ok "vendor firmware on the ESP" || bad "no vendorfw/firmware.cpio on the ESP"
-  [[ -e $espdir/aurora/replaced-root.json ]] && note "aurora/replaced-root.json already exists"
+  [[ -s $espdir/vendorfw/firmware.cpio ]] && ok "vendor firmware on the ESP" || note "no vendorfw/firmware.cpio on the ESP"
+  if [[ -s $espdir/aurora/replaced-root.json ]]; then
+    record=$espdir/aurora/replaced-root.json
+    note "aurora/replaced-root.json exists: resuming an install"
+  fi
 else
   bad "cannot mount the ESP"
   espdir=
 fi
 
-# Hardware the install will use.
-if [[ $(systemctl is-active aurora-vendor-firmware.service) == active ]]; then
+boot=$(blkid -t "UUID=$BOOT_UUID" -o device | head -n 1)
+[[ -b $boot ]] && ok "Boot $boot (filesystem $BOOT_UUID)" || bad "Boot filesystem $BOOT_UUID not found"
+if [[ -b $boot ]]; then
+  mkdir -p "$work/boot"
+  mount -t ext4 -o ro "$boot" "$work/boot" && [[ -s $work/boot/steamos/release ]] \
+    && ok "SteamOS $(. "$work/boot/steamos/release" && echo "$BUILD_ID") and the Aurora layer on Boot" \
+    || bad "Boot has no steamos/release"
+fi
+# Root's space comes next: the placeholder, or what replaced it.
+if [[ -n $record ]]; then
+  next_uuid=$(jq -r '.partitions[0]' "$record")
+  next=$(blkid -t "PARTUUID=${next_uuid,,}" -o device | head -n 1)
+  [[ -b $next ]] || next=$(blkid -t "PARTUUID=$(jq -r .root "$record" | tr A-F a-f)" -o device | head -n 1)
+  [[ -b $next ]] && ok "Root's space starts at $next" || bad "neither Root nor its replacement is on this Mac"
+else
+  next=$(blkid -t "UUID=$ROOT_UUID" -o device | head -n 1)
+  [[ -b $next ]] && ok "Root placeholder $next (filesystem $ROOT_UUID)" || bad "Root placeholder $ROOT_UUID not found"
+fi
+
+# ESP, Boot and Root must be consecutive partitions of one disk, with nothing
+# between them: Root's space is what the install repartitions.
+disk=
+if [[ -b $esp && -b $boot && -b $next ]]; then
+  disk=/dev/$(lsblk -no PKNAME "$esp")
+  if [[ /dev/$(lsblk -no PKNAME "$boot") == "$disk" && /dev/$(lsblk -no PKNAME "$next") == "$disk" ]]; then
+    ok "all on $disk"
+    order=$(sfdisk -J "$disk" | jq -r '.partitiontable.partitions | sort_by(.start)[] | .node' | tr '\n' ' ')
+    if [[ " $order" == *" $esp $boot $next "* ]]; then
+      ok "ESP, Boot and Root are consecutive"
+    else
+      bad "ESP, Boot and Root are not consecutive: $order"
+    fi
+    note "partition table: $(wc -w <<< "$order") partitions, sector size $(blockdev --getss "$disk")"
+  else
+    bad "ESP, Boot and Root are on different disks"
+    disk=
+  fi
+fi
+
+# Hardware the install may use. The network is what it needs; Wi-Fi needs
+# the Mac's firmware, which the initramfs handed over in /run.
+if [[ -s /run/aurora-firmware/vendorfw/.vendorfw.manifest ]]; then
   ok "vendor firmware loaded"
 else
-  bad "aurora-vendor-firmware.service is $(systemctl is-active aurora-vendor-firmware.service)"
+  note "no vendor firmware in /run/aurora-firmware (Wi-Fi will not work)"
 fi
 wifi=$(iw dev 2>/dev/null | awk '/Interface/ {print $2}' | tr '\n' ' ')
-[[ -n $wifi ]] && ok "Wi-Fi interface: $wifi" || bad "no Wi-Fi interface"
+[[ -n $wifi ]] && ok "Wi-Fi interface: $wifi" || note "no Wi-Fi interface"
 gpu=$(ls /dev/dri 2>/dev/null | tr '\n' ' ')
 [[ -n $gpu ]] && ok "DRM devices: $gpu" || note "no DRM devices yet (the GPU driver loads in SteamOS)"
 
+# The install, once every check has passed.
+installed=0
+if (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdline; then
+  echo
+  if /usr/lib/steamos-aurora/network && /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk"; then
+    installed=1
+  else
+    bad "the install did not finish; starting this Mac again resumes it"
+  fi
+fi
 
 echo
 errors=$(dmesg --level=err,crit,alert,emerg 2>/dev/null)
@@ -95,15 +125,18 @@ note "kernel errors: $(grep -c . <<< "$errors")"
 echo
 if (( failures )); then
   echo "RESULT: $failures check(s) failed"
+elif (( installed )); then
+  echo "RESULT: SteamOS installed; restarting into it"
 else
   echo "RESULT: all checks passed"
 fi
 
 if [[ -n $espdir ]]; then
-  mkdir -p "$espdir/aurora"
   cp "$report" "$espdir/aurora/steamos-firstboot-report.txt"
   sync
+  umount "$work/boot" 2>/dev/null || :
   umount "$espdir"
   echo "Report saved to the ESP as aurora/steamos-firstboot-report.txt"
 fi
+(( installed )) && systemctl reboot
 exit 0

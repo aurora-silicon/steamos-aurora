@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copy the first-boot system from Boot into RAM and prepare an overlay of it
+# for sysroot.mount. Boot is found by the filesystem UUID the image recorded.
+set -euo pipefail
+source /usr/lib/steamos-aurora/layout
+udevadm wait --timeout=60 "/dev/disk/by-uuid/$BOOT_UUID"
+mkdir -p /run/steamos-firstboot/{boot,system,rw}
+mount -t ext4 -o ro "/dev/disk/by-uuid/$BOOT_UUID" /run/steamos-firstboot/boot
+cp /run/steamos-firstboot/boot/steamos/system.sqfs /run/steamos-firstboot/system.sqfs
+umount /run/steamos-firstboot/boot
+mount -t squashfs -o loop,ro /run/steamos-firstboot/system.sqfs /run/steamos-firstboot/system
+mount -t tmpfs -o mode=0755 tmpfs /run/steamos-firstboot/rw
+mkdir /run/steamos-firstboot/rw/upper /run/steamos-firstboot/rw/work

@@ -1,0 +1,12 @@
+[Unit]
+Description=SteamOS first-boot system, in RAM
+DefaultDependencies=no
+Requires=steamos-firstboot-root.service
+After=steamos-firstboot-root.service
+Before=initrd-root-fs.target
+
+[Mount]
+What=overlay
+Where=/sysroot
+Type=overlay
+Options=lowerdir=/run/steamos-firstboot/system,upperdir=/run/steamos-firstboot/rw/upper,workdir=/run/steamos-firstboot/rw/work
