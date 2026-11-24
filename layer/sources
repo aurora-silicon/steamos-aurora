@@ -1,0 +1,15 @@
+# Sources of the hardware layer's packages that are rebuilt against SteamOS.
+# The same revisions and patches as the [aurora] packages, from
+# aurora-silicon/alarm-aurora; tools/check-layer shows which packages need it.
+
+# mesa-aurora (alarm-aurora packages/mesa-aurora/PKGBUILD _commit)
+MESA_COMMIT=d4ad4a4dce6d1d23ecd897d6d73fadf9ab618614
+
+# lsp-plugins-lv2 1.2.37-1.1 (alarm-aurora packages/lsp-plugins-lv2)
+LSP_URL=https://github.com/lsp-plugins/lsp-plugins/releases/download/1.2.37/lsp-plugins-src-1.2.37.tar.gz
+LSP_SHA512=815dad2836722c51f1a3639a1586c94350e251082fd609489bcc90d8ea8c6b0727aa448220789f24fb8efdcb8b8e84c8e641f15388121993842d54a1a31f332e
+ALARM_AURORA_COMMIT=3855c5495b0e17d76f7368159d999f62741af1ac
+LSP_PATCH=packages/lsp-plugins-lv2/1000-loud_comp-report-the-latency-of-the-FFT-size-in-use.patch
+LSP_PATCH_SHA256=f690481fca0a7f411aaaea6d7bb2fa0c986d10e90c70e785d6b39dfa00b6f62f
+LSP_CHECK=packages/lsp-plugins-lv2/lsp-latency-check.c
+LSP_CHECK_SHA256=f29a30224c43b2424ba6b2cfc4e3ec21a14efc6ac669e344c5c7cc2a45fe4399

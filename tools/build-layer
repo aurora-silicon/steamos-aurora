@@ -1,0 +1,136 @@
+#!/bin/bash
+# Build the hardware layer's packages that need SteamOS's own libraries
+# (tools/check-layer lists them) inside one SteamOS release's root filesystem,
+# with SteamOS's compiler, C library and build flags. Same sources, patches and
+# meson options as the [aurora] packages (layer/sources).
+#
+# usage: build-layer ROOTFS MESA_SOURCE OUT
+#   ROOTFS       a SteamOS root filesystem tree (fetch-steamos, then btrfs restore)
+#   MESA_SOURCE  a clean aurora-silicon/mesa checkout at MESA_COMMIT
+#   OUT          new directory; OUT/stage/<package> holds each built tree
+#
+# No root needed: the build runs in a user namespace mapped to the account's
+# subordinate IDs, on an overlay of ROOTFS, so ROOTFS stays as it is.
+set -euo pipefail
+trap 'echo "build-layer failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+source "$root/layer/sources"
+jobs=${AURORA_BUILD_JOBS:-10}
+fail() { echo "build-layer: $*" >&2; exit 2; }
+
+(( $# == 3 )) || fail "usage: build-layer ROOTFS MESA_SOURCE OUT"
+rootfs=$(realpath "$1")
+mesa=$(realpath "$2")
+out=$(realpath -m "$3")
+
+if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
+  [[ -f $rootfs/usr/lib/os-release && -x $rootfs/usr/bin/gcc ]] || fail "$rootfs is not a SteamOS root filesystem with its toolchain"
+  [[ $(git -C "$mesa" rev-parse HEAD) == "$MESA_COMMIT" ]] || fail "$mesa is not at $MESA_COMMIT"
+  [[ -z $(git -C "$mesa" status --porcelain) ]] || fail "$mesa has local changes"
+  [[ ! -e $out ]] || fail "$out exists; use a new output directory"
+  mkdir -p "$out"/{dl,stage,work}
+
+  fetch() {
+    local url=$1 algorithm=$2 sum=$3 path=$4
+    curl -sSfL --proto '=https' -o "$path" "$url"
+    echo "$sum  $path" | "${algorithm}sum" -c --quiet -
+  }
+  alarm=https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/$ALARM_AURORA_COMMIT
+  fetch "$LSP_URL" sha512 "$LSP_SHA512" "$out/dl/lsp-plugins.tar.gz"
+  fetch "$alarm/$LSP_PATCH" sha256 "$LSP_PATCH_SHA256" "$out/dl/lsp-plugins.patch"
+  fetch "$alarm/$LSP_CHECK" sha256 "$LSP_CHECK_SHA256" "$out/dl/lsp-latency-check.c"
+
+  # Asahi's CL shaders are precompiled by Mesa's own compilers, which need
+  # LLVM, libclc and the SPIR-V translator. They run only at build time, so they
+  # are built here on the host; the driver tree links neither (mesa-aurora does
+  # the same).
+  export MESA_GIT_SHA1_OVERRIDE=$MESA_COMMIT
+  meson setup "$out/work/host-tools" "$mesa" --buildtype plain --wrap-mode nodownload \
+    -Dplatforms= -Dgallium-drivers=asahi -Dvulkan-drivers=asahi -Dglx=disabled -Degl=disabled \
+    -Dgbm=disabled -Dvideo-codecs= -Dvulkan-layers= -Dllvm=enabled -Dgallium-rusticl=false \
+    -Dlmsensors=disabled -Dbuild-tests=false > "$out/work/host-tools.log"
+  ninja -C "$out/work/host-tools" -j "$jobs" \
+    src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/asahi/clc/asahi_clc >> "$out/work/host-tools.log"
+  echo "Host shader compilers built"
+
+  export STEAMOS_AURORA_IN_NAMESPACE=1
+  exec unshare --map-auto --map-root-user --mount --pid --fork --kill-child "$0" "$@"
+fi
+
+# An overlay of SteamOS to build in, with the host's /usr at /host/usr for the
+# shader compilers, which run with the host's loader and libraries.
+sysroot=$out/work/sysroot
+mkdir -p "$sysroot" "$out/work/upper" "$out/work/overlay"
+mount -t overlay overlay -o "lowerdir=$rootfs,upperdir=$out/work/upper,workdir=$out/work/overlay" "$sysroot"
+mount --rbind /dev "$sysroot/dev"
+mount -t proc proc "$sysroot/proc"
+mount --rbind /sys "$sysroot/sys"
+mount -t tmpfs tmpfs "$sysroot/tmp"
+mount -t tmpfs tmpfs "$sysroot/run"
+resource=$(clang -print-resource-dir)
+for path in /host/usr /src/mesa /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
+  mkdir -p "$sysroot$path"
+done
+# Recursive: a user namespace may not bind a directory without the mounts
+# below it. The read-only remount keeps the source's locked flags (atime).
+bind_ro() {
+  local flags
+  flags=$(findmnt -no VFS-OPTIONS -T "$1" | tr , '\n' | grep -vx rw | paste -sd, -)
+  mount --rbind "$1" "$2"
+  mount -o "remount,bind,ro${flags:+,$flags}" "$2"
+}
+bind_ro /usr "$sysroot/host/usr"
+bind_ro /usr/share/clc "$sysroot/usr/share/clc"
+bind_ro "$resource" "$sysroot$resource"
+bind_ro "$mesa" "$sysroot/src/mesa"
+bind_ro "$out/work/host-tools" "$sysroot/src/host-tools"
+bind_ro "$out/dl" "$sysroot/src/dl"
+mount --bind "$out/stage" "$sysroot/out"
+
+host=(/host/usr/lib/ld-linux-aarch64.so.1 --library-path /host/usr/lib)
+tool() { printf "%s = ['%s', '%s', '%s', '/src/host-tools/%s']\n" "$1" "${host[@]}" "$2"; }
+{
+  echo '[binaries]'
+  tool mesa_clc src/compiler/clc/mesa_clc
+  tool vtn_bindgen2 src/compiler/spirv/vtn_bindgen2
+  tool asahi_clc src/asahi/clc/asahi_clc
+} > "$sysroot/tmp/tools.ini"
+
+inside() {
+  chroot "$sysroot" /usr/bin/env -i PATH=/usr/bin HOME=/root LANG=C.UTF-8 \
+    MESA_GIT_SHA1_OVERRIDE="$MESA_COMMIT" JOBS="$jobs" /bin/bash -euo pipefail -c \
+    'source /etc/makepkg.conf; export CFLAGS CXXFLAGS LDFLAGS; '"$1"
+}
+
+# mesa-aurora's native GL and Borealis tree: its _options, LLVM-free.
+inside '
+meson setup /build/mesa /src/mesa --prefix /usr --libexecdir lib --sbindir bin --buildtype plain \
+  --wrap-mode nodownload -Db_pie=true -Db_ndebug=true -Dpython.bytecompile=1 \
+  -Dplatforms=x11,wayland -Dgallium-drivers=asahi,zink,softpipe -Dvulkan-drivers=asahi \
+  -Degl=enabled -Dgbm=enabled -Dglx=dri -Dgles1=enabled -Dgles2=enabled -Dglvnd=enabled \
+  -Dvideo-codecs=all -Dvulkan-layers= -Dexpat=enabled -Dzstd=enabled -Dlmsensors=enabled \
+  -Dlibunwind=disabled -Dvalgrind=disabled --native-file /tmp/tools.ini -Dgallium-rusticl=false \
+  -Dllvm=disabled -Dspirv-tools=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dbuild-tests=true
+meson compile -C /build/mesa -j "$JOBS"
+meson test -C /build/mesa --print-errorlogs --num-processes "$JOBS"
+DESTDIR=/out/mesa meson install -C /build/mesa --no-rebuild
+strings /out/mesa/usr/lib/libvulkan_asahi.so | grep -F "(git-${MESA_GIT_SHA1_OVERRIDE:0:10}), Borealis"
+' > "$out/work/mesa.log" 2>&1 || { tail -n 40 "$out/work/mesa.log" >&2; exit 1; }
+echo "Mesa built: $out/stage/mesa"
+
+# lsp-plugins-lv2: the LV2 bundle with the loud_comp latency fix, checked by the
+# same latency test as the [aurora] package.
+inside '
+mkdir -p /build && tar -xzf /src/dl/lsp-plugins.tar.gz -C /build
+patch -d /build/lsp-plugins -Np1 < /src/dl/lsp-plugins.patch
+make -C /build/lsp-plugins config VERBOSE=1 FEATURES="lv2 ui xdg" PREFIX=/usr
+make -C /build/lsp-plugins -j "$JOBS" VERBOSE=1
+make -C /build/lsp-plugins FEATURES="lv2 ui xdg" PREFIX=/usr DESTDIR=/build/lsp-root install
+gcc $CFLAGS -o /build/lsp-latency-check /src/dl/lsp-latency-check.c $(pkg-config --cflags --libs lilv-0) -lm
+LV2_PATH=/build/lsp-root/usr/lib/lv2 /build/lsp-latency-check
+install -d /out/lsp-plugins-lv2/usr/lib /out/lsp-plugins-lv2/usr/share/licenses/lsp-plugins-lv2
+cp -a /build/lsp-root/usr/lib/lv2 /out/lsp-plugins-lv2/usr/lib/
+install -m644 /build/lsp-plugins/COPYING /out/lsp-plugins-lv2/usr/share/licenses/lsp-plugins-lv2/
+' > "$out/work/lsp-plugins.log" 2>&1 || { tail -n 40 "$out/work/lsp-plugins.log" >&2; exit 1; }
+echo "lsp-plugins-lv2 built: $out/stage/lsp-plugins-lv2"
