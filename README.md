@@ -6,15 +6,32 @@ This repository contains no Valve software. Its tools download SteamOS from Valv
 
 - `lib/valve-bundle.sh`: split, verify, unpack and rebuild Valve's RAUC bundles.
 - `tools/fetch-steamos RELEASE DIR`: fetch and verify one release (`releases/`) on a development machine.
-- `tools/build-image DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
+- `tools/check-layer ROOTFS CACHE PACKAGE...`: which `[aurora]` packages run on a SteamOS release as built.
+- `tools/build-layer ROOTFS MESA DIR`: rebuild the packages that don't (Mesa, lsp-plugins) inside the release, with its toolchain.
+- `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
+- `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
+- `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
 - `tools/assemble-payload INSTALLER BUNDLE DIR`: turn the bundle into the installer payload with the installer's own assembler.
 - `tools/macos-developer-build INSTALLER PAYLOAD_DIR DIR`: on macOS, build an ad-hoc developer installer that trusts a throwaway test key and installs the local payload.
 
+`layer/` is the hardware layer: the packages and paths it takes (`packages`), the SteamOS files it may replace (`overrides`), the SteamOS scripts it is written against (`valve-interfaces`), the rebuilt sources (`sources`) and its own files (`files/`). `firstboot/` is the first-boot installer.
+
+## Building
+
+On an aarch64 Linux machine, with the release's root filesystem from `tools/fetch-steamos` (restored with `btrfs restore`) and a Mesa checkout at `layer/sources`' `MESA_COMMIT`:
+
+```
+tools/build-layer ROOTFS MESA OUT/layer-build
+tools/assemble-layer ROOTFS OUT/layer-build CACHE KEY.pem OUT/layer
+tools/build-image 0.4.5 OUT/layer OUT/image
+tools/vm-test OUT/image/bundle QEMU_EFI.fd OUT/vm
+```
+
 ## Testing on a Mac
 
-1. On Linux: `tools/build-image OUT/image`, then `tools/assemble-payload ~/aurora-installer OUT/image/bundle OUT/payload`. The installer checkout must be on a revision that knows `steamos-gamemode` (aurora-installer#224).
+1. On Linux: build the image as above, then `tools/assemble-payload ~/aurora-installer OUT/image/bundle OUT/payload`. The installer checkout must be on a revision that knows `steamos-gamemode` (aurora-installer#224).
 2. Copy `OUT/payload` and this repository to the Mac's macOS.
 3. In macOS, with Xcode and `brew install openssl@3`: `PATH="/opt/homebrew/opt/openssl@3/bin:$PATH" tools/macos-developer-build ~/aurora-installer ~/payload ~/steamos-dev`, then install the `.pkg` it prints.
-4. Run Aurora Installer, choose SteamOS (unofficial, Aurora) and install. After the reboot into Linux, the first boot writes `aurora/steamos-firstboot-report.txt` to the ESP; macOS can read it with `diskutil mount` on the ESP.
+4. Run Aurora Installer, choose SteamOS (unofficial, Aurora) and install. After the reboot into Linux, the first boot checks the Mac, asks for a Wi-Fi network if there is no wired one, downloads SteamOS from Valve and installs it, then restarts into SteamOS. It writes `aurora/steamos-firstboot-report.txt` to the ESP either way; macOS can read it with `diskutil mount` on the ESP.
 
 Build roots are owned by the account's subordinate IDs; remove them with `unshare --map-auto --map-root-user rm -r -- DIR`.

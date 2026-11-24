@@ -16,33 +16,50 @@ Valve's SteamOS for ARM on every Apple silicon Mac Aurora supports (M1 to M4, A1
 
 ## First boot
 
-1. GRUB on the ESP boots the first-boot installer from `Boot`. It copies itself to RAM, so nothing it needs lives on `Root`.
+1. GRUB on the ESP boots Boot's kernel. Its initramfs copies the first-boot system (`steamos/system.sqfs` on Boot) into RAM and runs it, so nothing it needs lives on `Root`. It is a plain Arch Linux ARM system with Aurora's packages: systemd-networkd, iwd and D-Bus work as on any Aurora system.
 2. It reads `omarchy/install.conf` from the ESP. SteamOS has no disk encryption, so it requires `encrypt=0` and stops otherwise.
-3. It loads the Mac's firmware from the ESP with Aurora's `load-vendor-firmware`, brings up Wi-Fi and asks for a network.
-4. It identifies `Root`: the partition directly after `Boot` on the same disk, holding the placeholder filesystem whose UUID the image recorded. Anything else stops the install.
-5. It downloads Valve's RAUC bundle, verifies its CMS signature against Valve's CA pinned in this repo, and checks `[update] compatible=steamos-aarch64`.
-6. It chooses new partition UUIDs and writes `aurora/replaced-root.json` on the ESP first (Root's UUID and the new UUIDs), then replaces `Root` with SteamOS's partitions in the same extent, contiguous, all with the GPT Linux filesystem type: `efi-A`, `rootfs-A`, `var-A`, `efi-B`, `rootfs-B`, `var-B`, `home`. Writing the record first means removal from macOS works at every later step; an interrupted install reruns from `Boot`.
-7. It rebuilds `rootfs-A` straight onto the partition with desync from Valve's chunk store and checks the SHA-256 and size in the signed manifest.
-8. It installs the hardware layer into `rootfs-A` (below), writes the partsets on both `efi` partitions, installs `steamcl.efi` and slot A's boot configuration, and reboots into SteamOS.
+3. It finds the ESP from the device tree (`chosen/asahi,efi-system-partition`), Boot and the Root placeholder by the filesystem UUIDs the image recorded, and checks that they are consecutive partitions of one disk. Anything else stops the install.
+4. It brings the network up: a wired link at once, otherwise Wi-Fi with iwd, the network chosen on the console. Wi-Fi uses the firmware the initramfs took from the ESP.
+5. It downloads Valve's RAUC bundle for the build the image pins (`releases/`), verifies its CMS signature against Valve's CA pinned in this repo, and checks `[update] compatible=steamos-aarch64` and the build.
+6. It chooses new partition UUIDs and writes `aurora/replaced-root.json` on the ESP first (Root's UUID and the new UUIDs), then replaces `Root` with SteamOS's partitions in the same extent, contiguous, all with the GPT Linux filesystem type: `efi-A` and `efi-B` (256 MiB, FAT), `rootfs-A` and `rootfs-B` (the bundle's image size), `var-A` and `var-B` (2 GiB, ext4), `home` (the rest, ext4 with casefolding as SteamOS formats it). Writing the record first means removal from macOS works at every later step; an interrupted install reruns from `Boot` and resumes from the record.
+7. It rebuilds `rootfs-A` straight onto the partition with desync from Valve's chunk store and checks the SHA-256 and size in the signed manifest. Slot B stays empty until SteamOS's first update writes it.
+8. It seeds `var-A` from the root filesystem's own `/var`, with the bundle's index as the seed for the next update, writes the partition sets on both `efi` partitions as `steamos-partsets` does, sets slot A up (below), creates slot A's boot configuration on the ESP with SteamOS's EFI `steamos-bootconf`, installs SteamOS's chainloader (`steamcl.efi`, restricted to this disk) as the ESP's `EFI/BOOT/BOOTAA64.EFI` and reboots into SteamOS. Aurora's GRUB is kept as `aurora/firstboot.efi`.
+
+## Booting SteamOS
+
+m1n1, U-Boot and the ESP are Aurora's, as for every Aurora system. From there it is SteamOS's EFI boot, as on the Steam Deck: `steamcl.efi` picks a slot from the boot configurations in `SteamOS/conf` on the ESP and starts `\EFI\steamos\grubaa64.efi` on that slot's `efi` partition. That GRUB is built by the slot's own `grub-mkimage` and boots the slot's kernel and initramfs from the same partition.
+
+The slot's initramfs is Aurora's systemd initramfs (vendor firmware, early KMS, the Apple storage and display chain), built by the slot's own mkinitcpio, with SteamOS's boot steps as systemd units in place of SteamOS's busybox hooks: name the partitions by partition set from `steamos.efi=PARTUUID=` (as `partsets` does), mount the slot's `var` and the `/etc` overlay on it (as `etc_overlay` does), and merge the Aurora layer into `/usr` (below). The kernel command line is SteamOS's root and partition set plus Aurora's own arguments, from the same GRUB snippets Aurora's other systems use.
+
+The Frame build's boot pieces stay unused: its `steamos-bootconf` keeps A/B state in the Frame's boot firmware, and its `/boot/kernelsetup.sh` writes the Frame's U-Boot. The layer selects SteamOS's EFI `steamos-bootconf`, which the same image ships, and the update hook does not run `kernelsetup.sh`.
 
 ## Updates
 
-SteamOS's updater writes Valve's next root filesystem into the other slot, then runs the update finalizer for that slot. The hardware layer's hook installs the matching Aurora packages into the new slot there. If they can't be installed, the update is not finalized and the current slot keeps booting. Valve's boot counting and rollback stay as they are.
+SteamOS's updater writes Valve's next root filesystem into the other slot, then runs RAUC's post-install handler. With the layer merged that handler is Aurora's (`layer/files/usr/lib/rauc/post-install.sh`): it does SteamOS's update steps with SteamOS's own tools (the other slot's partition sets and boot configuration, `holo-sync-var`, `steamos-finalize-install --no-boot-install` in the new slot) and, in place of the bootloader step, runs `slot-setup` for the new slot with the Aurora layer built for the new SteamOS build: the one the slot already has if the build is the same, otherwise Aurora's, downloaded and checked against the layer key. If any step fails, the new slot is not marked to boot and the current slot keeps booting. Valve's boot counting and rollback stay as they are.
+
+`layer/valve-interfaces` pins the SteamOS scripts this follows; the layer build stops when a release changes one, so each change is reviewed before a layer for that release exists.
 
 ## Hardware layer
 
-The same signed packages Aurora's other distributions use, from the `[aurora]` repository, verified with `aurora-keyring`: `linux-aurora`, `aura`, `asahi-scripts`, `aurora-boot`, `aurora-firmware`, `aurora-userpages`, `mesa-aurora`, `vulkan-aurora`, `aurora-audio`, `speakerguardd-v2`, plus one package from this repository with the SteamOS integration (update hook, Game Mode session, unit conditions). This depends on SteamOS's glibc being at least as new as the one the packages are built against; that is checked per SteamOS release.
+A systemd system extension (`/var/lib/extensions/steamos-aurora` in each slot's `var`), built per SteamOS build and signed by Aurora (`layer.json`, Ed25519). The initramfs merges it into `/usr` before SteamOS starts, so Aurora's kernel modules, firmware and units are there when systemd and udev start. It holds:
+
+- the same signed packages Aurora's other systems use, from `[aurora]`, verified with the pacman keyring, only the paths `layer/packages` lists: `linux-aurora`'s modules, firmware loading, early KMS, user pages;
+- Mesa (Asahi GL, Zink and Borealis) from mesa-aurora's revision and options, rebuilt inside the SteamOS release with its own toolchain, because `tools/check-layer` shows it needs a newer glibc than SteamOS has. The other packages run as built;
+- the SteamOS integration in `layer/files`.
+
+The layer replaces no SteamOS file except those `layer/overrides` lists (Mesa's drivers, the post-install handler, the EFI `steamos-bootconf`), and every ELF file in it must run on the release. Audio is not in the layer yet: until speakerguardd v2 and its speaker graph are, the speakers stay off.
 
 Valve's Steam Frame services stay installed and are kept off by their own hardware conditions (device tree compatible), not by a list of chips.
 
 ## Rules this design keeps
 
-- One kernel tree and one command line for every Mac. No `user4k=on` or `arm64.nosme`: those are fixed in the kernel and in FEX/Wine before release.
+- One kernel tree and one command line for every Mac: Aurora's, from its packages, as on Aurora's other systems.
 - Safety values come from the machine: speakers stay muted unless speakerguardd v2 has the machine's limits.
 - No Valve software in any Aurora artifact or repository. Valve's public CA certificate is pinned as a trust anchor only.
 
 ## Open questions
 
-- Valve's update channel: SteamOS for ARM 0.4.5 updates from the Steam Frame (`vr`) channel. Ask Valve for a generic arm64 build or channel once the proof of concept works.
-- How `/var` and `/home` are first populated without the Steam Frame recovery image.
-- How `steamos-finalize-install` calls a slot's kernel setup hook (arguments, environment).
+- Valve's update channel: SteamOS for ARM 0.4.5 updates from the Steam Frame (`vr`) channel. Ask Valve for a generic arm64 build or channel once the proof of concept works, and for a hook in `steamos-finalize-install` for platform boot setup, which would replace the layer's post-install handler.
+- Boot counting: the Steam Deck's GRUB counts boot attempts with Valve's steamenv module; the Frame build's GRUB has no such module, so a slot that fails before SteamOS marks it booted is not yet rolled back on its own.
+- Recovery: steamcl does not offer Boot's first-boot system once SteamOS is installed.
+- Steam itself: x86 games need FEX and the x86 Mesa (`mesa-aurora-fex-guest`) in SteamOS's FEX root.
