@@ -62,7 +62,9 @@ esp=$work/esp.img
 truncate -s "$efi_bytes" "$esp"
 mkfs.vfat -F 32 -i "$(jq -r .efi_volume_id "$bundle/image.json")" "$esp" > /dev/null
 "$mtools/mcopy" -s -i "$esp" "$bundle"/esp/* ::/
-printf 'encrypt=0\n' > "$work/install.conf"
+# As the Aurora installer writes it, with the layout macOS used: the first
+# boot must load it without asking, since nothing types in the VM.
+printf 'format=1\nencrypt=0\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\n' > "$work/install.conf"
 "$mtools/mmd" -i "$esp" ::/omarchy
 "$mtools/mcopy" -i "$esp" "$work/install.conf" ::/omarchy/install.conf
 dd if="$esp" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 2) conv=notrunc status=none
@@ -94,6 +96,7 @@ espat="$disk@@$(offset 2)"
 "$mtools/mcopy" -n -i "$espat" ::/aurora/steamos-firstboot-report.txt "$work/firstboot-report.txt"
 cat "$work/firstboot-report.txt"
 grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt"
+grep -qx 'keyboard: be-latin1 (macOS used com.apple.keylayout.Belgian)' "$work/firstboot-report.txt"
 
 # 3. The test unit, in slot A's /etc overlay (var-A is the disk's 7th partition).
 var_a=$(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[] | select(.name == "var-A") | .start * 512')
