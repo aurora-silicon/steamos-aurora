@@ -8,7 +8,8 @@
 #
 # Runs without root: it re-executes itself in a user namespace mapped to the
 # account's subordinate IDs, so packages keep their real file ownership.
-# STEAMOS_AURORA_DEBUG=0 leaves out the development shell (default 1).
+# STEAMOS_AURORA_DEBUG=1 makes a development image, with a root shell on the
+# second console (default 0).
 set -euo pipefail
 trap 'echo "build-image failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
@@ -17,7 +18,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 release=$root/releases/$1
 layer=$(realpath "$2")
 out=$(realpath -m "$3")
-debug=${STEAMOS_AURORA_DEBUG:-1}
+debug=${STEAMOS_AURORA_DEBUG:-0}
 [[ $debug == 0 || $debug == 1 ]] || { echo "STEAMOS_AURORA_DEBUG must be 0 or 1" >&2; exit 2; }
 
 if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then

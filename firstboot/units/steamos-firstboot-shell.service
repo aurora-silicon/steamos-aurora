@@ -11,7 +11,10 @@ StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/tty2
 TTYReset=yes
+TTYVHangup=yes
 Restart=always
+# An interactive bash ignores SIGTERM; it ends on a hangup, as at a real logout.
+KillSignal=SIGHUP
 
 [Install]
 WantedBy=multi-user.target
