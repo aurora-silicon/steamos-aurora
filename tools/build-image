@@ -44,6 +44,9 @@ mkdir -p "$sysroot"/{dev,proc,sys,run,etc/pacman.d,var/lib/pacman} "$work/cache"
 mount --rbind /dev "$sysroot/dev"
 mount -t proc proc "$sysroot/proc"
 mount --rbind /sys "$sysroot/sys"
+# The image is for every Mac, not the build host: none of the host's
+# firmware (its device tree, its boot record, its EFI variables) shows.
+mount -t tmpfs -o ro,mode=755 tmpfs "$sysroot/sys/firmware"
 mount -t tmpfs tmpfs "$sysroot/run"
 cp /etc/resolv.conf "$sysroot/etc/resolv.conf"
 
@@ -144,7 +147,7 @@ python3 "$platform/images/harden-grub.py" "$sysroot" --flavor arch \
 # Stage 2 for every Mac: aura, every board's device trees and U-Boot. In the C
 # locale a board's main tree sorts last, which is the one aura boots.
 mkdir -p "$sysroot/boot/efi/m1n1"
-LC_ALL=C AURORA_DEVICE_TREE_COMPATIBLE=/nonexistent chroot "$sysroot" update-m1n1 /boot/efi/m1n1/boot.bin
+LC_ALL=C chroot "$sysroot" update-m1n1 /boot/efi/m1n1/boot.bin
 esp=$bundle/esp
 cp -a "$sysroot/boot/efi" "$esp"
 install -Dm644 "$sysroot/usr/share/aura/stage1/aura-raw.bin" "$esp/aurora/stage1.bin"
