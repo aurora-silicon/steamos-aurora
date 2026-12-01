@@ -12,6 +12,9 @@ grub
 mkinitcpio
 iw
 iwd
+# The console menus (Wi-Fi, keyboard layout) and the layouts' names.
+dialog
+xkeyboard-config
 openssl
 curl
 jq

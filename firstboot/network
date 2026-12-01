@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Bring the first-boot system online for the download from Valve: a wired
 # link (USB Ethernet) through systemd-networkd at once, otherwise Wi-Fi
-# through iwd, with the network chosen on this console.
+# through iwd, chosen from a menu with the arrow keys. Only a passphrase is
+# typed, with the keyboard layout firstboot set.
 set -uo pipefail
 
 online() { /usr/lib/systemd/systemd-networkd-wait-online --any --ipv4 --timeout="$1" > /dev/null 2>&1; }
@@ -14,31 +15,84 @@ if online 20 && reachable; then
   exit 0
 fi
 
-station=$(iwctl device list 2> /dev/null | awk '$3 == "station" {print $1; exit}')
-station=${station:-$(iw dev 2> /dev/null | awk '/Interface/ {print $2; exit}')}
+# firstboot's output goes to its report; the menus draw on the console and
+# hand their answer back on fd 3.
+ask() { dialog --output-fd 3 --backtitle "Install SteamOS" "$@" 3>&1 1> /dev/tty 2> /dev/tty < /dev/tty; }
+objects() { busctl --json=short call net.connman.iwd / org.freedesktop.DBus.ObjectManager GetManagedObjects | jq '.data[0]'; }
+station=$(objects | jq -r 'to_entries[] | select(.value["net.connman.iwd.Station"]) | .key' | head -n 1)
 if [[ -z $station ]]; then
   echo "network: FAIL no wired network and no Wi-Fi device; connect a USB Ethernet adapter and restart" >&2
   exit 1
 fi
-# iwd scans on its own once the station is up; an empty answer scans again.
+device=$(objects | jq -r --arg s "$station" '.[$s]["net.connman.iwd.Device"].Name.data')
+scanning() { [[ $(busctl --json=short get-property net.connman.iwd "$station" net.connman.iwd.Station Scanning | jq .data) == true ]]; }
+# iwd scans by itself once the station is up; a scan takes a few seconds.
+settle() {
+  dialog --backtitle "Install SteamOS" --infobox "Looking for Wi-Fi networks…" 3 40 > /dev/tty
+  for _ in {1..60}; do scanning || return 0; sleep 0.5; done
+}
+
+settle
 while :; do
-  echo
-  iwctl station "$station" get-networks
-  read -r -p "Wi-Fi network name (empty to scan again): " ssid || exit 1
-  if [[ -z $ssid ]]; then
-    iwctl station "$station" scan
+  # Networks strongest first, as iwd orders them: name, security, signal.
+  mapfile -t rows < <(
+    busctl --json=short call net.connman.iwd "$station" net.connman.iwd.Station GetOrderedNetworks \
+      | jq -c '.data[0][]' | while read -r entry; do
+        path=$(jq -r '.[0]' <<< "$entry")
+        busctl --json=short get-property net.connman.iwd "$path" net.connman.iwd.Network Name Type \
+          | jq -rs --argjson dbm "$(jq '.[1] / 100 | floor' <<< "$entry")" '[.[0].data, .[1].data, $dbm] | @tsv'
+      done)
+  items=()
+  for i in "${!rows[@]}"; do
+    IFS=$'\t' read -r name type dbm <<< "${rows[i]}"
+    case $type in
+      open) security="open" ;;
+      psk) security="password" ;;
+      *) security="enterprise, not supported here" ;;
+    esac
+    bars=$(( dbm >= -60 ? 4 : dbm >= -67 ? 3 : dbm >= -75 ? 2 : 1 ))
+    items+=("$i" "$(printf '%-32s %-10s %s' "$name" "$(printf '%*s' "$bars" '' | tr ' ' '#')" "$security")")
+  done
+  items+=(scan "Scan again" hidden "Hidden network…")
+  choice=$(ask --no-tags --title "Wi-Fi" --cancel-label "Scan again" --menu \
+    "SteamOS downloads about 4.5 GB from Valve. Choose a network with the arrow keys and Enter, or connect USB Ethernet and choose Scan again." \
+    0 0 0 "${items[@]}")
+  case $? in
+    0) ;;
+    1 | 255) choice=scan ;;  # its Scan again button, or Esc
+    *) echo "network: FAIL the Wi-Fi menu could not open on this console" >&2; exit 1 ;;
+  esac
+  case $choice in
+    scan)
+      busctl call net.connman.iwd "$station" net.connman.iwd.Station Scan > /dev/null 2>&1
+      settle
+      continue ;;
+    hidden)
+      name=$(ask --title "Hidden network" --inputbox "Network name" 8 60) || continue
+      [[ -n $name ]] || continue
+      type=psk ;;
+    *)
+      IFS=$'\t' read -r name type _ <<< "${rows[choice]}" ;;
+  esac
+  if [[ $type != open && $type != psk ]]; then
+    ask --title "Wi-Fi" --msgbox "$name needs an enterprise sign-in, which this installer can't do. Choose another network or connect USB Ethernet." 8 60
     continue
   fi
-  read -r -s -p "Passphrase (empty for an open network): " passphrase || exit 1
-  echo
+  passphrase=
+  if [[ $type == psk ]]; then
+    passphrase=$(ask --title "$name" --insecure --passwordbox "Password (empty if the network has none)" 8 60) || continue
+  fi
+  dialog --backtitle "Install SteamOS" --infobox "Connecting to $name…" 3 60 > /dev/tty
   if [[ -n $passphrase ]]; then
-    iwctl --passphrase "$passphrase" station "$station" connect "$ssid"
+    iwctl --passphrase "$passphrase" station "$device" connect "$name" > /dev/null 2>&1
   else
-    iwctl station "$station" connect "$ssid"
+    iwctl station "$device" connect "$name" > /dev/null 2>&1
   fi
   if online 30 && reachable; then
-    echo "network: online on $ssid"
+    clear > /dev/tty
+    echo "network: online on $name"
     exit 0
   fi
-  echo "network: could not reach Valve's servers through $ssid; try again"
+  echo "network: could not reach Valve's servers through $name"
+  ask --title "Wi-Fi" --msgbox "Couldn't reach Valve's servers through $name. Check the password, or choose another network." 8 60
 done

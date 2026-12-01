@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Set the console's keyboard layout before anything is typed. A Mac's
+# keyboard doesn't tell Linux its layout (its HID country code says only
+# ANSI, ISO or JIS), so the layout is the one macOS used, which the Aurora
+# installer hands over in omarchy/install.conf, or else one chosen from a menu.
+#
+# usage: keyboard [ESP_MOUNT]
+set -uo pipefail
+esp=${1:-}
+models=/usr/share/systemd/kbd-model-map
+names=/usr/share/X11/xkb/rules/base.lst
+macos=/usr/lib/steamos-aurora/macos-keyboards
+
+# systemd's table names a few keymaps kbd doesn't ship; only installed ones count.
+mapfile -t installed < <(localectl list-keymaps --no-pager)
+declare -A loadable
+for map in "${installed[@]}"; do loadable[$map]=1; done
+# Its rows: console keymap, then the first XKB layout and variant of the row
+# ("ru,us" counts as ru), installed keymaps only.
+rows() {
+  awk '!/^#/ && NF {split($2, l, ","); split($4, v, ","); print $1, l[1], (v[1] == "" ? "-" : v[1])}' "$models" \
+    | while read -r map layout variant; do [[ -n ${loadable[$map]:-} ]] && echo "$map $layout $variant"; done
+}
+# The console keymap systemd pairs with an XKB layout and variant.
+console_map() { rows | awk -v l="$1" -v v="$2" '$2 == l && $3 == v {print $1; exit}'; }
+apply() {
+  if loadkeys -q -C /dev/tty "$1"; then
+    echo "keyboard: $1 ($2)"
+    exit 0
+  fi
+  echo "keyboard: loading $1 failed; choose again"
+}
+
+source=
+[[ -n $esp ]] && source=$(sed -n 's/^keyboard=//p' "$esp/omarchy/install.conf" 2> /dev/null | head -n 1)
+if [[ -n $source ]]; then
+  read -r layout variant < <(awk -v id="$source" '!/^#/ && $1 == id {print $2, $3; exit}' "$macos")
+  map=
+  [[ -n ${layout:-} ]] && map=$(console_map "$layout" "${variant:--}")
+  [[ -n $map ]] && apply "$map" "macOS used $source"
+  echo "keyboard: no console layout for macOS's $source"
+fi
+
+# Every layout the console can load, by its XKB name: arrow keys and Enter
+# only, since nothing typed is right until a layout is chosen.
+description() {
+  awk -v l="$1" -v v="$2" '
+    /^! / { section = $2; next }
+    v == "-" && section == "layout" && $1 == l { $1 = ""; sub(/^ +/, ""); print; exit }
+    v != "-" && section == "variant" && $1 == v && $2 == l ":" { $1 = $2 = ""; sub(/^ +/, ""); print; exit }
+  ' "$names"
+}
+items=()
+declare -A seen
+while read -r map layout variant; do
+  [[ -n ${seen[$map]:-} ]] && continue
+  seen[$map]=1
+  label=$(description "$layout" "$variant")
+  items+=("$map" "${label:-$layout ${variant/-/}} ($map)")
+done < <(rows)
+mapfile -t -d '' sorted < <(for ((i = 0; i < ${#items[@]}; i += 2)); do
+  printf '%s\t%s\0' "${items[i+1]}" "${items[i]}"; done | sort -z -f)
+items=()
+for row in "${sorted[@]}"; do items+=("${row#*$'\t'}" "${row%%$'\t'*}"); done
+while :; do
+  map=$(dialog --output-fd 3 --backtitle "Install SteamOS" --no-tags --no-cancel --default-item us \
+    --title "Keyboard" --menu "Choose your keyboard layout with the arrow keys and Enter." \
+    0 0 0 "${items[@]}" 3>&1 1> /dev/tty 2> /dev/tty < /dev/tty)
+  status=$?
+  (( status == 255 )) && continue  # Esc: the menu again
+  (( status == 0 )) || { echo "keyboard: FAIL the layout menu could not open on this console" >&2; exit 1; }
+  clear > /dev/tty
+  apply "$map" "chosen on this Mac"
+done

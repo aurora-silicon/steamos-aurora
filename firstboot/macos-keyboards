@@ -1,0 +1,52 @@
+# macOS keyboard layouts (the input source ID the Aurora installer hands
+# over) and the XKB layout and variant with the same keys. keyboard looks the
+# console keymap up in systemd's kbd-model-map. Only exact matches belong
+# here: a layout missing from this list gets the menu, not a near miss.
+# macOS input source ID			XKB layout	XKB variant
+com.apple.keylayout.US			us	-
+com.apple.keylayout.ABC			us	-
+com.apple.keylayout.USExtended		us	-
+com.apple.keylayout.USInternational-PC	us	intl
+com.apple.keylayout.Dvorak		us	dvorak
+com.apple.keylayout.British		gb	-
+com.apple.keylayout.British-PC		gb	-
+com.apple.keylayout.Irish		ie	-
+com.apple.keylayout.Canadian		us	-
+com.apple.keylayout.Belgian		be	-
+com.apple.keylayout.French		fr	-
+com.apple.keylayout.French-PC		fr	-
+com.apple.keylayout.German		de	-
+com.apple.keylayout.Austrian		de	-
+com.apple.keylayout.SwissFrench		ch	fr
+com.apple.keylayout.SwissGerman		ch	de_nodeadkeys
+com.apple.keylayout.Danish		dk	-
+com.apple.keylayout.Norwegian		no	-
+com.apple.keylayout.Swedish-Pro		se	-
+com.apple.keylayout.Finnish		fi	-
+com.apple.keylayout.Spanish		es	-
+com.apple.keylayout.Spanish-ISO		es	-
+com.apple.keylayout.Italian		it	-
+com.apple.keylayout.Portuguese		pt	-
+com.apple.keylayout.Brazilian		br	-
+com.apple.keylayout.Brazilian-ABNT2	br	-
+com.apple.keylayout.LatinAmerican	latam	-
+com.apple.keylayout.PolishPro		pl	-
+com.apple.keylayout.Czech		cz	-
+com.apple.keylayout.Czech-QWERTY	cz	qwerty
+com.apple.keylayout.Slovak		sk	-
+com.apple.keylayout.Slovak-QWERTY	sk	qwerty
+com.apple.keylayout.Hungarian		hu	-
+com.apple.keylayout.Turkish-QWERTY-PC	tr	-
+com.apple.keylayout.Greek		gr	-
+com.apple.keylayout.Russian		ru	-
+com.apple.keylayout.RussianWin		ru	-
+com.apple.keylayout.Ukrainian-PC	ua	-
+com.apple.keylayout.Hebrew		il	-
+com.apple.keylayout.Icelandic		is	-
+com.apple.keylayout.Estonian		ee	-
+com.apple.keylayout.Latvian		lv	apostrophe
+com.apple.keylayout.Lithuanian		lt	-
+com.apple.keylayout.Slovenian		si	-
+com.apple.keylayout.Croatian		hr	-
+com.apple.keylayout.Serbian-Latin	rs	latin
+com.apple.keylayout.Bulgarian		bg	-
