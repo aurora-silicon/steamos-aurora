@@ -32,11 +32,14 @@ home_minimum=$(( HOME_MINIMUM_MIB * mib ))
 linux_type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 names=(efi-A rootfs-A var-A efi-B rootfs-B var-B home)
 
-# Valve's bundle, verified against Valve's CA, for the build this image pins.
-say "downloading SteamOS $BUILD_ID from Valve"
+# Valve's bundle, verified against Valve's CA, for the build this image pins:
+# from Valve, or the mirror firstboot found on the ESP.
+bundle_url=$(valve_url "$BUNDLE_URL")
+store_url=$(valve_url "$STORE_URL")
+say "downloading SteamOS $BUILD_ID from ${VALVE_MIRROR:-Valve}"
 bundle=$work/valve
 mkdir -p "$bundle"
-curl -sSfL --proto '=https' --retry 5 -o "$bundle/steamos.raucb" "$BUNDLE_URL"
+curl -sSfL --proto '=https,http' --retry 5 -o "$bundle/steamos.raucb" "$bundle_url"
 valve_split "$bundle/steamos.raucb" "$bundle"
 valve_verify "$bundle" "$steam/valve-steamos-ca.pem"
 rm -rf -- "$bundle/bundle"
@@ -116,7 +119,7 @@ done
 # Slot A from Valve's chunk store, checked against the signed manifest. Slot
 # B stays empty until SteamOS's first update writes it.
 say "rebuilding SteamOS onto ${dev[rootfs-A]}"
-DESYNC=$lib/desync valve_extract "$bundle" "$STORE_URL" "${dev[rootfs-A]}"
+DESYNC=$lib/desync valve_extract "$bundle" "$store_url" "${dev[rootfs-A]}"
 for slot in A B; do
   mkfs.vfat -n "EFI-$slot" "${dev[efi-$slot]}" > /dev/null
   mkfs.ext4 -q -F -L "var-$slot" "${dev[var-$slot]}"

@@ -1,10 +1,14 @@
 #!/bin/bash
 # Test the first-boot install and a SteamOS update in a VM (KVM, qemu virt).
 #
-# usage: vm-test BUNDLE EDK2 WORK
+# usage: vm-test BUNDLE EDK2 WORK [CACHE]
 #   BUNDLE  build-image's bundle directory (image.json, esp/, boot.img, root.img)
 #   EDK2    QEMU_EFI.fd (edk2 aarch64), checked by the caller
 #   WORK    new directory: the disk, logs and reports
+#   CACHE   with it, Valve's files come through tools/valve-mirror, which keeps
+#           them in CACHE, so only the first run downloads them; the first
+#           boot is also interrupted once mid-download and must resume. Without
+#           it, everything comes from Valve: run that before a payload ships.
 #
 # 1. A disk laid out as the Aurora installer leaves a Mac: another system's
 #    partition, then the ESP, Boot and the Root placeholder.
@@ -21,14 +25,26 @@ set -euo pipefail
 trap 'echo "vm-test failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-(( $# == 3 )) || { echo "usage: vm-test BUNDLE EDK2 WORK" >&2; exit 2; }
+(( $# == 3 || $# == 4 )) || { echo "usage: vm-test BUNDLE EDK2 WORK [CACHE]" >&2; exit 2; }
 bundle=$(realpath "$1")
 edk2=$(realpath "$2")
 work=$(realpath -m "$3")
+cache=${4:+$(realpath -m "$4")}
 [[ -f $bundle/image.json && -f $bundle/boot.img ]] || { echo "$bundle is not an image bundle" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
 mkdir -p "$work"
 source "$root/releases/$(jq -r .steamos_release "$bundle/image.json")"
+
+# The mirror, on the host's loopback: the VM's 10.0.2.2.
+mirror= update_url=$BUNDLE_URL
+if [[ -n $cache ]]; then
+  mkdir -p "$cache"
+  coproc MIRROR { exec "$root/tools/valve-mirror" "$cache" "$work/mirror.log"; }
+  trap 'kill "$MIRROR_PID" 2> /dev/null || :' EXIT
+  read -r port <&"${MIRROR[0]}"
+  mirror=http://10.0.2.2:$port
+  update_url=$mirror/${BUNDLE_URL#https://*/}
+fi
 
 # mtools for the FAT ESP, from the image's own repositories.
 unshare --map-auto --map-root-user bash -c '
@@ -67,6 +83,10 @@ mkfs.vfat -F 32 -i "$(jq -r .efi_volume_id "$bundle/image.json")" "$esp" > /dev/
 printf 'format=1\nencrypt=0\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\n' > "$work/install.conf"
 "$mtools/mmd" -i "$esp" ::/omarchy
 "$mtools/mcopy" -i "$esp" "$work/install.conf" ::/omarchy/install.conf
+if [[ -n $mirror ]]; then
+  echo "$mirror" > "$work/steamos-mirror"
+  "$mtools/mcopy" -i "$esp" "$work/steamos-mirror" ::/aurora/steamos-mirror
+fi
 dd if="$esp" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 2) conv=notrunc status=none
 dd if="$bundle/boot.img" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 3) conv=notrunc,sparse status=none
 dd if="$bundle/root.img" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 4) conv=notrunc,sparse status=none
@@ -84,10 +104,25 @@ sed -i "0,/chosen {/s//chosen {\n\t\tasahi,efi-system-partition = \"$esp_uuid\";
 dtc -q -I dts -O dtb "$work/virt.dts" > "$work/firstboot.dtb"
 debugfs -R 'dump /vmlinuz-linux-aurora /dev/stdout' "$bundle/boot.img" 2> /dev/null > "$work/vmlinuz"
 debugfs -R 'dump /initramfs-steamos-firstboot.img /dev/stdout' "$bundle/boot.img" 2> /dev/null > "$work/initramfs.img"
+firstboot() {
+  timeout 3h qemu-system-aarch64 "${machine[@]}" -dtb "$work/firstboot.dtb" -kernel "$work/vmlinuz" \
+    -initrd "$work/initramfs.img" -append "console=ttyAMA0 loglevel=4" > "$1" 2>&1 &
+  vm=$!
+}
+chunks() { grep -o '[^ ]*\.cacnk$' "$1" | sort -u; }
+if [[ -n $mirror ]]; then
+  # Stopped as a power cut would stop it, once 2000 chunks are in.
+  echo "First boot, stopped mid-download (log: $work/firstboot-stopped.log)"
+  firstboot "$work/firstboot-stopped.log"
+  tail -n +1 -F --pid="$vm" "$work/mirror.log" 2> /dev/null | grep -m 2000 -F '.cacnk' > /dev/null || :
+  kill "$vm" 2> /dev/null || :
+  wait "$vm" || :
+  mv "$work/mirror.log" "$work/mirror-stopped.log"
+  (( $(chunks "$work/mirror-stopped.log" | wc -l) >= 2000 )) \
+    || { echo "vm-test: the first boot ended before 2000 chunks" >&2; exit 1; }
+fi
 echo "First boot (log: $work/firstboot.log)"
-timeout 3h qemu-system-aarch64 "${machine[@]}" -dtb "$work/firstboot.dtb" -kernel "$work/vmlinuz" \
-  -initrd "$work/initramfs.img" -append "console=ttyAMA0 loglevel=4" > "$work/firstboot.log" 2>&1 &
-vm=$!
+firstboot "$work/firstboot.log"
 # A finished install restarts, which ends the VM; one that stopped does not.
 tail -n +1 --pid="$vm" -f "$work/firstboot.log" | grep -q -m1 -E '(Finished|Failed to start) .*Install SteamOS on this Mac' || :
 timeout 300 tail --pid="$vm" -f /dev/null || kill "$vm"
@@ -97,6 +132,15 @@ espat="$disk@@$(offset 2)"
 cat "$work/firstboot-report.txt"
 grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt"
 grep -qx 'keyboard: be-latin1 (macOS used com.apple.keylayout.Belgian)' "$work/firstboot-report.txt"
+if [[ -n $mirror ]]; then
+  # The resumed install fetches what the stopped one had not written; chunks in
+  # flight when it stopped, and repeats in the index, may come again.
+  before=$(chunks "$work/mirror-stopped.log" | wc -l)
+  again=$(comm -12 <(chunks "$work/mirror-stopped.log") <(chunks "$work/mirror.log") | wc -l)
+  echo "resume: $before chunks before the stop, $again of them fetched again"
+  (( again * 10 <= before )) || { echo "vm-test: the resumed install fetched again what it had" >&2; exit 1; }
+  mv "$work/mirror.log" "$work/mirror-firstboot.log"
+fi
 
 # 3. The test unit, in slot A's /etc overlay (var-A is the disk's 7th partition).
 var_a=$(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[] | select(.name == "var-A") | .start * 512')
@@ -151,7 +195,7 @@ mkdir -p "\$out"
 if [[ \$(steamos-bootconf this-image) == A ]]; then
   # As SteamOS's updater does before RAUC: the seed index's rootfs link.
   ln -sfn /dev/disk/by-partsets/self/rootfs /var/lib/steamos-atomupd/rootfs
-  rauc install "$BUNDLE_URL" > "\$out/rauc.txt" 2>&1
+  rauc install "$update_url" > "\$out/rauc.txt" 2>&1
   echo "rauc exit \$?" >> "\$out/rauc.txt"
   journalctl -b -u rauc --no-pager > "\$out/rauc-journal.txt"
   steamos-bootconf list-images > "\$out/bootconf.txt" 2>&1

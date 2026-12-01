@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+# A caching mirror of Valve's SteamOS image host, for tests: GET /PATH answers
+# with https://steamdeck-images.steamos.cloud/PATH, fetched from Valve once
+# and then served from CACHE. It is trusted for nothing: the first boot and
+# RAUC check Valve's bundle signature and every chunk's hash.
+#
+# usage: valve-mirror CACHE LOG
+#   Listens on 127.0.0.1 (a VM's 10.0.2.2) and prints its port. LOG gets one
+#   line per request: HIT, MISS or MISSING, then the path.
+import http.server
+import os
+import re
+import shutil
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+UPSTREAM = 'https://steamdeck-images.steamos.cloud'
+cache, log_path = Path(sys.argv[1]), Path(sys.argv[2])
+log_lock = threading.Lock()
+
+
+def log(kind, path):
+    with log_lock, open(log_path, 'a') as stream:
+        stream.write(f'{kind} {path}\n')
+
+
+class Mirror(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def cached(self):
+        """The cached file for this request's path, fetched first on a miss;
+        None when the path is not Valve's or Valve has no such file."""
+        path = self.path
+        if not re.fullmatch(r'(/[A-Za-z0-9_][A-Za-z0-9._-]*)+', path):
+            return None
+        file = cache / path[1:]
+        if file.is_file():
+            log('HIT', path)
+            return file
+        file.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with urllib.request.urlopen(UPSTREAM + path, timeout=120) as response:
+                fd, partial = tempfile.mkstemp(dir=file.parent, prefix='.partial-')
+                with os.fdopen(fd, 'wb') as stream:
+                    shutil.copyfileobj(response, stream)
+                os.replace(partial, file)
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                log('MISSING', path)
+                return None
+            raise
+        log('MISS', path)
+        return file
+
+    def answer(self, body):
+        file = self.cached()
+        if file is None:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Length', str(file.stat().st_size))
+        self.end_headers()
+        if body:
+            with open(file, 'rb') as stream:
+                shutil.copyfileobj(stream, self.wfile)
+
+    def do_GET(self):
+        self.answer(True)
+
+    def do_HEAD(self):
+        self.answer(False)
+
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Mirror)
+print(server.server_address[1], flush=True)
+server.serve_forever()

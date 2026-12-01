@@ -47,6 +47,17 @@ if [[ -b $esp ]] && mkdir -p "$espdir" && mount -t vfat "$esp" "$espdir"; then
     bad "no omarchy/install.conf on the ESP"
   fi
   [[ -s $espdir/vendorfw/firmware.cpio ]] && ok "vendor firmware on the ESP" || note "no vendorfw/firmware.cpio on the ESP"
+  # aurora/steamos-mirror: one http(s) base URL that serves Valve's files.
+  if [[ -s $espdir/aurora/steamos-mirror ]]; then
+    source /usr/lib/steamos-aurora/valve-bundle.sh
+    mirror=$(head -n 1 "$espdir/aurora/steamos-mirror" | tr -d '\r')
+    if [[ $mirror =~ $VALVE_MIRROR_RE ]]; then
+      export VALVE_MIRROR=$mirror
+      ok "SteamOS from the mirror $mirror (checked against Valve's signature)"
+    else
+      bad "aurora/steamos-mirror is not an http(s) base URL"
+    fi
+  fi
   if [[ -s $espdir/aurora/replaced-root.json ]]; then
     record=$espdir/aurora/replaced-root.json
     note "aurora/replaced-root.json exists: resuming an install"

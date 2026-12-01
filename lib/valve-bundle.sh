@@ -7,6 +7,20 @@
 
 # Hosts Valve publishes SteamOS images on.
 VALVE_HOSTS_RE='^https://(steamdeck-images|holo-images)\.steamos\.cloud/'
+# A mirror of them: an http(s) base URL that serves Valve's paths, from a LAN
+# or a test's cache. It is trusted for nothing: the bundle's signature, every
+# chunk's hash and the rebuilt root filesystem's digest are checked as for Valve.
+VALVE_MIRROR_RE='^https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$'
+
+# valve_url URL: URL from $VALVE_MIRROR instead of Valve's host, when set.
+valve_url() {
+  if [[ -n ${VALVE_MIRROR:-} ]]; then
+    [[ $VALVE_MIRROR =~ $VALVE_MIRROR_RE ]] || valve_die "not an http(s) mirror: $VALVE_MIRROR"
+    echo "${VALVE_MIRROR%/}/${1#https://*/}"
+  else
+    echo "$1"
+  fi
+}
 
 valve_die() {
   echo "valve-bundle: $*" >&2
@@ -67,7 +81,8 @@ valve_unpack() {
 # partition) and checks its size and SHA-256 against the manifest.
 valve_extract() {
   local dir=$1 store=$2 target=$3 size sha observed
-  [[ $store =~ $VALVE_HOSTS_RE ]] || valve_die "chunk store is not a Valve host: $store"
+  [[ $store =~ $VALVE_HOSTS_RE || ( -n ${VALVE_MIRROR:-} && $store == "${VALVE_MIRROR%/}/"* ) ]] \
+    || valve_die "chunk store is neither a Valve host nor the mirror: $store"
   size=$(valve_manifest "$dir" image.rootfs.size) || valve_die "no rootfs size"
   sha=$(valve_manifest "$dir" image.rootfs.sha256) || valve_die "no rootfs sha256"
   [[ $size =~ ^[0-9]+$ && $sha =~ ^[0-9a-f]{64}$ ]] || valve_die "bad rootfs size or digest"

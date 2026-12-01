@@ -7,8 +7,11 @@
 set -uo pipefail
 
 online() { /usr/lib/systemd/systemd-networkd-wait-online --any --ipv4 --timeout="$1" > /dev/null 2>&1; }
-# Any HTTPS answer from Valve's image host will do; its root itself is no file.
-reachable() { curl -sS --proto '=https' -o /dev/null --max-time 20 https://steamdeck-images.steamos.cloud/; }
+# Any answer from Valve's image host, or the mirror install-steamos will use,
+# will do; its root itself is no file.
+reachable() {
+  curl -sS --proto '=https,http' -o /dev/null --max-time 20 "${VALVE_MIRROR:-https://steamdeck-images.steamos.cloud}/"
+}
 
 if online 20 && reachable; then
   echo "network: online ($(networkctl list --no-legend | awk '$4 == "routable" {print $2}' | xargs))"
