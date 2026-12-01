@@ -178,7 +178,7 @@ boot_mib=$(( $(du -sm "$work/bootfs" | cut -f1) * 5 / 4 + 256 ))
 truncate -s "${boot_mib}M" "$bundle/boot.img"
 mke2fs -q -F -t ext4 -b 4096 -L AURORA_BOOT -U "$boot_uuid" -d "$work/bootfs" "$bundle/boot.img"
 mkdir -p "$work/placeholder"
-printf 'SteamOS (unofficial, Aurora): this partition is replaced on first boot.\n' > "$work/placeholder/README"
+printf 'Aurora SteamOS: this partition is replaced on first boot.\n' > "$work/placeholder/README"
 truncate -s 16M "$bundle/root.img"
 mke2fs -q -F -t ext4 -b 4096 -L STEAMOS_ROOT -U "$root_uuid" -d "$work/placeholder" "$bundle/root.img"
 

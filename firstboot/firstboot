@@ -18,7 +18,7 @@ ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; failures=$((failures + 1)); }
 note() { echo "      $*"; }
 
-echo "SteamOS (unofficial, Aurora) first-boot installer, $(date -u +%FT%TZ)"
+echo "Aurora SteamOS first-boot installer, $(date -u +%FT%TZ)"
 echo "kernel $(uname -r), image $IMAGE_VERSION"
 model=$(tr '\000' ' ' < /sys/firmware/devicetree/base/compatible 2>/dev/null)
 echo "machine: ${model:-unknown}"

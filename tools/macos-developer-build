@@ -135,5 +135,5 @@ Built $out/Aurora-Installer-SteamOS-developer.pkg (ad-hoc signed, trusts only
 the test key in $work). The SteamOS payload is seeded in $cache.
 
 Install it with:  sudo installer -pkg "$out/Aurora-Installer-SteamOS-developer.pkg" -target /
-Then open Aurora Installer, choose SteamOS (unofficial, Aurora) and install.
+Then open Aurora Installer, choose Aurora SteamOS and install.
 EOF
