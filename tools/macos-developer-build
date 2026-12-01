@@ -112,6 +112,9 @@ sign "$steamos/catalog.json"
 mkdir "$work/installer"
 (cd "$installer" && git archive HEAD) | tar -x -C "$work/installer"
 cp "$work/trust-root.ed25519.pub" "$work/installer/macOS/Release/trust-root.ed25519.pub"
+# Since main's "Seal the native installer" (merged 2026-11-28), build-app.sh
+# checks the app's own release.json fingerprint against the trust root too.
+descriptor "$work/installer/macOS/Release/release.json" root
 cd "$work/installer/macOS"
 export AURORA_ENABLE_STEAMOS=1 AURORA_DEVELOPER_BUILD=1 AURORA_LOCAL_PAYLOAD_TEST_BUILD=1
 python3 scripts/prepare-distribution-release.py --profiles "$work/Profiles" --output "$work/release" --sealed
