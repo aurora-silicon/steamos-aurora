@@ -101,8 +101,8 @@ if [[ -n $old ]]; then
   done
   number=$(jq -r .node <<< "$old" | grep -o '[0-9]*$')
   say "replacing Root (partition $number, $(( size / mib )) MiB) with SteamOS's partitions"
-  sfdisk --no-reread --no-tell-kernel --delete "$disk" "$number"
-  sfdisk --no-reread --no-tell-kernel --append "$disk" < "$layout"
+  sfdisk -q --no-reread --no-tell-kernel --delete "$disk" "$number"
+  sfdisk -q --no-reread --no-tell-kernel --append "$disk" < "$layout"
   partx --delete --nr "$number" "$disk"
   partx --add "$disk" 2> /dev/null || :
   partx --update "$disk"
@@ -118,8 +118,11 @@ done
 
 # Slot A from Valve's chunk store, checked against the signed manifest. Slot
 # B stays empty until SteamOS's first update writes it.
-say "rebuilding SteamOS onto ${dev[rootfs-A]}"
-DESYNC=$lib/desync valve_extract "$bundle" "$store_url" "${dev[rootfs-A]}"
+say "downloading and rebuilding SteamOS onto ${dev[rootfs-A]} (about 4.5 GB)"
+# The progress bar goes to the console firstboot runs on, not to its report.
+progress=
+[[ -t 0 ]] && progress=/dev/tty
+DESYNC=$lib/desync VALVE_PROGRESS_TTY=$progress valve_extract "$bundle" "$store_url" "${dev[rootfs-A]}"
 for slot in A B; do
   mkfs.vfat -n "EFI-$slot" "${dev[efi-$slot]}" > /dev/null
   mkfs.ext4 -q -F -L "var-$slot" "${dev[var-$slot]}"

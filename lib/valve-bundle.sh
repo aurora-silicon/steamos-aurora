@@ -91,8 +91,18 @@ valve_extract() {
   fi
   # In place (-k): writes a partition directly, and a rerun after an
   # interruption fetches only the chunks still missing.
-  "${DESYNC:-desync}" extract -k -n 16 --error-retry 10 -s "${store%/}/" \
-    "$dir/bundle/rootfs.img.caibx" "$target" || valve_die "rebuilding the rootfs failed"
+  local extract=("${DESYNC:-desync}" extract -k -n 16 --error-retry 10 -s "${store%/}/"
+    "$dir/bundle/rootfs.img.caibx" "$target")
+  if [[ -n ${VALVE_PROGRESS_TTY:-} ]]; then
+    # desync draws its progress bar only on a terminal: a pseudo-terminal
+    # shown on VALVE_PROGRESS_TTY, with its transcript kept for the error.
+    if ! script -qefc "$(printf '%q ' "${extract[@]}")" "$dir/desync.log" > "$VALVE_PROGRESS_TTY"; then
+      tr '\r' '\n' < "$dir/desync.log" | grep -v -e '^\s*$' -e '^Script \(started\|done\) on ' | tail -n 15 >&2
+      valve_die "rebuilding the rootfs failed"
+    fi
+  else
+    "${extract[@]}" || valve_die "rebuilding the rootfs failed"
+  fi
   observed=$(head -c "$size" "$target" | sha256sum | cut -d' ' -f1)
   [[ $observed == "$sha" ]] || valve_die "rootfs digest $observed does not match the manifest"
 }
