@@ -1,4 +1,4 @@
-# SteamOS units and udev rules the layer switches off: they drive the Steam
+# SteamOS units, udev rules and programs the layer switches off: they drive the Steam
 # Frame's own hardware, or SteamVR, which a Mac has neither of. Each becomes a
 # link to /dev/null in the extension, over SteamOS's own file, so SteamOS
 # updates bring them back only for a layer that doesn't mask them.
@@ -44,6 +44,10 @@
 /usr/lib/udev/rules.d/99-eeprom.rules
 /usr/lib/udev/rules.d/99-spidev-permissions.rules
 /usr/lib/udev/rules.d/typec-plug-event.rules
+# The Frame's EEPROM tool, which crashes on a Mac when SteamOS's boot report
+# (steamos-dump-info) asks it for serial numbers. Masked, it can't run, and
+# the report prints its own "<not readable from eeprom>" for each.
+/usr/lib/deckard-eeprom/eeprom_console
 # The Steam Frame's factory home partition (systemd-repart, Type=home): on a
 # Mac the first boot makes home, with the Linux filesystem type the Aurora
 # installer's removal recognizes, so repart found none and tried to add one.
