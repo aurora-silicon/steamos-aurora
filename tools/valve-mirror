@@ -4,13 +4,17 @@
 # and then served from CACHE. It is trusted for nothing: the first boot and
 # RAUC check Valve's bundle signature and every chunk's hash.
 #
-# usage: valve-mirror CACHE LOG
+# usage: valve-mirror CACHE LOG [HOLD]
 #   Listens on 127.0.0.1 (a VM's 10.0.2.2) and prints its port. LOG gets one
 #   line per request: HIT, MISS or MISSING, then the path.
+#   HOLD  serve that many chunks, then hold every further chunk request until
+#         the mirror gets SIGUSR1, and drop the held ones unanswered: they
+#         came from a VM the test has stopped since. Serving goes on as usual.
 import http.server
 import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -20,7 +24,11 @@ from pathlib import Path
 
 UPSTREAM = 'https://steamdeck-images.steamos.cloud'
 cache, log_path = Path(sys.argv[1]), Path(sys.argv[2])
+hold = int(sys.argv[3]) if len(sys.argv) > 3 else None
 log_lock = threading.Lock()
+chunks_served = 0
+released = threading.Event()
+signal.signal(signal.SIGUSR1, lambda *_: released.set())
 
 
 def log(kind, path):
@@ -57,7 +65,22 @@ class Mirror(http.server.BaseHTTPRequestHandler):
         log('MISS', path)
         return file
 
+    def held(self):
+        """True for a chunk request past HOLD, once SIGUSR1 releases it."""
+        global chunks_served
+        if hold is None or released.is_set() or not self.path.endswith('.cacnk'):
+            return False
+        with log_lock:
+            chunks_served += 1
+            if chunks_served <= hold:
+                return False
+        released.wait()
+        return True
+
     def answer(self, body):
+        if self.held():
+            self.close_connection = True
+            return
         file = self.cached()
         if file is None:
             self.send_error(404)

@@ -7,7 +7,7 @@
 #   WORK    new directory: the disk, logs and reports
 #   CACHE   with it, Valve's files come through tools/valve-mirror, which keeps
 #           them in CACHE, so only the first run downloads them; the first
-#           boot is also interrupted once mid-download and must resume. Without
+#           boot also loses power once mid-download and must resume. Without
 #           it, everything comes from Valve: run that before a payload ships.
 #
 # 1. A disk laid out as the Aurora installer leaves a Mac: another system's
@@ -39,7 +39,7 @@ source "$root/releases/$(jq -r .steamos_release "$bundle/image.json")"
 mirror= update_url=$BUNDLE_URL
 if [[ -n $cache ]]; then
   mkdir -p "$cache"
-  coproc MIRROR { exec "$root/tools/valve-mirror" "$cache" "$work/mirror.log"; }
+  coproc MIRROR { exec "$root/tools/valve-mirror" "$cache" "$work/mirror.log" 2000; }
   trap 'kill "$MIRROR_PID" 2> /dev/null || :' EXIT
   read -r port <&"${MIRROR[0]}"
   mirror=http://10.0.2.2:$port
@@ -111,15 +111,22 @@ firstboot() {
 }
 chunks() { grep -o '[^ ]*\.cacnk$' "$1" | sort -u; }
 if [[ -n $mirror ]]; then
-  # Stopped as a power cut would stop it, once 2000 chunks are in.
-  echo "First boot, stopped mid-download (log: $work/firstboot-stopped.log)"
+  # A power cut mid-download. The mirror holds the download after 2000
+  # chunks; 45 s later, past the 30 s the kernel keeps written data in memory,
+  # the VM is stopped. A real power cut loses the last 30 s of download at most:
+  # a local cache serves 2000 chunks well within them.
+  echo "First boot, losing power mid-download (log: $work/firstboot-stopped.log)"
   firstboot "$work/firstboot-stopped.log"
-  tail -n +1 -F --pid="$vm" "$work/mirror.log" 2> /dev/null | grep -m 2000 -F '.cacnk' > /dev/null || :
+  : >> "$work/mirror.log"
+  until (( $(grep -c '\.cacnk$' "$work/mirror.log" || :) >= 2000 )); do
+    kill -0 "$vm" 2> /dev/null || { echo "vm-test: the first boot ended before 2000 chunks" >&2; exit 1; }
+    sleep 1
+  done
+  sleep 45
   kill "$vm" 2> /dev/null || :
   wait "$vm" || :
+  kill -USR1 "$MIRROR_PID"
   mv "$work/mirror.log" "$work/mirror-stopped.log"
-  (( $(chunks "$work/mirror-stopped.log" | wc -l) >= 2000 )) \
-    || { echo "vm-test: the first boot ended before 2000 chunks" >&2; exit 1; }
 fi
 echo "First boot (log: $work/firstboot.log)"
 firstboot "$work/firstboot.log"
@@ -133,8 +140,7 @@ cat "$work/firstboot-report.txt"
 grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt"
 grep -qx 'keyboard: be-latin1 (macOS used com.apple.keylayout.Belgian)' "$work/firstboot-report.txt"
 if [[ -n $mirror ]]; then
-  # The resumed install fetches what the stopped one had not written; chunks in
-  # flight when it stopped, and repeats in the index, may come again.
+  # The resumed install fetches only what the stopped one had not written.
   before=$(chunks "$work/mirror-stopped.log" | wc -l)
   again=$(comm -12 <(chunks "$work/mirror-stopped.log") <(chunks "$work/mirror.log") | wc -l)
   echo "resume: $before chunks before the stop, $again of them fetched again"
