@@ -23,7 +23,8 @@ rows() {
     | while read -r map layout variant; do [[ -n ${loadable[$map]:-} ]] && echo "$map $layout $variant"; done
 }
 # The console keymap systemd pairs with an XKB layout and variant.
-console_map() { rows | awk -v l="$1" -v v="$2" '$2 == l && $3 == v {print $1; exit}'; }
+# Reads every row: stopping early breaks the pipe under rows' echo.
+console_map() { rows | awk -v l="$1" -v v="$2" '!found && $2 == l && $3 == v {print $1; found = 1}'; }
 apply() {
   if loadkeys -q -C /dev/tty "$1"; then
     echo "keyboard: $1 ($2)"
