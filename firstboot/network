@@ -64,29 +64,40 @@ while :; do
   esac
   case $choice in
     scan)
+      # USB Ethernet plugged in meanwhile counts too.
+      if online 5 && reachable; then
+        clear > /dev/tty
+        echo "network: online ($(networkctl list --no-legend | awk '$4 == "routable" {print $2}' | xargs))"
+        exit 0
+      fi
       busctl call net.connman.iwd "$station" net.connman.iwd.Station Scan > /dev/null 2>&1
       settle
       continue ;;
     hidden)
       name=$(ask --title "Hidden network" --inputbox "Network name" 8 60) || continue
       [[ -n $name ]] || continue
-      type=psk ;;
+      type=psk connect=connect-hidden ;;
     *)
-      IFS=$'\t' read -r name type _ <<< "${rows[choice]}" ;;
+      IFS=$'\t' read -r name type _ <<< "${rows[choice]}"
+      connect=connect ;;
   esac
   if [[ $type != open && $type != psk ]]; then
     ask --title "Wi-Fi" --msgbox "$name needs an enterprise sign-in, which this installer can't do. Choose another network or connect USB Ethernet." 8 60
     continue
   fi
-  passphrase=
+  # iwctl asks on the console for a missing password, unseen: a WPA network
+  # always gets one from the menu.
+  credentials=()
   if [[ $type == psk ]]; then
-    passphrase=$(ask --title "$name" --insecure --passwordbox "Password (empty if the network has none)" 8 60) || continue
+    passphrase=$(ask --title "$name" --insecure --passwordbox "Password" 8 60) || continue
+    [[ -n $passphrase ]] || continue
+    credentials=(--passphrase "$passphrase")
   fi
   dialog --backtitle "Install SteamOS" --infobox "Connecting to $name…" 3 60 > /dev/tty
-  if [[ -n $passphrase ]]; then
-    iwctl --passphrase "$passphrase" station "$device" connect "$name" > /dev/null 2>&1
-  else
-    iwctl station "$device" connect "$name" > /dev/null 2>&1
+  if ! iwctl "${credentials[@]}" station "$device" "$connect" "$name" > /dev/null 2>&1 < /dev/null; then
+    echo "network: could not connect to $name"
+    ask --title "Wi-Fi" --msgbox "Couldn't connect to $name. Check the password, or choose another network." 8 60
+    continue
   fi
   if online 30 && reachable; then
     clear > /dev/tty
@@ -94,5 +105,5 @@ while :; do
     exit 0
   fi
   echo "network: could not reach Valve's servers through $name"
-  ask --title "Wi-Fi" --msgbox "Couldn't reach Valve's servers through $name. Check the password, or choose another network." 8 60
+  ask --title "Wi-Fi" --msgbox "Connected to $name, but Valve's servers can't be reached through it. Choose another network." 8 60
 done
