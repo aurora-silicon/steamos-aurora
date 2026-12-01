@@ -44,14 +44,20 @@ efi_bytes=$(jq -r .efi_bytes "$bundle/image.json")
 boot_bytes=$(stat -c %s "$bundle/boot.img")
 truncate -s 64G "$disk"
 esp_uuid=$(cat /proc/sys/kernel/random/uuid)
+# As on a Mac: macOS ends its container on a 4 KiB boundary, not a MiB one,
+# and the installer's partitions follow it back to back.
+esp_start=$(( 2048 + 2097152 + 1120 ))
+boot_start=$(( esp_start + efi_bytes / 512 ))
+root_start=$(( boot_start + boot_bytes / 512 ))
 sfdisk -q "$disk" <<EOF
 label: gpt
-size=1GiB, type=7C3457EF-0000-11AA-AA11-00306543ECAC, name="Another system"
-size=$(( efi_bytes / 512 )), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$esp_uuid
-size=$(( boot_bytes / 512 )), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
-size=44GiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+start=2048, size=1GiB, type=7C3457EF-0000-11AA-AA11-00306543ECAC, name="Another system"
+start=$esp_start, size=$(( efi_bytes / 512 )), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$esp_uuid
+start=$boot_start, size=$(( boot_bytes / 512 )), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+start=$root_start, size=$(( $(jq -r .root_bytes "$bundle/image.json") / 512 )), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 EOF
 offset() { sfdisk -J "$disk" | jq -r --argjson n "$1" '.partitiontable.partitions[$n - 1].start * 512'; }
+(( $(offset 4) % 1048576 )) || { echo "vm-test: Root must start off a MiB boundary, as on a Mac" >&2; exit 1; }
 esp=$work/esp.img
 truncate -s "$efi_bytes" "$esp"
 mkfs.vfat -F 32 -i "$(jq -r .efi_volume_id "$bundle/image.json")" "$esp" > /dev/null
@@ -59,9 +65,9 @@ mkfs.vfat -F 32 -i "$(jq -r .efi_volume_id "$bundle/image.json")" "$esp" > /dev/
 printf 'encrypt=0\n' > "$work/install.conf"
 "$mtools/mmd" -i "$esp" ::/omarchy
 "$mtools/mcopy" -i "$esp" "$work/install.conf" ::/omarchy/install.conf
-dd if="$esp" of="$disk" bs=1M seek=$(( $(offset 2) / 1048576 )) conv=notrunc status=none
-dd if="$bundle/boot.img" of="$disk" bs=1M seek=$(( $(offset 3) / 1048576 )) conv=notrunc,sparse status=none
-dd if="$bundle/root.img" of="$disk" bs=1M seek=$(( $(offset 4) / 1048576 )) conv=notrunc,sparse status=none
+dd if="$esp" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 2) conv=notrunc status=none
+dd if="$bundle/boot.img" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 3) conv=notrunc,sparse status=none
+dd if="$bundle/root.img" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 4) conv=notrunc,sparse status=none
 rm "$esp"
 
 # No ACPI: like a Mac, the VM hands the kernel a device tree (the kernel has no ACPI).

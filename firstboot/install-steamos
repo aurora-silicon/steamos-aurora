@@ -78,12 +78,14 @@ if [[ -n $old ]]; then
   node=$(jq -r .node <<< "$old")
   # Still the placeholder the image wrote, not anything else in its place.
   [[ $(blkid -o value -s UUID "$node") == "$ROOT_UUID" ]] || fail "the recorded Root $node is not the placeholder $ROOT_UUID"
-  (( size >= 2 * (efi_sectors + rootfs_sectors + var_sectors) + home_minimum )) \
-    || fail "Root is $(( size / mib )) MiB; SteamOS needs at least $(( (2 * (efi_sectors + rootfs_sectors + var_sectors) + home_minimum) / mib )) MiB"
-  (( start % mib == 0 )) || fail "Root does not start on a MiB boundary"
+  # macOS ends its container, and so places the installation after it, on a
+  # 4 KiB boundary only: SteamOS's partitions start at Root's first MiB.
+  first=$(( (start + mib - 1) / mib * mib ))
+  (( start + size - first >= 2 * (efi_sectors + rootfs_sectors + var_sectors) + home_minimum )) \
+    || fail "Root is $(( size / mib )) MiB; SteamOS needs at least $(( (2 * (efi_sectors + rootfs_sectors + var_sectors) + home_minimum) / mib + 1 )) MiB"
   layout=$work/layout.sfdisk
   : > "$layout"
-  at=$start
+  at=$first
   for i in "${!names[@]}"; do
     case ${names[i]} in
       efi-*) length=$efi_sectors ;;
