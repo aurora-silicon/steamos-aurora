@@ -4,6 +4,8 @@
 # keyboard doesn't tell Linux its layout (its HID country code says only
 # ANSI, ISO or JIS), so the layout is the one macOS used, which the Aurora
 # installer hands over in omarchy/install.conf, or else one chosen from a menu.
+# The installer hands over what each key types on the Mac (keymap=), and the
+# layout's name (keyboard=); the name alone finds the nearest Linux layout.
 #
 # usage: keyboard [ESP_MOUNT]
 set -uo pipefail
@@ -33,8 +35,57 @@ apply() {
   echo "keyboard: loading $1 failed; choose again"
 }
 
-source=
-[[ -n $esp ]] && source=$(sed -n 's/^keyboard=//p' "$esp/omarchy/install.conf" 2> /dev/null | head -n 1)
+# A console keymap from install.conf's keymap=: space-separated
+# KEYCODE:PLAIN,SHIFT,OPTION,SHIFT_OPTION, the characters as hex code points
+# (empty for none). Written to the file named by $2; fails on a bad entry.
+macos_keymap() {
+  local entries entry key i value sym lower levels=(plain shift altgr "shift altgr")
+  read -ra entries <<< "$1"
+  # Either Option key types the third and fourth levels, as on the Mac.
+  echo "keycode 56 = AltGr" > "$2"
+  for entry in "${entries[@]}"; do
+    [[ $entry =~ ^([1-9][0-9]{0,2}):([0-9a-f]{0,4}),([0-9a-f]{0,4}),([0-9a-f]{0,4}),([0-9a-f]{0,4})$ ]] \
+      || return 1
+    key=${BASH_REMATCH[1]}
+    (( key <= 255 )) || return 1
+    for i in 0 1 2 3; do
+      value=${BASH_REMATCH[i + 2]}
+      [[ -n $value ]] || continue
+      (( 16#$value >= 0x20 && 16#$value < 0xf000 && 16#$value != 0x7f )) || return 1
+      printf -v sym 'U+%04x' "$(( 16#$value ))"
+      # ASCII letters are letters to the console: Caps Lock shifts them, and
+      # Control with the plain one types its control code.
+      if (( (16#$value | 0x20) >= 0x61 && (16#$value | 0x20) <= 0x7a )); then
+        sym=+$sym
+        if (( i == 0 )); then
+          printf -v lower '%b' "\\x$(printf %x "$(( 16#$value | 0x20 ))")"
+          echo "control keycode $key = Control_$lower" >> "$2"
+        fi
+      fi
+      echo "${levels[i]} keycode $key = $sym" >> "$2"
+    done
+  done
+}
+
+source= keymap=
+if [[ -n $esp ]]; then
+  source=$(sed -n 's/^keyboard=//p' "$esp/omarchy/install.conf" 2> /dev/null | head -n 1)
+  keymap=$(sed -n 's/^keymap=//p' "$esp/omarchy/install.conf" 2> /dev/null | head -n 1)
+fi
+if [[ -n $keymap ]]; then
+  file=$(mktemp)
+  # US first, for every key macOS's keys don't name (Escape, arrows, F-keys);
+  # then the Mac's keys over it, as Unicode, in a load of their own: US's
+  # keymaps line leaves out Shift+Option.
+  if macos_keymap "$keymap" "$file" && loadkeys -q -C /dev/tty us \
+    && loadkeys -q -u -C /dev/tty "$file"; then
+    rm -f -- "$file"
+    echo "keyboard: macOS's keys (${source:-its layout})"
+    exit 0
+  fi
+  rm -f -- "$file"
+  echo "keyboard: macOS's keys could not be loaded"
+fi
 if [[ -n $source ]]; then
   read -r layout variant < <(awk -v id="$source" '!/^#/ && $1 == id {print $2, $3; exit}' "$macos")
   map=

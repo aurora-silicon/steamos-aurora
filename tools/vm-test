@@ -80,7 +80,9 @@ mkfs.vfat -F 32 -i "$(jq -r .efi_volume_id "$bundle/image.json")" "$esp" > /dev/
 "$mtools/mcopy" -s -i "$esp" "$bundle"/esp/* ::/
 # As the Aurora installer writes it, with the layout macOS used: the first
 # boot must load it without asking, since nothing types in the VM.
-printf 'format=1\nencrypt=0\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\n' > "$work/install.conf"
+# Its keymap line: a few keys of macOS's Belgian layout (& 1, a A æ Æ, @ #).
+printf 'format=1\nencrypt=0\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\nkeymap=%s\n' \
+  '2:26,31,,b4 16:61,41,e6,c6 41:40,23,2022,178' > "$work/install.conf"
 "$mtools/mmd" -i "$esp" ::/omarchy
 "$mtools/mcopy" -i "$esp" "$work/install.conf" ::/omarchy/install.conf
 if [[ -n $mirror ]]; then
@@ -138,7 +140,7 @@ espat="$disk@@$(offset 2)"
 "$mtools/mcopy" -n -i "$espat" ::/aurora/steamos-firstboot-report.txt "$work/firstboot-report.txt"
 cat "$work/firstboot-report.txt"
 grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt"
-grep -qx 'keyboard: be-latin1 (macOS used com.apple.keylayout.Belgian)' "$work/firstboot-report.txt"
+grep -qx "keyboard: macOS's keys (com.apple.keylayout.Belgian)" "$work/firstboot-report.txt"
 if [[ -n $mirror ]]; then
   # The resumed install fetches only what the stopped one had not written.
   before=$(chunks "$work/mirror-stopped.log" | wc -l)
