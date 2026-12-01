@@ -1,0 +1,8 @@
+# What marks a SteamOS unit or udev rule as running Steam Frame or VR code:
+# extended regular expressions (grep -E), matched against the file's text.
+deckard
+steamvr
+select_steamvr
+/usr/lib/deckard-hw-support/
+/lib/deckard-eeprom/
+vrcompositor

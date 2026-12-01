@@ -2,8 +2,14 @@
 # The same revisions and patches as the [aurora] packages, from
 # aurora-silicon/alarm-aurora; tools/check-layer shows which packages need it.
 
-# mesa-aurora (alarm-aurora packages/mesa-aurora/PKGBUILD _commit)
+# mesa-aurora (alarm-aurora packages/mesa-aurora/PKGBUILD _commit), with
+# layer/patches/mesa/ until they are in it.
 MESA_COMMIT=d4ad4a4dce6d1d23ecd897d6d73fadf9ab618614
+
+# gamescope: the commit SteamOS's own gamescope 3.16.28 is built from
+# (gamescope --version: 3.16.28-76-ge383171f), with layer/patches/gamescope/,
+# without OpenVR. Submodules at the commit's pins; glm and stb at its wraps'.
+GAMESCOPE_COMMIT=e383171ff1c0f7b5b37f05f2bb67f7c5282b087f
 
 # lsp-plugins-lv2 1.2.37-1.1 (alarm-aurora packages/lsp-plugins-lv2)
 LSP_URL=https://github.com/lsp-plugins/lsp-plugins/releases/download/1.2.37/lsp-plugins-src-1.2.37.tar.gz

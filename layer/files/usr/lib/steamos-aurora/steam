@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Steam's gamepad UI for Game Mode on a Mac's own screen. Started by
+# steam.service (the layer's drop-in) in place of the Steam Frame's launcher,
+# which runs the same client in the Frame's VR gamepad UI. The client is the
+# one SteamOS installs for the user; SteamOS's own helper finds it.
+set -euo pipefail
+
+root=$(/usr/share/deckard/select_steam.sh --print)
+# The client's arm64 runtime and SDK directories; older clients name both linuxarm64.
+runtime=steamrtarm64
+[[ -d $root/$runtime ]] || runtime=linuxarm64
+sdk=linuxarm64
+[[ -d $root/$sdk ]] || sdk=steamrtarm64
+
+# The links Steam and its tools look the client up by. A directory in their
+# place is someone's data, not a link: it is left alone, and Steam not started.
+mkdir -p ~/.steam
+link() {
+  if [[ -d $2 && ! -L $2 ]]; then
+    echo "steam: $2 is a directory, not Steam's link; move it away and start Steam again" >&2
+    exit 1
+  fi
+  ln -sTfn -- "$1" "$2"
+}
+link "$root" ~/.steam/steam
+link "$root" ~/.steam/root
+link "$root/linux32" ~/.steam/sdk32
+link "$root/linux64" ~/.steam/sdk64
+link "$root/$sdk" ~/.steam/sdkarm64
+link "$root/$runtime" ~/.steam/binarm64
+link "$root/ubuntu12_32" ~/.steam/bin32
+link "$root/ubuntu12_64" ~/.steam/bin64
+
+export LD_LIBRARY_PATH=$root/$runtime
+export STEAM_RUNTIME=$root/ubuntu12_32/steam-runtime
+# x86 games run through FEX's Steam compatibility tool, once Steam has it.
+fex=$root/steamapps/common/FEX-Emu/fex-compat-tool
+if [[ -x $fex ]]; then
+  STEAM_RUNTIME_LIBRARY_PATH=$("$fex" run -- "$STEAM_RUNTIME/run.sh" --print-steam-runtime-library-paths)
+  export STEAM_RUNTIME_LIBRARY_PATH
+fi
+
+mkdir -p ~/.local/share/Steam/logs
+cd "$root"
+# shellcheck disable=SC2086 # STEAM_EXTRA_ARGS is a word list, as in SteamOS's unit.
+exec "$root/$runtime/steam" -gamepadui -steamdeck -steamos3 ${STEAM_EXTRA_ARGS:-} \
+  > ~/.local/share/Steam/logs/steam_output.log 2>&1

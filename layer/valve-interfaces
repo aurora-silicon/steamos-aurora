@@ -18,3 +18,12 @@ c00c9172fb38a5eb607662201b04e009a49810693c83ed67a8e54b868f70154e  /usr/lib/steam
 # The initramfs units do what these hooks do.
 cae013fec812212ad815d933bfb07e895941b5db3c64e8949802d6a135770db0  /usr/lib/initcpio/hooks/partsets
 f2f6d05d782795d64da19a58211669d6f87b27fa00dc4129bddecea03ee7d7fc  /usr/lib/initcpio/hooks/etc_overlay
+
+# Game Mode on a Mac: the units the layer's drop-ins change, the helpers its
+# session and Steam launcher call, and the factory home partition the layer masks.
+41f2c2f77f6908801607ec97db5b4880c5945f6462b1dfc3c399d3b259af8576  /usr/lib/systemd/user/gamescope-session.service
+459558a34a695062cf4bc76e78e393e038ddf43921f9ae4be25bd7c10d7f7339  /usr/lib/systemd/user/steam.service
+366640a91bc5595d8deec051d3516d03e22059e3b9c5e84bb0f86faeda705a35  /usr/share/deckard/select_steam.sh
+0e2850063f046ec268e01aec13a98bb8bbecc96ef65c9bcbf9937512518cd6a8  /usr/lib/steamos/gamescope-cleanup
+dc21cbf655f1abf4a8e6223b6d3c9e544b0a20d5ef4c541c7d8a96f089680570  /usr/lib/steamos/gamescope-onready
+35d62168141b013ae3b2878454789bdbb26f9bc63fbd50d962c435058e890eed  /usr/lib/repart.d/90-home.conf

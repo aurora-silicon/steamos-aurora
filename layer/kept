@@ -1,0 +1,15 @@
+# SteamOS units and rules that match layer/frame-patterns but stay, reviewed.
+/usr/lib/systemd/user/gamescope-session.service
+# ^ runs on a Mac with the layer's drop-in: flat Game Mode, no VR.
+/usr/lib/systemd/user/steam.service
+# ^ runs on a Mac with the layer's drop-in: Steam's gamepad UI, no VR.
+/usr/lib/systemd/user/steamos-powerbuttond.service
+# ^ the power button daemon; steamvr.service only wants it.
+/usr/lib/systemd/system/steamos-finish-oobe-migration.service
+# ^ runs only when the Frame's factory accounts exist, which a Mac has not.
+/usr/lib/udev/rules.d/99-steamvr.rules
+# ^ device permissions only; its uinput rule is what Steam's controller input uses.
+/usr/lib/systemd/user/gamescope-session.target
+# ^ Game Mode's target; the SteamVR units it wants are masked.
+/usr/lib/systemd/user/plasma-session.target
+# ^ the desktop session's target; the SteamVR unit it wants is masked.

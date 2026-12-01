@@ -1,0 +1,50 @@
+# SteamOS units and udev rules the layer switches off: they drive the Steam
+# Frame's own hardware, or SteamVR, which a Mac has neither of. Each becomes a
+# link to /dev/null in the extension, over SteamOS's own file, so SteamOS
+# updates bring them back only for a layer that doesn't mask them.
+# tools/assemble-layer stops when one of these is missing from a release, and
+# when a release has a unit or rule running Frame or VR code (see
+# layer/frame-patterns) that is neither here nor in layer/kept.
+
+# The Frame's audio, boot images, charger, fan, FPGA, LEDs, power monitor
+# and USB-C logger.
+/usr/lib/systemd/system/deckard-audio-setup.service
+/usr/lib/systemd/system/deckard-boot-images.service
+/usr/lib/systemd/system/deckard-charger.service
+/usr/lib/systemd/system/deckard-fan-control.service
+/usr/lib/systemd/system/deckard-fpga-resume.service
+/usr/lib/systemd/system/deckard-fpga.service
+/usr/lib/systemd/system/deckard-led-control.service
+/usr/lib/systemd/system/deckard-power-monitor.service
+/usr/lib/systemd/system/deckard-typec-logger.service
+# The Frame's Qualcomm DSP and video codec.
+/usr/lib/systemd/system/dsp_service.service
+/usr/lib/systemd/system/iris-driver-rebind.service
+/usr/lib/systemd/system/steam-video-codec-setup.service
+# MAC addresses from the Frame's EEPROM: a Mac's come from its own hardware.
+/usr/lib/systemd/system/set-bluetooth-mac-address.service
+/usr/lib/systemd/system/set-wifi-mac-address.service
+# The Frame's U-Boot environment.
+/usr/lib/systemd/system/setubootenv.service
+# The Frame's USB network gadget for devkits.
+/usr/lib/systemd/system/usb-ncm-dnsmasq@.service
+/usr/lib/systemd/system/usb-ncm-gadget@.service
+# SteamVR.
+/usr/lib/systemd/system/steamvr-program-ble.service
+/usr/lib/systemd/system/steamvr-set-kernel-thread-priorities.service
+/usr/lib/systemd/system/steamvr-v4l2loopback.service
+/usr/lib/systemd/system/steamvr-web-debug-portforward.service
+/usr/lib/systemd/user/steamvr.service
+/usr/lib/systemd/user/steamvr-logs.service
+/usr/lib/systemd/user/steamvr-plasma.service
+/usr/lib/systemd/user/steamvr-proxmicmute.service
+/usr/lib/systemd/user/steamvr-v4l2cam.service
+# udev: every EEPROM made world-writable (for the Frame's MAC addresses), the
+# Frame's SPI buses, and its USB-C plug script.
+/usr/lib/udev/rules.d/99-eeprom.rules
+/usr/lib/udev/rules.d/99-spidev-permissions.rules
+/usr/lib/udev/rules.d/typec-plug-event.rules
+# The Steam Frame's factory home partition (systemd-repart, Type=home): on a
+# Mac the first boot makes home, with the Linux filesystem type the Aurora
+# installer's removal recognizes, so repart found none and tried to add one.
+/usr/lib/repart.d/90-home.conf

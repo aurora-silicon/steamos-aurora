@@ -4,10 +4,15 @@
 # with SteamOS's compiler, C library and build flags. Same sources, patches and
 # meson options as the [aurora] packages (layer/sources).
 #
-# usage: build-layer ROOTFS MESA_SOURCE OUT
-#   ROOTFS       a SteamOS root filesystem tree (fetch-steamos, then btrfs restore)
-#   MESA_SOURCE  a clean aurora-silicon/mesa checkout at MESA_COMMIT
-#   OUT          new directory; OUT/stage/<package> holds each built tree
+# usage: build-layer ROOTFS MESA_SOURCE GAMESCOPE_SOURCE OUT
+#   ROOTFS            a SteamOS root filesystem tree (fetch-steamos, then btrfs restore)
+#   MESA_SOURCE       a clean aurora-silicon/mesa checkout at MESA_COMMIT
+#   GAMESCOPE_SOURCE  a clean ValveSoftware/gamescope checkout at GAMESCOPE_COMMIT,
+#                     submodules updated
+#   OUT               new directory; OUT/stage/<package> holds each built tree
+#
+# Each source is built from a copy with layer/patches/<package>/*.patch
+# applied in order; the checkouts stay as they are.
 #
 # No root needed: the build runs in a user namespace mapped to the account's
 # subordinate IDs, on an overlay of ROOTFS, so ROOTFS stays as it is.
@@ -19,17 +24,37 @@ source "$root/layer/sources"
 jobs=${AURORA_BUILD_JOBS:-10}
 fail() { echo "build-layer: $*" >&2; exit 2; }
 
-(( $# == 3 )) || fail "usage: build-layer ROOTFS MESA_SOURCE OUT"
+(( $# == 4 )) || fail "usage: build-layer ROOTFS MESA_SOURCE GAMESCOPE_SOURCE OUT"
 rootfs=$(realpath "$1")
 mesa=$(realpath "$2")
-out=$(realpath -m "$3")
+gamescope=$(realpath "$3")
+out=$(realpath -m "$4")
 
 if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   [[ -f $rootfs/usr/lib/os-release && -x $rootfs/usr/bin/gcc ]] || fail "$rootfs is not a SteamOS root filesystem with its toolchain"
   [[ $(git -C "$mesa" rev-parse HEAD) == "$MESA_COMMIT" ]] || fail "$mesa is not at $MESA_COMMIT"
   [[ -z $(git -C "$mesa" status --porcelain) ]] || fail "$mesa has local changes"
+  [[ $(git -C "$gamescope" rev-parse HEAD) == "$GAMESCOPE_COMMIT" ]] || fail "$gamescope is not at $GAMESCOPE_COMMIT"
+  [[ -z $(git -C "$gamescope" status --porcelain --untracked-files=no) ]] || fail "$gamescope has local changes"
+  ! git -C "$gamescope" submodule status --recursive | grep -q '^[-+U]' \
+    || fail "$gamescope's submodules are not at the commit's pins (git submodule update --init --recursive)"
   [[ ! -e $out ]] || fail "$out exists; use a new output directory"
   mkdir -p "$out"/{dl,stage,work}
+
+  # The sources as built: the pinned trees with the layer's patches.
+  git -C "$mesa" archive --prefix=mesa/ HEAD | tar -x -C "$out/work"
+  cp -a "$gamescope" "$out/work/gamescope"
+  rm -rf -- "$out/work/gamescope/.git"
+  # glm and stb at the revisions the commit's wraps pin, fetched before the
+  # offline build.
+  (cd "$out/work/gamescope" && meson subprojects download glm stb > /dev/null)
+  for package in mesa gamescope; do
+    for patch in "$root"/layer/patches/"$package"/*.patch; do
+      [[ -e $patch ]] || continue
+      patch -d "$out/work/$package" -Np1 --no-backup-if-mismatch -s < "$patch"
+      echo "$package: applied $(basename "$patch")"
+    done
+  done
 
   fetch() {
     local url=$1 algorithm=$2 sum=$3 path=$4
@@ -46,7 +71,7 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   # are built here on the host; the driver tree links neither (mesa-aurora does
   # the same).
   export MESA_GIT_SHA1_OVERRIDE=$MESA_COMMIT
-  meson setup "$out/work/host-tools" "$mesa" --buildtype plain --wrap-mode nodownload \
+  meson setup "$out/work/host-tools" "$out/work/mesa" --buildtype plain --wrap-mode nodownload \
     -Dplatforms= -Dgallium-drivers=asahi -Dvulkan-drivers=asahi -Dglx=disabled -Degl=disabled \
     -Dgbm=disabled -Dvideo-codecs= -Dvulkan-layers= -Dllvm=enabled -Dgallium-rusticl=false \
     -Dlmsensors=disabled -Dbuild-tests=false > "$out/work/host-tools.log"
@@ -69,7 +94,7 @@ mount --rbind /sys "$sysroot/sys"
 mount -t tmpfs tmpfs "$sysroot/tmp"
 mount -t tmpfs tmpfs "$sysroot/run"
 resource=$(clang -print-resource-dir)
-for path in /host/usr /src/mesa /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
+for path in /host/usr /src/mesa /src/gamescope /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
   mkdir -p "$sysroot$path"
 done
 # Recursive: a user namespace may not bind a directory without the mounts
@@ -83,7 +108,10 @@ bind_ro() {
 bind_ro /usr "$sysroot/host/usr"
 bind_ro /usr/share/clc "$sysroot/usr/share/clc"
 bind_ro "$resource" "$sysroot$resource"
-bind_ro "$mesa" "$sysroot/src/mesa"
+bind_ro "$out/work/mesa" "$sysroot/src/mesa"
+# Writable: meson copies nested subprojects' wraps (libdisplay-info's test-only
+# v4l-utils) into the top-level subprojects/ of this copy.
+mount --bind "$out/work/gamescope" "$sysroot/src/gamescope"
 bind_ro "$out/work/host-tools" "$sysroot/src/host-tools"
 bind_ro "$out/dl" "$sysroot/src/dl"
 mount --bind "$out/stage" "$sysroot/out"
@@ -118,6 +146,21 @@ DESTDIR=/out/mesa meson install -C /build/mesa --no-rebuild
 strings /out/mesa/usr/lib/libvulkan_asahi.so | grep -F "(git-${MESA_GIT_SHA1_OVERRIDE:0:10}), Borealis"
 ' > "$out/work/mesa.log" 2>&1 || { tail -n 40 "$out/work/mesa.log" >&2; exit 1; }
 echo "Mesa built: $out/stage/mesa"
+
+# gamescope: SteamOS's own commit with the layer's patches, without OpenVR (a
+# Mac has no VR runtime). Its bundled wlroots, libliftoff, vkroots and
+# libdisplay-info are linked in, as SteamOS's package does.
+inside '
+meson setup /build/gamescope /src/gamescope --prefix /usr --buildtype plain --wrap-mode nodownload \
+  --force-fallback-for=wlroots,libliftoff,vkroots,libdisplay-info,glm,stb \
+  -Denable_openvr_support=false -Denable_tests=false -Dbenchmark=disabled -Dpipewire=enabled \
+  -Ddrm_backend=enabled -Dsdl2_backend=enabled -Davif_screenshots=enabled -Dinput_emulation=enabled \
+  -Drt_cap=enabled
+meson compile -C /build/gamescope -j "$JOBS"
+DESTDIR=/out/gamescope meson install -C /build/gamescope --no-rebuild --skip-subprojects
+/out/gamescope/usr/bin/gamescope --help 2>&1 | grep -q -- --prefer-drm
+' > "$out/work/gamescope.log" 2>&1 || { tail -n 40 "$out/work/gamescope.log" >&2; exit 1; }
+echo "gamescope built: $out/stage/gamescope"
 
 # lsp-plugins-lv2: the LV2 bundle with the loud_comp latency fix, checked by the
 # same latency test as the [aurora] package.

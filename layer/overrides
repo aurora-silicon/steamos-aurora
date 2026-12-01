@@ -16,3 +16,12 @@
 /usr/share/glvnd/egl_vendor.d/50_mesa.json
 /usr/share/drirc.d/*
 /usr/share/vulkan/icd.d/*
+# gamescope: SteamOS's own commit with layer/patches/gamescope/, without OpenVR.
+/usr/bin/gamescope
+/usr/bin/gamescope-type
+/usr/bin/gamescopectl
+/usr/bin/gamescopereaper
+/usr/bin/gamescopestream
+/usr/lib/libVkLayer_FROG_gamescope_wsi_aarch64.so
+/usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json
+/usr/share/gamescope/*

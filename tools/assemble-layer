@@ -13,12 +13,15 @@
 #
 # Stops when the release changes a SteamOS file the layer is written against
 # (layer/valve-interfaces), when the layer would replace a SteamOS file not in
-# layer/overrides, or when an ELF file in it does not run on the release.
+# layer/overrides or layer/masked, when a unit or udev rule running Steam
+# Frame or VR code is neither masked nor reviewed (layer/kept), or when an ELF
+# file in it does not run on the release.
 import fnmatch
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,8 +94,9 @@ def main():
         else:
             shutil.copy2(origin, target, follow_symlinks=False)
 
-    # Mesa from build-layer: the runtime only.
-    shutil.copytree(build / 'stage/mesa/usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
+    # Mesa and gamescope from build-layer: the runtime only.
+    for built in ('mesa', 'gamescope'):
+        shutil.copytree(build / 'stage' / built / 'usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
     for development in ('usr/include', 'usr/lib/pkgconfig'):
         shutil.rmtree(tree / development, ignore_errors=True)
     shutil.copytree(repo / 'layer/files/usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
@@ -115,8 +119,30 @@ def main():
         f'SYSEXT_SCOPE="initrd system"\nSTEAMOS_BUILD_ID={release["BUILD_ID"]}\n'
         f'AURORA_LAYER_VERSION={version}\n')
 
-    # Nothing of SteamOS's is replaced unless layer/overrides says so.
-    allowed = [line[0] for line in entries(repo / 'layer/overrides')]
+    # The Steam Frame's and SteamVR's units and rules, switched off; every other
+    # one that runs their code reviewed in layer/kept.
+    masked = [line[0] for line in entries(repo / 'layer/masked')]
+    kept = [line[0] for line in entries(repo / 'layer/kept')]
+    for path in masked + kept:
+        if not os.path.lexists(rootfs / path.lstrip('/')):
+            fail(f'SteamOS {release["BUILD_ID"]} has no {path}; review layer/masked and layer/kept')
+    for path in masked:
+        (tree / path.lstrip('/')).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path.lstrip('/')).symlink_to('/dev/null')
+    patterns = re.compile('|'.join(line[0] for line in entries(repo / 'layer/frame-patterns')))
+    for directory in ('usr/lib/systemd/system', 'usr/lib/systemd/user', 'etc/systemd/system',
+                      'usr/lib/udev/rules.d', 'etc/udev/rules.d'):
+        for path in sorted((rootfs / directory).glob('*')):
+            if not path.is_file() or path.is_symlink():
+                continue
+            absolute = '/' + str(path.relative_to(rootfs))
+            if absolute in masked or absolute in kept:
+                continue
+            if patterns.search(path.name) or patterns.search(path.read_text(errors='replace')):
+                fail(f'{absolute} runs Steam Frame or VR code: add it to layer/masked or layer/kept')
+
+    # Nothing of SteamOS's is replaced unless layer/overrides or layer/masked says so.
+    allowed = [line[0] for line in entries(repo / 'layer/overrides')] + masked
     for path in sorted(tree.rglob('*')):
         if path.is_dir() and not path.is_symlink():
             continue
@@ -150,6 +176,8 @@ def main():
         'sha256': hashlib.sha256(data).hexdigest(), 'kernel': kernels[0],
         'steamos_build_id': release['BUILD_ID'], 'steamos_version': release['VERSION_ID'],
         'packages': versions, 'sources': sources,
+        'patches': {str(patch.relative_to(repo / 'layer/patches')): hashlib.sha256(patch.read_bytes()).hexdigest()
+                    for patch in sorted((repo / 'layer/patches').glob('*/*.patch'))},
     }
     (out / 'layer.json').write_text(json.dumps(manifest, indent=2) + '\n')
     (out / 'layer-key.pub').write_bytes(public)

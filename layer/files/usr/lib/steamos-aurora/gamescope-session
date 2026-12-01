@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Game Mode on a Mac's own screen: gamescope on its DRM backend, running
+# Steam's gamepad UI, as SteamOS runs it on a flat screen. Started by
+# gamescope-session.service (the layer's drop-in), in place of the Steam
+# Frame's VR session.
+set -euo pipefail
+
+[[ -n ${XDG_RUNTIME_DIR:-} ]] || { echo "gamescope-session: no XDG_RUNTIME_DIR" >&2; exit 1; }
+run=$(mktemp -p "$XDG_RUNTIME_DIR" -d -t gamescope.XXXXXXX)
+stats=$run/stats.pipe
+mkfifo -- "$stats"
+export GAMESCOPE_STATS=$stats
+# The global stats session SteamOS's tools look for, held while gamescope runs.
+exec 9> "$XDG_RUNTIME_DIR/gamescope-stats.lck"
+if flock -n 9; then
+  ln -sfn -- "$run" "$XDG_RUNTIME_DIR/gamescope-stats"
+fi
+
+# gamescope notifies systemd once it is ready; nothing it starts does.
+export GAMESCOPE_READY_NOTIFY_SOCKET=${NOTIFY_SOCKET:-}
+unset NOTIFY_SOCKET
+source /usr/lib/steamos/gamescope-cleanup
+export XCURSOR_THEME=steam QT_IM_MODULE=xim GTK_IM_MODULE=xim QT_QPA_PLATFORMTHEME=kde
+
+# The screen is the DRM device with connectors. On a Mac that is the display
+# controller, not the GPU: the GPU's own node has none, so gamescope, which
+# otherwise uses the GPU's node, is told which device scans out.
+for card in /sys/class/drm/card*; do
+  name=${card##*/}
+  [[ $name =~ ^card[0-9]+$ ]] || continue
+  if compgen -G "$card/$name-*" > /dev/null; then
+    export GAMESCOPE_PREFER_DRM=/dev/dri/$name
+    break
+  fi
+done
+[[ -n ${GAMESCOPE_PREFER_DRM:-} ]] || { echo "gamescope-session: no DRM device with connectors" >&2; exit 1; }
+
+exec gamescope --backend drm --steam --xwayland-count 2 -T "$stats" \
+  --default-touch-mode 4 --hide-cursor-delay 3000 --max-scale 2 --fade-out-duration 200 \
+  --cursor-scale-height 720 --mangoapp -- /usr/lib/steamos/gamescope-onready

@@ -46,12 +46,20 @@ SteamOS's updater writes Valve's next root filesystem into the other slot, then 
 A systemd system extension (`/var/lib/extensions/steamos-aurora` in each slot's `var`), built per SteamOS build and signed by Aurora (`layer.json`, Ed25519). The initramfs merges it into `/usr` before SteamOS starts, so Aurora's kernel modules, firmware and units are there when systemd and udev start. It holds:
 
 - the same signed packages Aurora's other systems use, from `[aurora]`, verified with the pacman keyring, only the paths `layer/packages` lists: `linux-aurora`'s modules, firmware loading, early KMS, user pages;
-- Mesa (Asahi GL, Zink and Borealis) from mesa-aurora's revision and options, rebuilt inside the SteamOS release with its own toolchain, because `tools/check-layer` shows it needs a newer glibc than SteamOS has. The other packages run as built;
+- Mesa (Asahi GL, Zink and Borealis) from mesa-aurora's revision and options, rebuilt inside the SteamOS release with its own toolchain, because `tools/check-layer` shows it needs a newer glibc than SteamOS has, with `layer/patches/mesa/` until those are in mesa-aurora. The other packages run as built;
+- gamescope from the commit SteamOS's own gamescope is built from, with `layer/patches/gamescope/` and without OpenVR: its DRM backend otherwise scans out on the GPU's own node, which on a Mac has no display (the display controller is a separate DRM device);
 - the SteamOS integration in `layer/files`.
 
-The layer replaces no SteamOS file except those `layer/overrides` lists (Mesa's drivers, the post-install handler, the EFI `steamos-bootconf`), and every ELF file in it must run on the release. Audio is not in the layer yet: until speakerguardd v2 and its speaker graph are, the speakers stay off.
+The layer replaces no SteamOS file except those `layer/overrides` lists (Mesa's drivers, gamescope, the post-install handler, the EFI `steamos-bootconf`) and `layer/masked`, and every ELF file in it must run on the release. Audio is not in the layer yet: until speakerguardd v2 and its speaker graph are, the speakers stay off.
 
-Valve's Steam Frame services stay installed and are kept off by their own hardware conditions (device tree compatible), not by a list of chips.
+## Game Mode on a Mac
+
+SteamOS for ARM is the Steam Frame's build: its Game Mode is a VR session (gamescope's OpenVR backend, Steam's VR gamepad UI) and its services drive the Frame's own hardware. On a Mac the layer:
+
+- masks the Frame's and SteamVR's units and udev rules (`layer/masked`, links to `/dev/null` over SteamOS's files), among them the services that set MAC addresses from the Frame's EEPROM and make every EEPROM world-writable, and Valve's factory home partition definition for `systemd-repart`;
+- runs Game Mode on the Mac's own screen: drop-ins point `gamescope-session.service` at `steamos-aurora/gamescope-session` (gamescope's DRM backend on the DRM device that has connectors) and `steam.service` at `steamos-aurora/steam` (Steam's gamepad UI without the Frame's and VR modes).
+
+`tools/assemble-layer` stops when a release has a unit or udev rule running Frame or VR code (`layer/frame-patterns`) that is neither masked nor reviewed in `layer/kept`, so a new Frame service in a later release is decided on, not run.
 
 ## Rules this design keeps
 
