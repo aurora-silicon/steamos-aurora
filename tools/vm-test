@@ -142,7 +142,9 @@ cat "$work/firstboot-report.txt"
 grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt"
 grep -qx "keyboard: macOS's keys (com.apple.keylayout.Belgian)" "$work/firstboot-report.txt"
 if [[ -n $mirror ]]; then
-  # The resumed install fetches only what the stopped one had not written.
+  # The resumed install fetches only what the stopped one had not written:
+  # chunks that repeat in the index come again for their later places
+  # (54 of 1829 in run9, every one a repeat).
   before=$(chunks "$work/mirror-stopped.log" | wc -l)
   again=$(comm -12 <(chunks "$work/mirror-stopped.log") <(chunks "$work/mirror.log") | wc -l)
   echo "resume: $before chunks before the stop, $again of them fetched again"
