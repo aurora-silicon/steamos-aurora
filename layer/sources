@@ -32,3 +32,9 @@ ALSA_LIB_SHA512=2ddc5eef7fafe73ba6d8e4f79640a5aaa6e27aac2c77075fda9ee8ae61727bdd
 # FEXCompatTool (aurora-silicon/fex#67, its head until it merges).
 FEX_COMMIT=712ac0fa0f3a3867657e32768cc8d0558e09d24f
 FEX_DESCRIBE=FEX-2611-196-aurora-g712ac0fa0
+
+# wayland-scanner for the x86 Mesa, at the version of the x86 guest image's
+# libwayland (Mesa requires them equal), built for the build machine.
+# Its release tarball, as Arch Linux's wayland 1.23.1 PKGBUILD pins it.
+WAYLAND_URL=https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.23.1/downloads/wayland-1.23.1.tar.xz
+WAYLAND_SHA256=864fb2a8399e2d0ec39d56e9d9b753c093775beadc6022ce81f441929a81e5ed

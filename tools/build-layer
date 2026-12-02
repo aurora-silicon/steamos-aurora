@@ -75,6 +75,7 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   fetch "$alarm/$LSP_PATCH" sha256 "$LSP_PATCH_SHA256" "$out/dl/lsp-plugins.patch"
   fetch "$alarm/$LSP_CHECK" sha256 "$LSP_CHECK_SHA256" "$out/dl/lsp-latency-check.c"
   fetch "$ALSA_LIB_URL" sha512 "$ALSA_LIB_SHA512" "$out/dl/alsa-lib.tar.bz2"
+  fetch "$WAYLAND_URL" sha256 "$WAYLAND_SHA256" "$out/dl/wayland.tar.xz"
   # The kernel's own UAPI headers for FEX, which passes Linux system calls
   # through to it (SteamOS's are older than the layer's kernel):
   # linux-api-headers from Arch Linux ARM's core, checked against its signed
@@ -277,6 +278,7 @@ echo "FEX built: $out/stage/fex"
 # (Valve's, with no driver for the Mac's GPU). The guest image gets the
 # headers and compiler runtime of layer/x86-headers, here only. No Xlib
 # display leases: the image has no libXrandr, as Valve's build had none.
+# A release build, as mesa-aurora-fex-guest's (SteamOS's flags are aarch64's).
 inside '
 unset CFLAGS CXXFLAGS LDFLAGS
 g=/usr/share/guestos/fex-mesa
@@ -289,13 +291,20 @@ for f in /src/dl/x86/*.pkg.tar.zst; do
     wayland-protocols-*) parts="usr/share/pkgconfig usr/share/wayland-protocols" ;;
     *) parts=usr/include ;;
   esac
-  tar -C "$g" --zstd -xf "$f" $parts
+  tar -C "$g" --force-local --zstd -xf "$f" $parts
 done
+# Mesa wants wayland-scanner at the version of the libwayland it builds for.
+mkdir -p /build && tar -xJf /src/dl/wayland.tar.xz -C /build
+meson setup /build/wayland-build /build/wayland-1.23.1 --prefix /build/wayland-scanner --libdir lib \
+  -Dlibraries=false -Ddocumentation=false -Dtests=false -Ddtd_validation=false
+meson install -C /build/wayland-build
+printf "%s\n" "[binaries]" "wayland-scanner = '"'"'/build/wayland-scanner/bin/wayland-scanner'"'"'" \
+  "[built-in options]" "pkg_config_path = ['"'"'/build/wayland-scanner/lib/pkgconfig'"'"', '"'"'/build/wayland-scanner/share/pkgconfig'"'"']" > /tmp/x86-scanner.ini
 for arch in x86_64 i686; do
   libdir=lib
   [[ $arch == i686 ]] && libdir=lib32
-  meson setup /build/mesa-$arch /src/mesa --cross-file /tmp/$arch.ini --native-file /tmp/tools.ini \
-    --prefix /usr --libdir $libdir --buildtype plain -Db_ndebug=true --wrap-mode nodownload \
+  meson setup /build/mesa-$arch /src/mesa --cross-file /tmp/$arch.ini --native-file /tmp/tools.ini --native-file /tmp/x86-scanner.ini \
+    --prefix /usr --libdir $libdir --buildtype release -Db_ndebug=true --wrap-mode nodownload \
     -Dplatforms=x11,wayland -Dgallium-drivers=asahi,zink,softpipe -Dvulkan-drivers=asahi \
     -Degl=enabled -Dgbm=enabled -Dglx=dri -Dgles1=disabled -Dgles2=enabled -Dglvnd=enabled \
     -Dvideo-codecs= -Dvulkan-layers= -Dllvm=disabled -Ddraw-use-llvm=false -Dspirv-tools=disabled \
