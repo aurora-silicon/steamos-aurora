@@ -4,10 +4,12 @@
 # with SteamOS's compiler, C library and build flags. Same sources, patches and
 # meson options as the [aurora] packages (layer/sources).
 #
-# usage: build-layer ROOTFS MESA_SOURCE GAMESCOPE_SOURCE OUT
+# usage: build-layer ROOTFS MESA_SOURCE GAMESCOPE_SOURCE FEX_SOURCE OUT
 #   ROOTFS            a SteamOS root filesystem tree (fetch-steamos, then btrfs restore)
 #   MESA_SOURCE       a clean aurora-silicon/mesa checkout at MESA_COMMIT
 #   GAMESCOPE_SOURCE  a clean ValveSoftware/gamescope checkout at GAMESCOPE_COMMIT,
+#                     submodules updated
+#   FEX_SOURCE        a clean aurora-silicon/fex checkout at FEX_COMMIT,
 #                     submodules updated
 #   OUT               new directory; OUT/stage/<package> holds each built tree
 #
@@ -24,11 +26,12 @@ source "$root/layer/sources"
 jobs=${AURORA_BUILD_JOBS:-10}
 fail() { echo "build-layer: $*" >&2; exit 2; }
 
-(( $# == 4 )) || fail "usage: build-layer ROOTFS MESA_SOURCE GAMESCOPE_SOURCE OUT"
+(( $# == 5 )) || fail "usage: build-layer ROOTFS MESA_SOURCE GAMESCOPE_SOURCE FEX_SOURCE OUT"
 rootfs=$(realpath "$1")
 mesa=$(realpath "$2")
 gamescope=$(realpath "$3")
-out=$(realpath -m "$4")
+fex=$(realpath "$4")
+out=$(realpath -m "$5")
 
 if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   [[ -f $rootfs/usr/lib/os-release && -x $rootfs/usr/bin/gcc ]] || fail "$rootfs is not a SteamOS root filesystem with its toolchain"
@@ -38,6 +41,10 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   [[ -z $(git -C "$gamescope" status --porcelain --untracked-files=no) ]] || fail "$gamescope has local changes"
   ! git -C "$gamescope" submodule status --recursive | grep -q '^[-+U]' \
     || fail "$gamescope's submodules are not at the commit's pins (git submodule update --init --recursive)"
+  [[ $(git -C "$fex" rev-parse HEAD) == "$FEX_COMMIT" ]] || fail "$fex is not at $FEX_COMMIT"
+  [[ -z $(git -C "$fex" status --porcelain --untracked-files=no) ]] || fail "$fex has local changes"
+  ! git -C "$fex" submodule status --recursive | grep -q '^[-+U]' \
+    || fail "$fex's submodules are not at the commit's pins (git submodule update --init --recursive)"
   [[ ! -e $out ]] || fail "$out exists; use a new output directory"
   mkdir -p "$out"/{dl,stage,work}
 
@@ -45,10 +52,12 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   git -C "$mesa" archive --prefix=mesa/ HEAD | tar -x -C "$out/work"
   cp -a "$gamescope" "$out/work/gamescope"
   rm -rf -- "$out/work/gamescope/.git"
+  # FEX without its git data and the test binaries the build doesn't use.
+  rsync -a --exclude=.git --exclude='/External/fex-*-bins' "$fex/" "$out/work/fex/"
   # glm and stb at the revisions the commit's wraps pin, fetched before the
   # offline build.
   (cd "$out/work/gamescope" && meson subprojects download glm stb > /dev/null)
-  for package in mesa gamescope; do
+  for package in mesa gamescope fex; do
     for patch in "$root"/layer/patches/"$package"/*.patch; do
       [[ -e $patch ]] || continue
       patch -d "$out/work/$package" -Np1 --no-backup-if-mismatch -s < "$patch"
@@ -95,7 +104,7 @@ mount --rbind /sys "$sysroot/sys"
 mount -t tmpfs tmpfs "$sysroot/tmp"
 mount -t tmpfs tmpfs "$sysroot/run"
 resource=$(clang -print-resource-dir)
-for path in /host/usr /src/mesa /src/gamescope /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
+for path in /host/usr /src/mesa /src/gamescope /src/fex /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
   mkdir -p "$sysroot$path"
 done
 # Recursive: a user namespace may not bind a directory without the mounts
@@ -114,6 +123,7 @@ bind_ro "$out/work/mesa" "$sysroot/src/mesa"
 # v4l-utils) into the top-level subprojects/ of this copy.
 mount --bind "$out/work/gamescope" "$sysroot/src/gamescope"
 bind_ro "$out/work/host-tools" "$sysroot/src/host-tools"
+bind_ro "$out/work/fex" "$sysroot/src/fex"
 bind_ro "$out/dl" "$sysroot/src/dl"
 mount --bind "$out/stage" "$sysroot/out"
 
@@ -197,3 +207,18 @@ cp -a /build/alsa-root/usr/share/alsa/alsa.conf /build/alsa-root/usr/share/alsa/
 install -m644 COPYING /out/alsa-lib/usr/share/licenses/alsa-lib/
 ' > "$out/work/alsa-lib.log" 2>&1 || { tail -n 40 "$out/work/alsa-lib.log" >&2; exit 1; }
 echo "alsa-lib built: $out/stage/alsa-lib"
+
+# FEX as the Steam compatibility tool "FEX (Aurora)", as fex-emu-steam builds
+# and lays it out: FEXCompatTool and the tool's files in its root, FEX in
+# usr/bin. The layer adds compatibilitytool.vdf and fex-compat-tool. Without
+# LTO: SteamOS has no llvm-ar for archives of LLVM bitcode.
+inside '
+cmake -S /src/fex -B /build/fex -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DUSE_LINKER=lld -DENABLE_LTO=OFF -DENABLE_CCACHE=OFF -DTUNE_CPU=none \
+  -DBUILD_STEAM_SUPPORT=ON -DBUILD_THUNKS=OFF -DBUILD_TESTING=OFF -DBUILD_FEXCONFIG=OFF -DENABLE_OFFLINE_TELEMETRY=OFF \
+  -DOVERRIDE_VERSION='"$FEX_DESCRIBE"' -DOVERRIDE_HASH='"$FEX_COMMIT"' -DFMT_MODULE=OFF -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+cmake --build /build/fex -j "$JOBS"
+DESTDIR=/out/fex/usr/share/steam/compatibilitytools.d/fex-aurora cmake --install /build/fex
+grep -qF '"$FEX_DESCRIBE"' /out/fex/usr/share/steam/compatibilitytools.d/fex-aurora/VERSIONS.txt
+' > "$out/work/fex.log" 2>&1 || { tail -n 40 "$out/work/fex.log" >&2; exit 1; }
+echo "FEX built: $out/stage/fex"

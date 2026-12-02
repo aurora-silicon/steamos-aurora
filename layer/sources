@@ -25,3 +25,10 @@ LSP_CHECK_SHA256=f29a30224c43b2424ba6b2cfc4e3ec21a14efc6ac669e344c5c7cc2a45fe439
 # newer, and Arch Linux ARM's build needs a newer glibc than SteamOS's.
 ALSA_LIB_URL=https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2
 ALSA_LIB_SHA512=2ddc5eef7fafe73ba6d8e4f79640a5aaa6e27aac2c77075fda9ee8ae61727bddfcda661e257057d8cf2f1647897d33153703f9ba913574ae7f1fbec53db3fa22
+
+# FEX for x86 Linux games, as the system Steam compatibility tool
+# "FEX (Aurora)" (alarm-aurora packages/fex-emu, fex-emu-steam), built against
+# SteamOS. aurora-silicon/fex with Steam's launch verbs handled by
+# FEXCompatTool (aurora-silicon/fex#67, its head until it merges).
+FEX_COMMIT=712ac0fa0f3a3867657e32768cc8d0558e09d24f
+FEX_DESCRIBE=FEX-2611-196-aurora-g712ac0fa0

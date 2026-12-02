@@ -94,8 +94,8 @@ def main():
         else:
             shutil.copy2(origin, target, follow_symlinks=False)
 
-    # Mesa, gamescope and alsa-lib from build-layer: the runtime only.
-    for built in ('mesa', 'gamescope', 'alsa-lib'):
+    # Mesa, gamescope, alsa-lib and FEX from build-layer: the runtime only.
+    for built in ('mesa', 'gamescope', 'alsa-lib', 'fex'):
         shutil.copytree(build / 'stage' / built / 'usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
     for development in ('usr/include', 'usr/lib/pkgconfig'):
         shutil.rmtree(tree / development, ignore_errors=True)

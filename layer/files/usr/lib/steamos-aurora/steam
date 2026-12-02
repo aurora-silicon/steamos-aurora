@@ -34,12 +34,11 @@ link "$root/ubuntu12_64" ~/.steam/bin64
 
 export LD_LIBRARY_PATH=$root/$runtime
 export STEAM_RUNTIME=$root/ubuntu12_32/steam-runtime
-# x86 games run through FEX's Steam compatibility tool, once Steam has it.
-fex=$root/steamapps/common/FEX-Emu/fex-compat-tool
-if [[ -x $fex ]]; then
-  STEAM_RUNTIME_LIBRARY_PATH=$("$fex" run -- "$STEAM_RUNTIME/run.sh" --print-steam-runtime-library-paths)
-  export STEAM_RUNTIME_LIBRARY_PATH
-fi
+# x86 games run through the layer's FEX, the Steam compatibility tool
+# "FEX (Aurora)", which also reads the 32-bit runtime's library paths.
+fex=/usr/share/steam/compatibilitytools.d/fex-aurora/fex-compat-tool
+STEAM_RUNTIME_LIBRARY_PATH=$("$fex" run -- "$STEAM_RUNTIME/run.sh" --print-steam-runtime-library-paths)
+export STEAM_RUNTIME_LIBRARY_PATH
 
 # Steam's launch wrapper puts the Frame's Vulkan layers in every game unless
 # told not to: its renderpass optimizer for the Frame's Adreno GPU and its
