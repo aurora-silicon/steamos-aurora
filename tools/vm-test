@@ -217,6 +217,15 @@ mkdir -p "\$out"
   # "FEX (Aurora)", with SteamOS's x86 guest image as its root.
   g=/usr/share/guestos/fex-mesa t=/usr/share/steam/compatibilitytools.d/fex-aurora
   [[ \$(FEX_ROOTFS=\$g userpages 4k \$t/usr/bin/FEX \$g/usr/bin/uname -m 2> /dev/null) == x86_64 ]] && echo "fex: runs x86_64"
+  # The layer's Steam launcher up to the client, as steam.service starts it:
+  # a stand-in client, and a stand-in 32-bit runtime whose run.sh FEX runs.
+  h=/tmp/launcher-home; c=\$h/.local/share/Steam
+  mkdir -p \$c/steamrtarm64 \$c/ubuntu12_32/steam-runtime
+  printf '#!/bin/sh\necho /vm-test/lib\n' > \$c/ubuntu12_32/steam-runtime/run.sh
+  printf '#!/bin/sh\necho "runtime \$STEAM_RUNTIME_LIBRARY_PATH pages \$(getconf PAGESIZE)"\n' > \$c/steamrtarm64/steam
+  chmod +x \$c/ubuntu12_32/steam-runtime/run.sh \$c/steamrtarm64/steam
+  HOME=\$h /usr/lib/steamos-aurora/steam && cat \$c/logs/steam_output.log \
+    && grep -qx 'runtime /vm-test/lib pages 4096' \$c/logs/steam_output.log && echo "steam launcher: x86 runtime through FEX"
   # The USB drive's ext4 file system, mounted for Steam.
   for _ in \$(seq 30); do findmnt -n -S LABEL=usbdrive > /dev/null && break; sleep 1; done
   [[ -f "\$(findmnt -n -o TARGET -S LABEL=usbdrive)/vm-test" ]] && echo "usb drive: mounted"
@@ -262,5 +271,6 @@ grep -qx 'steam client: loads' "$work/results/B/checks.txt"
 grep -qx "keyboard: the Mac's keys" "$work/results/B/checks.txt"
 grep -qx "usb drive: mounted" "$work/results/B/checks.txt"
 grep -qx "fex: runs x86_64" "$work/results/B/checks.txt"
+grep -qx "steam launcher: x86 runtime through FEX" "$work/results/B/checks.txt"
 grep -qx "hostname: aurora-vm" "$work/results/B/checks.txt"
 echo "vm-test: install, boot and update passed"

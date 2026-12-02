@@ -34,23 +34,31 @@ link "$root/ubuntu12_64" ~/.steam/bin64
 
 export LD_LIBRARY_PATH=$root/$runtime
 export STEAM_RUNTIME=$root/ubuntu12_32/steam-runtime
-# x86 games run through the layer's FEX, the Steam compatibility tool
-# "FEX (Aurora)", which also reads the 32-bit runtime's library paths.
-fex=/usr/share/steam/compatibilitytools.d/fex-aurora/fex-compat-tool
-STEAM_RUNTIME_LIBRARY_PATH=$("$fex" run -- "$STEAM_RUNTIME/run.sh" --print-steam-runtime-library-paths)
-export STEAM_RUNTIME_LIBRARY_PATH
-
-# Steam's launch wrapper puts the Frame's Vulkan layers in every game unless
-# told not to: its renderpass optimizer for the Frame's Adreno GPU and its
-# foveation for the headset (VK_LAYER_VALVE_rpo, VK_LAYER_VALVE_fdm_injection).
-export STEAM_LAUNCH_WRAPPER_RPO=0 STEAM_LAUNCH_WRAPPER_FDM=0
-
 # Valve links the client for the Frame's 4K pages: its segments sit on 4K
 # boundaries, which a kernel with bigger pages cannot map, so it crashes
 # before main. The kernel gives a process and its children 4K pages on
 # request (user4k, which the layer's kernel command line turns on).
 pages=()
 (( $(getconf PAGESIZE) == 4096 )) || pages=(userpages 4k)
+
+# x86 games run through the layer's FEX, the Steam compatibility tool
+# "FEX (Aurora)", which also reads the 32-bit runtime's library paths. FEX
+# needs 4K pages as well. Steam's bootstrap has no 32-bit runtime yet: Steam
+# downloads it, and the next start reads it. Without the paths, x86 games
+# fail and Game Mode still starts.
+fex=/usr/share/steam/compatibilitytools.d/fex-aurora/fex-compat-tool
+if [[ -x $STEAM_RUNTIME/run.sh ]]; then
+  if paths=$("${pages[@]}" "$fex" run -- "$STEAM_RUNTIME/run.sh" --print-steam-runtime-library-paths); then
+    export STEAM_RUNTIME_LIBRARY_PATH=$paths
+  else
+    echo "steam: FEX could not read the x86 runtime's library paths; x86 games will fail" >&2
+  fi
+fi
+
+# Steam's launch wrapper puts the Frame's Vulkan layers in every game unless
+# told not to: its renderpass optimizer for the Frame's Adreno GPU and its
+# foveation for the headset (VK_LAYER_VALVE_rpo, VK_LAYER_VALVE_fdm_injection).
+export STEAM_LAUNCH_WRAPPER_RPO=0 STEAM_LAUNCH_WRAPPER_FDM=0
 
 mkdir -p ~/.local/share/Steam/logs
 cd "$root"
