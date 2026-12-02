@@ -1,9 +1,9 @@
 # The Mac's keyboard layout, the one macOS used, on the console and for Game
 # Mode (gamescope-session reads /run/steamos-aurora/keyboard/keyboard.env).
-# The Aurora installer's omarchy/install.conf on the ESP names it.
+# The Aurora installer's omarchy/install.conf on the ESP names it; reading it
+# mounts /esp (an automount), and the layout stays loaded when /esp idles out.
 [Unit]
 Description=The Mac's keyboard layout
-RequiresMountsFor=/esp
 After=systemd-vconsole-setup.service
 Before=systemd-user-sessions.service
 
