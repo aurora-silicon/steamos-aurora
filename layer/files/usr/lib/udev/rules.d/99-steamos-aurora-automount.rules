@@ -1,0 +1,15 @@
+# Drives on USB and Thunderbolt (sd*, nvme*): SteamOS mounts their ext4
+# file systems for Steam, as on the Steam Deck. The Steam Frame's own rule
+# (99-steamos-automount.rules) mounts only SD cards (mmcblk*), because the
+# Frame's own OS slots are sd* devices; a Mac's are on its internal disk,
+# which 80-steamos-aurora-internal-disk.rules marks as the system's.
+SUBSYSTEM!="block", GOTO="steamos_aurora_automount_end"
+KERNEL!="sd*|nvme*", GOTO="steamos_aurora_automount_end"
+ENV{UDISKS_SYSTEM}=="1", GOTO="steamos_aurora_automount_end"
+ENV{ID_FS_USAGE}!="filesystem", GOTO="steamos_aurora_automount_end"
+
+# As SteamOS's rule: asynchronous, so udev isn't blocked.
+ACTION=="add",    RUN+="/bin/systemd-run --no-block --collect /usr/lib/hwsupport/block-device-event.sh add %k"
+ACTION=="remove", RUN+="/bin/systemd-run --no-block --collect /usr/lib/hwsupport/block-device-event.sh remove %k"
+
+LABEL="steamos_aurora_automount_end"
