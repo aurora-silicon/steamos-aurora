@@ -19,3 +19,9 @@ LSP_PATCH=packages/lsp-plugins-lv2/1000-loud_comp-report-the-latency-of-the-FFT-
 LSP_PATCH_SHA256=f690481fca0a7f411aaaea6d7bb2fa0c986d10e90c70e785d6b39dfa00b6f62f
 LSP_CHECK=packages/lsp-plugins-lv2/lsp-latency-check.c
 LSP_CHECK_SHA256=f29a30224c43b2424ba6b2cfc4e3ec21a14efc6ac669e344c5c7cc2a45fe4399
+
+# alsa-lib 1.2.16.1, Arch Linux's version (archlinux/packaging alsa-lib
+# PKGBUILD), built against SteamOS: the Macs' UCM profiles need 1.2.12 or
+# newer, and Arch Linux ARM's build needs a newer glibc than SteamOS's.
+ALSA_LIB_URL=https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2
+ALSA_LIB_SHA512=2ddc5eef7fafe73ba6d8e4f79640a5aaa6e27aac2c77075fda9ee8ae61727bddfcda661e257057d8cf2f1647897d33153703f9ba913574ae7f1fbec53db3fa22

@@ -25,3 +25,11 @@
 /usr/lib/libVkLayer_FROG_gamescope_wsi_aarch64.so
 /usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json
 /usr/share/gamescope/*
+# alsa-lib 1.2.16.1 from tools/build-layer and Arch Linux ARM's UCM
+# profiles, which read the Mac's (UCM syntax 7), in place of SteamOS's 1.2.11.
+/usr/lib/libasound.so*
+/usr/share/alsa/alsa.conf
+/usr/share/alsa/cards/*
+/usr/share/alsa/ctl/*
+/usr/share/alsa/pcm/*
+/usr/share/alsa/ucm2/*

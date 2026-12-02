@@ -2,8 +2,7 @@
 # PACKAGE PATH [DESTINATION]. PACKAGE is [aurora]'s, or REPO/PACKAGE for
 # Arch Linux ARM's core or extra. A directory path takes everything below it.
 # Only these paths go in; tools/check-layer shows that each runs on the
-# SteamOS release as built. Audio is not in this layer yet: until
-# speakerguardd v2 and its graph are, the speakers stay off.
+# SteamOS release as built.
 
 linux-aurora           usr/lib/modules/
 avd-fw                 usr/lib/firmware/apple/
@@ -30,3 +29,16 @@ asahi-scripts          usr/lib/udev/hwdb.d/65-autosuspend-override-asahi-sdhci.h
 asahi-scripts          usr/share/licenses/asahi-scripts/
 # GNU cpio for the vendor firmware loader in the initramfs: SteamOS has only bsdcpio.
 extra/cpio              usr/bin/cpio
+# Audio: the Mac's headphone jack and microphones, as Aurora's distributions
+# set them up (aurora-audio, the Mac's UCM profiles). The profiles need
+# alsa-lib 1.2.12 or newer (UCM syntax 7), which tools/build-layer builds;
+# SteamOS has 1.2.11. The speakers
+# stay off (usr/share/wireplumber/wireplumber.conf.d/
+# 60-steamos-aurora-speakers-off.conf) until speakerguardd v2 is here.
+extra/alsa-ucm-conf     usr/share/alsa/ucm2/
+alsa-ucm-conf-aurora    usr/share/alsa/ucm2/
+aurora-audio            usr/share/asahi-audio/
+aurora-audio            usr/share/pipewire/pipewire.conf.d/99-asahi.conf
+aurora-audio            usr/share/pipewire/pipewire-pulse.conf.d/99-asahi.conf
+aurora-audio            usr/share/wireplumber/scripts/
+aurora-audio            usr/share/wireplumber/wireplumber.conf.d/99-asahi.conf

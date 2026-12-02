@@ -65,6 +65,7 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   fetch "$LSP_URL" sha512 "$LSP_SHA512" "$out/dl/lsp-plugins.tar.gz"
   fetch "$alarm/$LSP_PATCH" sha256 "$LSP_PATCH_SHA256" "$out/dl/lsp-plugins.patch"
   fetch "$alarm/$LSP_CHECK" sha256 "$LSP_CHECK_SHA256" "$out/dl/lsp-latency-check.c"
+  fetch "$ALSA_LIB_URL" sha512 "$ALSA_LIB_SHA512" "$out/dl/alsa-lib.tar.bz2"
 
   # Asahi's CL shaders are precompiled by Mesa's own compilers, which need
   # LLVM, libclc and the SPIR-V translator. They run only at build time, so they
@@ -178,3 +179,21 @@ cp -a /build/lsp-root/usr/lib/lv2 /out/lsp-plugins-lv2/usr/lib/
 install -m644 /build/lsp-plugins/COPYING /out/lsp-plugins-lv2/usr/share/licenses/lsp-plugins-lv2/
 ' > "$out/work/lsp-plugins.log" 2>&1 || { tail -n 40 "$out/work/lsp-plugins.log" >&2; exit 1; }
 echo "lsp-plugins-lv2 built: $out/stage/lsp-plugins-lv2"
+
+# alsa-lib: Arch Linux's configuration, checked by its own tests. The layer
+# takes the library and its configuration; the UCM profiles come separately.
+inside '
+mkdir -p /build && tar -xjf /src/dl/alsa-lib.tar.bz2 -C /build
+cd /build/alsa-lib-*
+./configure --prefix=/usr --without-debug
+sed -i -e "s/ -shared / -Wl,-O1,--as-needed\0/g" libtool
+make -j "$JOBS"
+make check
+make DESTDIR=/build/alsa-root install
+install -d /out/alsa-lib/usr/lib /out/alsa-lib/usr/share/alsa /out/alsa-lib/usr/share/licenses/alsa-lib
+cp -a /build/alsa-root/usr/lib/libasound.so* /out/alsa-lib/usr/lib/
+cp -a /build/alsa-root/usr/share/alsa/alsa.conf /build/alsa-root/usr/share/alsa/cards \
+  /build/alsa-root/usr/share/alsa/ctl /build/alsa-root/usr/share/alsa/pcm /out/alsa-lib/usr/share/alsa/
+install -m644 COPYING /out/alsa-lib/usr/share/licenses/alsa-lib/
+' > "$out/work/alsa-lib.log" 2>&1 || { tail -n 40 "$out/work/alsa-lib.log" >&2; exit 1; }
+echo "alsa-lib built: $out/stage/alsa-lib"
