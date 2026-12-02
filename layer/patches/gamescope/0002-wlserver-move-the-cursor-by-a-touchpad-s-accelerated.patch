@@ -1,0 +1,71 @@
+From 37b510939cd81d11b329ec27c750a3ce2ee142a0 Mon Sep 17 00:00:00 2001
+From: Jonathan Goyvaerts <jonathan.goyvaerts@gmail.com>
+Date: Wed, 2 Dec 2026 11:16:16 -0300
+Subject: [PATCH] wlserver: move the cursor by a touchpad's accelerated motion
+
+The cursor moves by each pointer's unaccelerated motion, which suits a
+mouse: its raw counts. A touchpad's unaccelerated motion is in 1000 dpi
+units and skips the acceleration libinput gives touchpads, which also
+scales their motion down. On a laptop's touchpad the cursor then
+crosses the screen in a fraction of a finger's stroke.
+
+Use libinput's accelerated motion for touchpads (devices that can tap),
+as gamescope's own libinput handler already does for every pointer.
+Mice keep their raw motion.
+
+Signed-off-by: Jonathan Goyvaerts <jonathan.goyvaerts@gmail.com>
+---
+ src/wlserver.cpp | 15 ++++++++++++++-
+ src/wlserver.hpp |  1 +
+ 2 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/src/wlserver.cpp b/src/wlserver.cpp
+index ffe71da6..2b59416d 100644
+--- a/src/wlserver.cpp
++++ b/src/wlserver.cpp
+@@ -345,9 +345,17 @@ static void wlserver_perform_rel_pointer_motion(double unaccel_dx, double unacce
+ 
+ static void wlserver_handle_pointer_motion(struct wl_listener *listener, void *data)
+ {
++	struct wlserver_pointer *pointer = wl_container_of( listener, pointer, motion );
+ 	struct wlr_pointer_motion_event *event = (struct wlr_pointer_motion_event *) data;
+ 
+-	wlserver_mousemotion(event->unaccel_dx, event->unaccel_dy, event->time_msec);
++	// A mouse moves the cursor by its raw motion. A touchpad's raw motion is
++	// in 1000 dpi units, without the acceleration libinput gives touchpads,
++	// which also slows them down: unaccelerated, the cursor crosses the
++	// screen in a fraction of a finger's stroke.
++	if ( pointer->touchpad )
++		wlserver_mousemotion(event->delta_x, event->delta_y, event->time_msec);
++	else
++		wlserver_mousemotion(event->unaccel_dx, event->unaccel_dy, event->time_msec);
+ }
+ 
+ void wlserver_open_steam_menu( bool qam )
+@@ -525,6 +533,11 @@ static void wlserver_new_input(struct wl_listener *listener, void *data)
+ 			struct wlserver_pointer *pointer = (struct wlserver_pointer *) calloc( 1, sizeof( struct wlserver_pointer ) );
+ 
+ 			pointer->wlr = wlr_pointer_from_input_device( device );
++#if HAVE_DRM
++			// Only touchpads tap.
++			if ( wlr_input_device_is_libinput( device ) )
++				pointer->touchpad = libinput_device_config_tap_get_finger_count( wlr_libinput_get_device_handle( device ) ) > 0;
++#endif
+ 
+ 			pointer->motion.notify = wlserver_handle_pointer_motion;
+ 			wl_signal_add( &pointer->wlr->events.motion, &pointer->motion );
+diff --git a/src/wlserver.hpp b/src/wlserver.hpp
+index cf3906d4..c68f03cd 100644
+--- a/src/wlserver.hpp
++++ b/src/wlserver.hpp
+@@ -228,6 +228,7 @@ std::vector<ResListEntry_t> wlserver_xdg_commit_queue();
+ 
+ struct wlserver_pointer {
+ 	struct wlr_pointer *wlr;
++	bool touchpad;
+ 	
+ 	struct wl_listener motion;
+ 	struct wl_listener button;
+-- 
+2.56.1
+
