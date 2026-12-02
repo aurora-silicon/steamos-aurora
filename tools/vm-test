@@ -78,10 +78,11 @@ esp=$work/esp.img
 truncate -s "$efi_bytes" "$esp"
 mkfs.vfat -F 32 -i "$(jq -r .efi_volume_id "$bundle/image.json")" "$esp" > /dev/null
 "$mtools/mcopy" -s -i "$esp" "$bundle"/esp/* ::/
-# As the Aurora installer writes it, with the layout macOS used: the first
-# boot must load it without asking, since nothing types in the VM.
+# As the Aurora installer writes it, with the layout macOS used and the
+# computer name chosen in it: the first boot must load the layout without
+# asking, since nothing types in the VM.
 # Its keymap line: a few keys of macOS's Belgian layout (& 1, a A æ Æ, @ #).
-printf 'format=1\nencrypt=0\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\nkeymap=%s\n' \
+printf 'format=1\nencrypt=0\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\nkeymap=%s\nhostname=aurora-vm\n' \
   '2:26,31,,b4 16:61,41,e6,c6 41:40,23,2022,178' > "$work/install.conf"
 "$mtools/mmd" -i "$esp" ::/omarchy
 "$mtools/mcopy" -i "$esp" "$work/install.conf" ::/omarchy/install.conf
@@ -194,6 +195,7 @@ out=/run/vmtest/\$(steamos-bootconf this-image)
 mkdir -p "\$out"
 {
   echo "slot: \$(steamos-bootconf this-image), kernel \$(uname -r)"
+  echo "hostname: \$(hostname)"
   cat /etc/os-release | grep -E '^(BUILD_ID|VERSION_ID)='
   systemd-sysext status
   ls /usr/lib/modules
@@ -211,11 +213,11 @@ mkdir -p "\$out"
   # compiles them (Belgian: Q's place types a).
   ( set -a; source /run/steamos-aurora/keyboard/keyboard.env
     xkbcli compile-keymap --layout "\$XKB_DEFAULT_LAYOUT" | grep -qE 'key <AD01>[[:space:]]*\{[[:space:]]*\[[[:space:]]*a,[[:space:]]*A,[[:space:]]*ae,[[:space:]]*AE[[:space:]]*\][[:space:]]*\};' ) && echo "keyboard: the Mac's keys"
-} > "\$out/checks.txt" 2>&1
-if [[ \$(steamos-bootconf this-image) == A ]]; then
   # The USB drive's ext4 file system, mounted for Steam.
   for _ in \$(seq 30); do findmnt -n -S LABEL=usbdrive > /dev/null && break; sleep 1; done
   [[ -f "\$(findmnt -n -o TARGET -S LABEL=usbdrive)/vm-test" ]] && echo "usb drive: mounted"
+} > "\$out/checks.txt" 2>&1
+if [[ \$(steamos-bootconf this-image) == A ]]; then
   # As SteamOS's updater does before RAUC: the seed index's rootfs link.
   ln -sfn /dev/disk/by-partsets/self/rootfs /var/lib/steamos-atomupd/rootfs
   rauc install "$update_url" > "\$out/rauc.txt" 2>&1
@@ -229,13 +231,13 @@ systemctl poweroff
 EOF
 truncate -s 256M "$work/vmtest.img"
 mke2fs -q -F -t ext4 -L vmtest -d "$work/vmtest" "$work/vmtest.img"
-cp "$edk2" "$work/edk2-code.fd"
-truncate -s 64M "$work/edk2-code.fd"
 # A USB drive with an ext4 file system, for SteamOS to mount as on the Steam Deck.
 mkdir -p "$work/usb"
 : > "$work/usb/vm-test"
 truncate -s 64M "$work/usb.img"
 mke2fs -q -F -t ext4 -L usbdrive -d "$work/usb" "$work/usb.img"
+cp "$edk2" "$work/edk2-code.fd"
+truncate -s 64M "$work/edk2-code.fd"
 truncate -s 64M "$work/edk2-vars.fd"
 uefi=(-drive "if=pflash,format=raw,readonly=on,file=$work/edk2-code.fd" -drive "if=pflash,format=raw,file=$work/edk2-vars.fd"
   -drive "if=none,id=test,file=$work/vmtest.img,format=raw" -device virtio-blk-pci,drive=test
@@ -254,4 +256,6 @@ cat "$work/results/A/rauc.txt" 2> /dev/null || :
 grep -q '^slot: B' "$work/results/B/checks.txt"
 grep -qx 'steam client: loads' "$work/results/B/checks.txt"
 grep -qx "keyboard: the Mac's keys" "$work/results/B/checks.txt"
+grep -qx "usb drive: mounted" "$work/results/B/checks.txt"
+grep -qx "hostname: aurora-vm" "$work/results/B/checks.txt"
 echo "vm-test: install, boot and update passed"

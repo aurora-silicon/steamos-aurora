@@ -142,6 +142,14 @@ mount "${dev[efi-B]}" "$mnt/efi-B"
 
 # Slot A's /var starts as the one SteamOS ships in its root filesystem.
 cp -a "$mnt/rootfs/var/." "$mnt/var/"
+# The computer's name: the one chosen in the Aurora installer (install.conf's
+# hostname=), else "steamos" rather than the Frame image's "frame". It goes
+# in SteamOS's /etc overlay on var, where Steam's own renaming keeps it.
+name=$(sed -n 's/^hostname=//p' "$esp/omarchy/install.conf" 2> /dev/null | head -n 1)
+[[ $name =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || name=steamos
+mkdir -p "$mnt/var/lib/overlays/etc/upper"
+echo "$name" > "$mnt/var/lib/overlays/etc/upper/hostname"
+say "the computer's name: $name"
 # The index of what is in slot A: the seed SteamOS's updater starts from.
 mkdir -p "$mnt/var/lib/steamos-atomupd"
 cp "$bundle/bundle/rootfs.img.caibx" "$mnt/var/lib/steamos-atomupd/rootfs.caibx"
