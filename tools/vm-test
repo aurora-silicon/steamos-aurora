@@ -226,6 +226,8 @@ mkdir -p "\$out"
   chmod +x \$c/ubuntu12_32/steam-runtime/run.sh \$c/steamrtarm64/steam
   HOME=\$h /usr/lib/steamos-aurora/steam && cat \$c/logs/steam_output.log \
     && grep -qx 'runtime /vm-test/lib pages 4096' \$c/logs/steam_output.log && echo "steam launcher: x86 runtime through FEX"
+  # The Steam Frame's factory partition mount, which a Mac has no device for.
+  [[ \$(systemctl show -P LoadState persist.mount) == masked ]] && echo "frame mounts: masked"
   # The USB drive's ext4 file system, mounted for Steam.
   for _ in \$(seq 30); do findmnt -n -S LABEL=usbdrive > /dev/null && break; sleep 1; done
   [[ -f "\$(findmnt -n -o TARGET -S LABEL=usbdrive)/vm-test" ]] && echo "usb drive: mounted"
@@ -273,4 +275,5 @@ grep -qx "usb drive: mounted" "$work/results/B/checks.txt"
 grep -qx "fex: runs x86_64" "$work/results/B/checks.txt"
 grep -qx "steam launcher: x86 runtime through FEX" "$work/results/B/checks.txt"
 grep -qx "hostname: aurora-vm" "$work/results/B/checks.txt"
+grep -qx "frame mounts: masked" "$work/results/B/checks.txt"
 echo "vm-test: install, boot and update passed"

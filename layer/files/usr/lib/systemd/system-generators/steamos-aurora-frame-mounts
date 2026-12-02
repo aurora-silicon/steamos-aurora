@@ -1,0 +1,6 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# SteamOS's fstab mounts the Steam Frame's factory partition (syspersist) on
+# /persist. A Mac has none, so every boot waited 90 s for the device. The mask
+# goes in the early generator directory, which wins over the fstab generator's.
+ln -sf /dev/null "$2/persist.mount"
