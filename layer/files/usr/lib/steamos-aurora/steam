@@ -41,6 +41,9 @@ export STEAM_RUNTIME=$root/ubuntu12_32/steam-runtime
 pages=()
 (( $(getconf PAGESIZE) == 4096 )) || pages=(userpages 4k)
 
+# Steam runs x86 games through its FEX app (3127680): make that Aurora's FEX.
+/usr/lib/steamos-aurora/steam-fex || echo "steam: Steam's FEX app keeps Valve's FEX" >&2
+
 # x86 games run through the layer's FEX, the Steam compatibility tool
 # "FEX (Aurora)", which also reads the 32-bit runtime's library paths. FEX
 # needs 4K pages as well. Steam's bootstrap has no 32-bit runtime yet: Steam

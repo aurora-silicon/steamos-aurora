@@ -1,0 +1,27 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Steam runs every x86 game through its FEX app (3127680): the client adds it
+# to each x86 runtime by that app ID, and runs the app's fex-compat-tool. In
+# SteamOS's own Steam library, that entry point becomes Aurora's FEX (the
+# layer's "FEX (Aurora)", built against SteamOS), which takes its FEX,
+# emulator.json and config from its own directory. Steam's updates of the app
+# put Valve's launcher back; steam (at each start) and
+# steamos-aurora-steam-fex.path (on each change) run this again.
+# shortcut: only Steam's own library, not other library folders, which another
+# system may share; extend if SteamOS installs the app elsewhere.
+set -euo pipefail
+
+app=${XDG_DATA_HOME:-$HOME/.local/share}/Steam/steamapps/common/FEX-Emu
+tool=/usr/share/steam/compatibilitytools.d/fex-aurora/FEXCompatTool
+[[ -d $app ]] || exit 0
+
+entry=$app/fex-compat-tool
+launcher="#!/bin/sh
+# Aurora's FEX (steamos-aurora's steam-fex writes this file).
+exec $tool \"\$@\""
+[[ -f $entry && $(< "$entry") == "$launcher" ]] && exit 0
+# Written beside and renamed over, so Steam never runs half a file.
+printf '%s\n' "$launcher" > "$entry.aurora"
+chmod 755 "$entry.aurora"
+mv -f -- "$entry.aurora" "$entry"
+echo "steam-fex: Steam's FEX app runs Aurora's FEX"

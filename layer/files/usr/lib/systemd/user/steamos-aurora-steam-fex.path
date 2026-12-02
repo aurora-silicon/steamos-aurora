@@ -1,0 +1,11 @@
+# Steam installs or updates its FEX app while it runs: put Aurora's FEX back
+# into it at once, not at the next Steam start.
+[Unit]
+Description=Steam's FEX app, for Aurora's FEX
+
+[Path]
+PathChanged=%h/.local/share/Steam/steamapps/common/FEX-Emu/fex-compat-tool
+Unit=steamos-aurora-steam-fex.service
+
+[Install]
+WantedBy=default.target

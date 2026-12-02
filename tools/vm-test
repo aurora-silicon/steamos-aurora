@@ -223,9 +223,15 @@ mkdir -p "\$out"
   mkdir -p \$c/steamrtarm64 \$c/ubuntu12_32/steam-runtime
   printf '#!/bin/sh\necho /vm-test/lib\n' > \$c/ubuntu12_32/steam-runtime/run.sh
   printf '#!/bin/sh\necho "runtime \$STEAM_RUNTIME_LIBRARY_PATH pages \$(getconf PAGESIZE)"\n' > \$c/steamrtarm64/steam
-  chmod +x \$c/ubuntu12_32/steam-runtime/run.sh \$c/steamrtarm64/steam
+  # Steam's FEX app as Steam installs it, with Valve's launcher.
+  mkdir -p \$c/steamapps/common/FEX-Emu
+  printf '#!/usr/bin/env python3\n' > \$c/steamapps/common/FEX-Emu/fex-compat-tool
+  chmod +x \$c/ubuntu12_32/steam-runtime/run.sh \$c/steamrtarm64/steam \$c/steamapps/common/FEX-Emu/fex-compat-tool
   HOME=\$h /usr/lib/steamos-aurora/steam && cat \$c/logs/steam_output.log \
     && grep -qx 'runtime /vm-test/lib pages 4096' \$c/logs/steam_output.log && echo "steam launcher: x86 runtime through FEX"
+  # Steam's FEX app now runs Aurora's FEX, as Steam calls it for an x86 game.
+  [[ \$(HOME=\$h userpages 4k \$c/steamapps/common/FEX-Emu/fex-compat-tool run -- \$g/usr/bin/uname -m 2> /dev/null) == x86_64 ]] \
+    && echo "steam fex app: aurora fex"
   # The Steam Frame's factory partition mount, which a Mac has no device for.
   [[ \$(systemctl show -P LoadState persist.mount) == masked ]] && echo "frame mounts: masked"
   # The USB drive's ext4 file system, mounted for Steam.
@@ -276,4 +282,5 @@ grep -qx "fex: runs x86_64" "$work/results/B/checks.txt"
 grep -qx "steam launcher: x86 runtime through FEX" "$work/results/B/checks.txt"
 grep -qx "hostname: aurora-vm" "$work/results/B/checks.txt"
 grep -qx "frame mounts: masked" "$work/results/B/checks.txt"
+grep -qx "steam fex app: aurora fex" "$work/results/B/checks.txt"
 echo "vm-test: install, boot and update passed"
