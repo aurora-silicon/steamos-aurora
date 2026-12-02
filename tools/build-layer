@@ -75,6 +75,21 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   fetch "$alarm/$LSP_PATCH" sha256 "$LSP_PATCH_SHA256" "$out/dl/lsp-plugins.patch"
   fetch "$alarm/$LSP_CHECK" sha256 "$LSP_CHECK_SHA256" "$out/dl/lsp-latency-check.c"
   fetch "$ALSA_LIB_URL" sha512 "$ALSA_LIB_SHA512" "$out/dl/alsa-lib.tar.bz2"
+  # The kernel's own UAPI headers for FEX, which passes Linux system calls
+  # through to it (SteamOS's are older than the layer's kernel):
+  # linux-api-headers from Arch Linux ARM's core, checked against its signed
+  # database.
+  python3 -I - "$root/lib" "$out/dl/cache" "$out/work/linux-api-headers" <<'EOF'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import aurora_layer
+cache, out = Path(sys.argv[2]), Path(sys.argv[3])
+desc = aurora_layer.database(cache, 'core')['linux-api-headers']
+archive = aurora_layer.package(cache, desc)
+archive.extractall(out, members=[m for m in archive.getmembers() if m.name.startswith('usr/include/')], filter='tar')
+print('linux-api-headers', desc['VERSION'][0])
+EOF
   # The headers and compiler runtime Aurora's x86 Mesa is built with
   # (layer/x86-headers), from Arch Linux's package archive.
   mkdir -p "$out/dl/x86"
@@ -110,7 +125,7 @@ mount --rbind /sys "$sysroot/sys"
 mount -t tmpfs tmpfs "$sysroot/tmp"
 mount -t tmpfs tmpfs "$sysroot/run"
 resource=$(clang -print-resource-dir)
-for path in /host/usr /src/mesa /src/gamescope /src/fex /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
+for path in /host/usr /src/mesa /src/gamescope /src/fex /src/linux-api-headers /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
   mkdir -p "$sysroot$path"
 done
 # Recursive: a user namespace may not bind a directory without the mounts
@@ -130,6 +145,7 @@ bind_ro "$out/work/mesa" "$sysroot/src/mesa"
 mount --bind "$out/work/gamescope" "$sysroot/src/gamescope"
 bind_ro "$out/work/host-tools" "$sysroot/src/host-tools"
 bind_ro "$out/work/fex" "$sysroot/src/fex"
+bind_ro "$out/work/linux-api-headers" "$sysroot/src/linux-api-headers"
 bind_ro "$out/dl" "$sysroot/src/dl"
 mount --bind "$out/stage" "$sysroot/out"
 
@@ -241,12 +257,15 @@ echo "alsa-lib built: $out/stage/alsa-lib"
 # FEX as the Steam compatibility tool "FEX (Aurora)", as fex-emu-steam builds
 # and lays it out: FEXCompatTool and the tool's files in its root, FEX in
 # usr/bin. The layer adds compatibilitytool.vdf and fex-compat-tool. Without
-# LTO: SteamOS has no llvm-ar for archives of LLVM bitcode.
+# LTO: SteamOS has no llvm-ar for archives of LLVM bitcode. With the kernel's
+# UAPI headers ahead of SteamOS's.
 inside '
 cmake -S /src/fex -B /build/fex -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DUSE_LINKER=lld -DENABLE_LTO=OFF -DENABLE_CCACHE=OFF -DTUNE_CPU=none \
   -DBUILD_STEAM_SUPPORT=ON -DBUILD_THUNKS=OFF -DBUILD_TESTING=OFF -DBUILD_FEXCONFIG=OFF -DENABLE_OFFLINE_TELEMETRY=OFF \
-  -DOVERRIDE_VERSION='"$FEX_DESCRIBE"' -DOVERRIDE_HASH='"$FEX_COMMIT"' -DFMT_MODULE=OFF -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+  -DOVERRIDE_VERSION='"$FEX_DESCRIBE"' -DOVERRIDE_HASH='"$FEX_COMMIT"' -DFMT_MODULE=OFF -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+  -DCMAKE_C_FLAGS="$CFLAGS -isystem /src/linux-api-headers/usr/include" \
+  -DCMAKE_CXX_FLAGS="$CXXFLAGS -isystem /src/linux-api-headers/usr/include"
 cmake --build /build/fex -j "$JOBS"
 DESTDIR=/out/fex/usr/share/steam/compatibilitytools.d/fex-aurora cmake --install /build/fex
 grep -qF '"$FEX_DESCRIBE"' /out/fex/usr/share/steam/compatibilitytools.d/fex-aurora/VERSIONS.txt
