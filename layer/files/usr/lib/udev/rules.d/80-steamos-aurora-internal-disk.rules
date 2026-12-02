@@ -1,0 +1,4 @@
+# The Mac's internal disk, behind Apple's NVMe controller, holds macOS and
+# the Mac's other systems beside SteamOS. It is the system's disk: Steam's
+# Storage page and other udisks clients neither list nor offer to format it.
+SUBSYSTEM=="block", DRIVERS=="nvme-apple", ENV{UDISKS_SYSTEM}="1", ENV{UDISKS_IGNORE}="1"
