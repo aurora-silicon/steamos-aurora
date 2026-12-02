@@ -109,7 +109,7 @@ def glibc(rootfs):
     return max(tuple(map(int, v[6:].split('.'))) for v in versions if re.fullmatch(r'GLIBC_[\d.]+', v))
 
 
-def check_trees(rootfs, trees, skip=()):
+def check_trees(rootfs, trees, skip=(), libdirs=LIBDIRS):
     """{tree name: [problems]}: every library each ELF file needs is in the
     trees or the rootfs and defines every symbol version asked of it."""
     provided = {}
@@ -120,7 +120,7 @@ def check_trees(rootfs, trees, skip=()):
                 provided[info[0]] = info[3]
 
     def from_rootfs(soname):
-        for libdir in LIBDIRS:
+        for libdir in libdirs:
             candidate = rootfs / libdir / soname
             if candidate.exists():
                 return elf_info(candidate.resolve())[3]

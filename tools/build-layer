@@ -75,6 +75,12 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   fetch "$alarm/$LSP_PATCH" sha256 "$LSP_PATCH_SHA256" "$out/dl/lsp-plugins.patch"
   fetch "$alarm/$LSP_CHECK" sha256 "$LSP_CHECK_SHA256" "$out/dl/lsp-latency-check.c"
   fetch "$ALSA_LIB_URL" sha512 "$ALSA_LIB_SHA512" "$out/dl/alsa-lib.tar.bz2"
+  # The headers and compiler runtime Aurora's x86 Mesa is built with
+  # (layer/x86-headers), from Arch Linux's package archive.
+  mkdir -p "$out/dl/x86"
+  grep -v '^#' "$root/layer/x86-headers" | while read -r package file sum; do
+    fetch "https://archive.archlinux.org/packages/${package::1}/$package/${file//:/%3A}" sha256 "$sum" "$out/dl/x86/$file"
+  done
 
   # Asahi's CL shaders are precompiled by Mesa's own compilers, which need
   # LLVM, libclc and the SPIR-V translator. They run only at build time, so they
@@ -135,6 +141,30 @@ tool() { printf "%s = ['%s', '%s', '%s', '/src/host-tools/%s']\n" "$1" "${host[@
   tool vtn_bindgen2 src/compiler/spirv/vtn_bindgen2
   tool asahi_clc src/asahi/clc/asahi_clc
 } > "$sysroot/tmp/tools.ini"
+# Cross files for Aurora's x86 Mesa: SteamOS's clang and lld for FEX's x86
+# guest, built against SteamOS's x86 guest image.
+guest=/usr/share/guestos/fex-mesa
+for arch in x86_64 i686; do
+  flags="'--target=x86_64-pc-linux-gnu', '--sysroot=$guest'" family=x86_64 libdir=lib
+  [[ $arch == i686 ]] && flags+=", '-m32'" family=x86 libdir=lib32
+  cat > "$sysroot/tmp/$arch.ini" <<EOF
+[binaries]
+c = ['clang', $flags]
+cpp = ['clang++', $flags]
+c_ld = 'lld'
+cpp_ld = 'lld'
+ar = 'ar'
+pkg-config = 'pkg-config'
+[properties]
+sys_root = '$guest'
+pkg_config_libdir = '$guest/usr/$libdir/pkgconfig:$guest/usr/share/pkgconfig'
+[host_machine]
+system = 'linux'
+cpu_family = '$family'
+cpu = '$arch'
+endian = 'little'
+EOF
+done
 
 inside() {
   chroot "$sysroot" /usr/bin/env -i PATH=/usr/bin HOME=/root LANG=C.UTF-8 \
@@ -222,3 +252,39 @@ DESTDIR=/out/fex/usr/share/steam/compatibilitytools.d/fex-aurora cmake --install
 grep -qF '"$FEX_DESCRIBE"' /out/fex/usr/share/steam/compatibilitytools.d/fex-aurora/VERSIONS.txt
 ' > "$out/work/fex.log" 2>&1 || { tail -n 40 "$out/work/fex.log" >&2; exit 1; }
 echo "FEX built: $out/stage/fex"
+
+# Aurora's Mesa for FEX's x86 guest, 64-bit and 32-bit: the same commit,
+# patches and drivers as the native tree, in place of the guest image's own
+# (Valve's, with no driver for the Mac's GPU). The guest image gets the
+# headers and compiler runtime of layer/x86-headers, here only. No Xlib
+# display leases: the image has no libXrandr, as Valve's build had none.
+inside '
+unset CFLAGS CXXFLAGS LDFLAGS
+g=/usr/share/guestos/fex-mesa
+for f in /src/dl/x86/*.pkg.tar.zst; do
+  case ${f##*/} in
+    gcc-*) parts="usr/lib/gcc usr/include/c++" ;;
+    lib32-libglvnd-*) parts=usr/lib32/pkgconfig ;;
+    libglvnd-*) parts="usr/include usr/lib/pkgconfig" ;;
+    xorgproto-*) parts="usr/include usr/share/pkgconfig" ;;
+    wayland-protocols-*) parts="usr/share/pkgconfig usr/share/wayland-protocols" ;;
+    *) parts=usr/include ;;
+  esac
+  tar -C "$g" --zstd -xf "$f" $parts
+done
+for arch in x86_64 i686; do
+  libdir=lib
+  [[ $arch == i686 ]] && libdir=lib32
+  meson setup /build/mesa-$arch /src/mesa --cross-file /tmp/$arch.ini --native-file /tmp/tools.ini \
+    --prefix /usr --libdir $libdir --buildtype plain -Db_ndebug=true --wrap-mode nodownload \
+    -Dplatforms=x11,wayland -Dgallium-drivers=asahi,zink,softpipe -Dvulkan-drivers=asahi \
+    -Degl=enabled -Dgbm=enabled -Dglx=dri -Dgles1=disabled -Dgles2=enabled -Dglvnd=enabled \
+    -Dvideo-codecs= -Dvulkan-layers= -Dllvm=disabled -Ddraw-use-llvm=false -Dspirv-tools=disabled \
+    -Dmesa-clc=system -Dprecomp-compiler=system -Dgallium-rusticl=false -Dbuild-tests=false \
+    -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dexpat=enabled -Dzstd=enabled -Dxlib-lease=disabled
+  meson compile -C /build/mesa-$arch -j "$JOBS"
+  DESTDIR=/out/mesa-x86$g meson install -C /build/mesa-$arch --no-rebuild
+done
+rm -rf /out/mesa-x86$g/usr/include /out/mesa-x86$g/usr/lib/pkgconfig /out/mesa-x86$g/usr/lib32/pkgconfig
+' > "$out/work/mesa-x86.log" 2>&1 || { tail -n 40 "$out/work/mesa-x86.log" >&2; exit 1; }
+echo "x86 Mesa built: $out/stage/mesa-x86"

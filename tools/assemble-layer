@@ -94,8 +94,8 @@ def main():
         else:
             shutil.copy2(origin, target, follow_symlinks=False)
 
-    # Mesa, gamescope, alsa-lib and FEX from build-layer: the runtime only.
-    for built in ('mesa', 'gamescope', 'alsa-lib', 'fex'):
+    # Mesa (arm64 and x86), gamescope, alsa-lib and FEX from build-layer: the runtime only.
+    for built in ('mesa', 'gamescope', 'alsa-lib', 'fex', 'mesa-x86'):
         shutil.copytree(build / 'stage' / built / 'usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
     for development in ('usr/include', 'usr/lib/pkgconfig'):
         shutil.rmtree(tree / development, ignore_errors=True)
@@ -150,7 +150,14 @@ def main():
         if os.path.lexists(rootfs / absolute.lstrip('/')) and not any(fnmatch.fnmatch(absolute, p) for p in allowed):
             fail(f'the layer would replace SteamOS\'s {absolute} (not in layer/overrides)')
 
-    problems = aurora_layer.check_trees(rootfs, {'layer': tree})['layer']
+    guest = 'usr/share/guestos/fex-mesa'
+    problems = aurora_layer.check_trees(rootfs, {'layer': tree}, skip=('usr/share/guestos/',))['layer']
+    # Aurora's x86 Mesa runs in FEX's guest: against SteamOS's x86 guest image,
+    # 64-bit and 32-bit apart (their libraries share names).
+    for libdir in ('usr/lib', 'usr/lib32'):
+        if (tree / guest / libdir).is_dir():
+            problems += [f'{guest}/{libdir}/{problem}' for problem in aurora_layer.check_trees(
+                rootfs / guest, {'guest': tree / guest / libdir}, libdirs=(libdir,))['guest']]
     if problems:
         fail('ELF files that do not run on SteamOS {}:\n  {}'.format(release['BUILD_ID'], '\n  '.join(problems)))
 

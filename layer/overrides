@@ -37,3 +37,19 @@
 # starts it, in place of the Steam Frame's (Plasma inside its VR session,
 # from deckard-steamvr-session).
 /usr/share/wayland-sessions/plasma.desktop
+# Aurora's x86 Mesa from tools/build-layer in FEX's x86 guest image, in place
+# of Valve's (no driver for the Mac's GPU); Valve's freedreno Vulkan driver
+# and its ICDs stay beside it.
+/usr/share/guestos/fex-mesa/usr/lib/dri/*
+/usr/share/guestos/fex-mesa/usr/lib32/dri/*
+/usr/share/guestos/fex-mesa/usr/lib/gbm/*
+/usr/share/guestos/fex-mesa/usr/lib32/gbm/*
+/usr/share/guestos/fex-mesa/usr/lib/libEGL_mesa.so*
+/usr/share/guestos/fex-mesa/usr/lib32/libEGL_mesa.so*
+/usr/share/guestos/fex-mesa/usr/lib/libGLX_mesa.so*
+/usr/share/guestos/fex-mesa/usr/lib32/libGLX_mesa.so*
+/usr/share/guestos/fex-mesa/usr/lib/libgbm.so*
+/usr/share/guestos/fex-mesa/usr/lib32/libgbm.so*
+/usr/share/guestos/fex-mesa/usr/lib/libgallium-*.so
+/usr/share/guestos/fex-mesa/usr/lib32/libgallium-*.so
+/usr/share/guestos/fex-mesa/usr/share/drirc.d/*
