@@ -33,3 +33,7 @@
 /usr/share/alsa/ctl/*
 /usr/share/alsa/pcm/*
 /usr/share/alsa/ucm2/*
+# Desktop Mode: Plasma on the Mac's screen, as plasma-workspace's own session
+# starts it, in place of the Steam Frame's (Plasma inside its VR session,
+# from deckard-steamvr-session).
+/usr/share/wayland-sessions/plasma.desktop
