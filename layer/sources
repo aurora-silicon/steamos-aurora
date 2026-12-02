@@ -4,7 +4,7 @@
 
 # mesa-aurora (alarm-aurora packages/mesa-aurora/PKGBUILD _commit), with
 # layer/patches/mesa/ until they are in it.
-MESA_COMMIT=d4ad4a4dce6d1d23ecd897d6d73fadf9ab618614
+MESA_COMMIT=36623c0a4a5a3e2a94fedd5f0874258d8126648d
 
 # gamescope: the commit SteamOS's own gamescope 3.16.28 is built from
 # (gamescope --version: 3.16.28-76-ge383171f), with layer/patches/gamescope/,
@@ -14,7 +14,7 @@ GAMESCOPE_COMMIT=e383171ff1c0f7b5b37f05f2bb67f7c5282b087f
 # lsp-plugins-lv2 1.2.37-1.1 (alarm-aurora packages/lsp-plugins-lv2)
 LSP_URL=https://github.com/lsp-plugins/lsp-plugins/releases/download/1.2.37/lsp-plugins-src-1.2.37.tar.gz
 LSP_SHA512=815dad2836722c51f1a3639a1586c94350e251082fd609489bcc90d8ea8c6b0727aa448220789f24fb8efdcb8b8e84c8e641f15388121993842d54a1a31f332e
-ALARM_AURORA_COMMIT=3855c5495b0e17d76f7368159d999f62741af1ac
+ALARM_AURORA_COMMIT=9560659fc8e81d9e65037c4a25494a3145bae5b4
 LSP_PATCH=packages/lsp-plugins-lv2/1000-loud_comp-report-the-latency-of-the-FFT-size-in-use.patch
 LSP_PATCH_SHA256=f690481fca0a7f411aaaea6d7bb2fa0c986d10e90c70e785d6b39dfa00b6f62f
 LSP_CHECK=packages/lsp-plugins-lv2/lsp-latency-check.c

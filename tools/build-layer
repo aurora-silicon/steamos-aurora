@@ -131,7 +131,8 @@ inside() {
     'source /etc/makepkg.conf; export CFLAGS CXXFLAGS LDFLAGS; '"$1"
 }
 
-# mesa-aurora's native GL and Borealis tree: its _options, LLVM-free.
+# mesa-aurora's native GL and Borealis tree: its _options, LLVM-free, for the
+# Mac's own GPU (its PCIe eGPU drivers and VA-API front end are left out).
 inside '
 meson setup /build/mesa /src/mesa --prefix /usr --libexecdir lib --sbindir bin --buildtype plain \
   --wrap-mode nodownload -Db_pie=true -Db_ndebug=true -Dpython.bytecompile=1 \
@@ -139,7 +140,7 @@ meson setup /build/mesa /src/mesa --prefix /usr --libexecdir lib --sbindir bin -
   -Degl=enabled -Dgbm=enabled -Dglx=dri -Dgles1=enabled -Dgles2=enabled -Dglvnd=enabled \
   -Dvideo-codecs=all -Dvulkan-layers= -Dexpat=enabled -Dzstd=enabled -Dlmsensors=enabled \
   -Dlibunwind=disabled -Dvalgrind=disabled --native-file /tmp/tools.ini -Dgallium-rusticl=false \
-  -Dllvm=disabled -Dspirv-tools=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dbuild-tests=true
+  -Dllvm=disabled -Ddraw-use-llvm=false -Dspirv-tools=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dbuild-tests=true
 meson compile -C /build/mesa -j "$JOBS"
 meson test -C /build/mesa --print-errorlogs --num-processes "$JOBS"
 DESTDIR=/out/mesa meson install -C /build/mesa --no-rebuild
