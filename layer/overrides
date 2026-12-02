@@ -53,3 +53,4 @@
 /usr/share/guestos/fex-mesa/usr/lib/libgallium-*.so
 /usr/share/guestos/fex-mesa/usr/lib32/libgallium-*.so
 /usr/share/guestos/fex-mesa/usr/share/drirc.d/*
+/usr/share/guestos/fex-mesa/usr/share/glvnd/egl_vendor.d/50_mesa.json
