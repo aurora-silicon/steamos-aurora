@@ -28,6 +28,8 @@
 # station, kills any hostapd and runs its own access point beside it.
 /usr/lib/systemd/system/softapmanager.service
 /usr/lib/systemd/system-sleep/50-softapcmd-refresh-on-resume.sh
+# sshd kept on the Frame's first eight cores; on a Mac it runs on any.
+/usr/lib/systemd/system/sshd.service.d/sshd-cpu-affinity.conf
 # The Frame's U-Boot environment.
 /usr/lib/systemd/system/setubootenv.service
 # The Frame's USB network gadget for devkits.
