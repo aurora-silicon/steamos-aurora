@@ -201,6 +201,12 @@ mkdir -p "\$out"
   findmnt / /var /etc /usr /efi /esp /home
   echo "failed units:"; systemctl --failed --no-legend
   echo "errors:"; journalctl -b -p err --no-pager | tail -n 40
+  # The VM has no screen for Game Mode, so Steam's client from SteamOS's
+  # bootstrap is only loaded (mapped, libraries resolved), with the 4K pages
+  # the layer's launcher (usr/lib/steamos-aurora/steam) runs it with.
+  mkdir -p /tmp/steam && tar -C /tmp/steam -xf /usr/lib/steam/steam.tar.zst ./steamrtarm64
+  LD_LIBRARY_PATH=/tmp/steam/steamrtarm64 LD_TRACE_LOADED_OBJECTS=1 userpages 4k /tmp/steam/steamrtarm64/steam \
+    > /dev/null && echo "steam client: loads"
 } > "\$out/checks.txt" 2>&1
 if [[ \$(steamos-bootconf this-image) == A ]]; then
   # As SteamOS's updater does before RAUC: the seed index's rootfs link.
@@ -233,4 +239,5 @@ for pass in A B; do
 done
 cat "$work/results/A/rauc.txt" 2> /dev/null || :
 grep -q '^slot: B' "$work/results/B/checks.txt"
+grep -qx 'steam client: loads' "$work/results/B/checks.txt"
 echo "vm-test: install, boot and update passed"

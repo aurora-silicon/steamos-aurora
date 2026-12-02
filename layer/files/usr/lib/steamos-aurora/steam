@@ -41,8 +41,15 @@ if [[ -x $fex ]]; then
   export STEAM_RUNTIME_LIBRARY_PATH
 fi
 
+# Valve links the client for the Frame's 4K pages: its segments sit on 4K
+# boundaries, which a kernel with bigger pages cannot map, so it crashes
+# before main. The kernel gives a process and its children 4K pages on
+# request (user4k, which the layer's kernel command line turns on).
+pages=()
+(( $(getconf PAGESIZE) == 4096 )) || pages=(userpages 4k)
+
 mkdir -p ~/.local/share/Steam/logs
 cd "$root"
 # shellcheck disable=SC2086 # STEAM_EXTRA_ARGS is a word list, as in SteamOS's unit.
-exec "$root/$runtime/steam" -gamepadui -steamdeck -steamos3 ${STEAM_EXTRA_ARGS:-} \
+exec "${pages[@]}" "$root/$runtime/steam" -gamepadui -steamdeck -steamos3 ${STEAM_EXTRA_ARGS:-} \
   > ~/.local/share/Steam/logs/steam_output.log 2>&1
