@@ -41,6 +41,11 @@ if [[ -x $fex ]]; then
   export STEAM_RUNTIME_LIBRARY_PATH
 fi
 
+# Steam's launch wrapper puts the Frame's Vulkan layers in every game unless
+# told not to: its renderpass optimizer for the Frame's Adreno GPU and its
+# foveation for the headset (VK_LAYER_VALVE_rpo, VK_LAYER_VALVE_fdm_injection).
+export STEAM_LAUNCH_WRAPPER_RPO=0 STEAM_LAUNCH_WRAPPER_FDM=0
+
 # Valve links the client for the Frame's 4K pages: its segments sit on 4K
 # boundaries, which a kernel with bigger pages cannot map, so it crashes
 # before main. The kernel gives a process and its children 4K pages on
