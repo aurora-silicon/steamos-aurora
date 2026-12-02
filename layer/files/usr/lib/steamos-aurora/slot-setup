@@ -7,7 +7,8 @@
 #
 # usage: slot-setup LAYER_DIR ROOTFS VAR EFI
 #   LAYER_DIR  layer.json, layer.json.sig and the archive it names
-#   ROOTFS     the slot's root filesystem, mounted (read-only is fine)
+#   ROOTFS     the slot's root filesystem, mounted (read-only is fine), or /
+#              for the booted slot
 #   VAR        the slot's var partition, mounted read-write
 #   EFI        the slot's efi partition, mounted read-write; its
 #              SteamOS/partsets/self names this slot's partitions
@@ -77,7 +78,9 @@ unshare --mount --propagation private /bin/bash -euo pipefail -s -- "$work" "$ro
 work=$1 rootfs=$2 ext=$3 kver=$4
 exec > "$work/build.log" 2>&1
 mount --bind -o ro "$rootfs" "$work/root"
-mount -t overlay overlay -o "ro,lowerdir=$ext/usr:$rootfs/usr" "$work/root/usr"
+# The slot's own /usr, from the bind: on the booted slot "$rootfs/usr" is the
+# live extension merge, whose old layer was just replaced underneath it.
+mount -t overlay overlay -o "ro,lowerdir=$ext/usr:$work/root/usr" "$work/root/usr"
 mount --rbind /dev "$work/root/dev"
 mount -t proc proc "$work/root/proc"
 mount --rbind /sys "$work/root/sys"
