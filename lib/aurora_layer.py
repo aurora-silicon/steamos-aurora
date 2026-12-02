@@ -112,9 +112,16 @@ def glibc(rootfs):
 def check_trees(rootfs, trees, skip=(), libdirs=LIBDIRS):
     """{tree name: [problems]}: every library each ELF file needs is in the
     trees or the rootfs and defines every symbol version asked of it."""
+    def skipped(tree, path):
+        return any(str(path.relative_to(tree)).startswith(prefix) for prefix in skip)
+
+    # What a skipped file provides doesn't count: it is another system's (an
+    # x86 guest's libraries share names with SteamOS's).
     provided = {}
     for tree in trees.values():
         for path in elf_files(tree):
+            if skipped(tree, path):
+                continue
             info = elf_info(path)
             if info[0]:
                 provided[info[0]] = info[3]
@@ -131,7 +138,7 @@ def check_trees(rootfs, trees, skip=(), libdirs=LIBDIRS):
         problems[name] = []
         for path in elf_files(tree):
             relative = str(path.relative_to(tree))
-            if any(relative.startswith(prefix) for prefix in skip):
+            if skipped(tree, path):
                 continue
             _, needed, required, _ = elf_info(path)
             for soname in needed:
