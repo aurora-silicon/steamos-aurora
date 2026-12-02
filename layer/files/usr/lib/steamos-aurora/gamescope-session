@@ -36,6 +36,8 @@ for card in /sys/class/drm/card*; do
 done
 [[ -n ${GAMESCOPE_PREFER_DRM:-} ]] || { echo "gamescope-session: no DRM device with connectors" >&2; exit 1; }
 
-exec gamescope --backend drm --steam --xwayland-count 2 -T "$stats" \
+# --keep-alive: the child, gamescope-onready, only announces the session and
+# exits; Steam is steam.service, not gamescope's child.
+exec gamescope --backend drm --steam --keep-alive --xwayland-count 2 -T "$stats" \
   --default-touch-mode 4 --hide-cursor-delay 3000 --max-scale 2 --fade-out-duration 200 \
   --cursor-scale-height 720 --mangoapp -- /usr/lib/steamos/gamescope-onready
