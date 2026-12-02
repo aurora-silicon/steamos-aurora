@@ -1,5 +1,5 @@
 [Desktop Entry]
-Exec=/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland
+Exec=/usr/lib/steamos-aurora/plasma-session
 TryExec=/usr/bin/startplasma-wayland
 DesktopNames=KDE
 Name=Plasma (Wayland)

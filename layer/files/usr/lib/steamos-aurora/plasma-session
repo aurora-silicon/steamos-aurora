@@ -1,0 +1,28 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Desktop Mode: Plasma on the Mac's screen with the Mac's keyboard layout
+# (steamos-aurora-keyboard.service), then plasma-workspace's own session.
+# Started by the layer's plasma.desktop.
+set -euo pipefail
+
+keyboard=/run/steamos-aurora/keyboard/keyboard.env
+if [[ -r $keyboard ]]; then
+  # KWin finds the Mac's own layout ("auroramac") through XKB_CONFIG_EXTRA_PATH;
+  # startplasma hands this environment to the session's services.
+  set -a
+  source "$keyboard"
+  set +a
+  # Plasma takes its layout from kxkbrc, which SteamOS writes from Steam's
+  # language when there is none (plasma-sync-steam-language.sh). The Mac's
+  # goes in once per user, before it; later changes in Plasma's settings stay.
+  done=${XDG_CONFIG_HOME:-$HOME/.config}/steamos-aurora/plasma-keyboard
+  if [[ ! -e $done ]]; then
+    kwriteconfig6 --file kxkbrc --group Layout --key LayoutList "$XKB_DEFAULT_LAYOUT"
+    kwriteconfig6 --file kxkbrc --group Layout --key VariantList "${XKB_DEFAULT_VARIANT:-}"
+    kwriteconfig6 --file kxkbrc --group Layout --key Use true
+    mkdir -p "${done%/*}"
+    touch "$done"
+  fi
+fi
+
+exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland "$@"
