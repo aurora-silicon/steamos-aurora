@@ -1,7 +1,8 @@
 # macOS keyboard layouts (the input source ID the Aurora installer hands
-# over) and the XKB layout and variant with the same keys. keyboard looks the
-# console keymap up in systemd's kbd-model-map. Only exact matches belong
-# here: a layout missing from this list gets the menu, not a near miss.
+# over) and the XKB layout and variant with the same keys, for Game Mode;
+# keyboard-setup looks the console keymap up in systemd's kbd-model-map.
+# Only exact matches belong here: a layout missing from this list gets the
+# Mac's keys from keymap= or the first boot's menu, not a near miss.
 # macOS input source ID			XKB layout	XKB variant
 com.apple.keylayout.US			us	-
 com.apple.keylayout.ABC			us	-

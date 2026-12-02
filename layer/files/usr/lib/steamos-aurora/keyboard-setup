@@ -1,0 +1,131 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The Mac's keyboard layout, the one macOS used. A Mac's keyboard doesn't
+# tell Linux its layout (its HID country code says only ANSI, ISO or JIS), so
+# it comes from the Aurora installer's omarchy/install.conf: what each key
+# types on the Mac (keymap=), else the layout's name (keyboard=), which finds
+# the Linux layout with the same keys.
+#
+# Loads it on the console, and writes it for gamescope (Game Mode) to DIR:
+# keyboard.env sets XKB_DEFAULT_*, and the Mac's own keys are the XKB layout
+# "auroramac" under DIR/xkb (XKB_CONFIG_EXTRA_PATH).
+#
+# usage: keyboard-setup INSTALL_CONF TTY DIR
+# Exits 2 when install.conf names no layout it can load.
+set -uo pipefail
+(( $# == 3 )) || { echo "usage: keyboard-setup INSTALL_CONF TTY DIR" >&2; exit 1; }
+conf=$1 tty=$2 dir=$3
+macos=/usr/share/steamos-aurora/macos-keyboards
+models=/usr/share/systemd/kbd-model-map
+evdev=/usr/share/X11/xkb/keycodes/evdev
+
+source=$(sed -n 's/^keyboard=//p' "$conf" 2> /dev/null | head -n 1)
+keymap=$(sed -n 's/^keymap=//p' "$conf" 2> /dev/null | head -n 1)
+mkdir -p "$dir"
+rm -rf -- "$dir/xkb" "$dir/keyboard.env"
+
+# keymap=: space-separated KEYCODE:PLAIN,SHIFT,OPTION,SHIFT_OPTION, a Linux
+# keycode and the characters as hex code points (empty for none). Parsed
+# whole: a bad entry fails it.
+keys=() levels=()
+parse() {
+  local entry
+  for entry in $1; do
+    [[ $entry =~ ^([1-9][0-9]{0,2}):([0-9a-f]{0,4}),([0-9a-f]{0,4}),([0-9a-f]{0,4}),([0-9a-f]{0,4})$ ]] \
+      || return 1
+    (( BASH_REMATCH[1] <= 255 )) || return 1
+    for value in "${BASH_REMATCH[@]:2}"; do
+      [[ -z $value ]] || (( 16#$value >= 0x20 && 16#$value < 0xf000 && 16#$value != 0x7f )) || return 1
+    done
+    keys+=("${BASH_REMATCH[1]}")
+    levels+=("${BASH_REMATCH[2]},${BASH_REMATCH[3]},${BASH_REMATCH[4]},${BASH_REMATCH[5]}")
+  done
+  (( ${#keys[@]} ))
+}
+
+# The console's keymap: US for every key the Mac's don't name (Escape,
+# arrows, F-keys), then the Mac's keys over it, as Unicode, in a load of
+# their own (US's keymaps line leaves out Shift+Option). Either Option key
+# types the third and fourth levels, as on the Mac.
+console_keys() {
+  local file=$1 i l value sym lower names=(plain shift altgr "shift altgr") values
+  echo "keycode 56 = AltGr" > "$file"
+  for i in "${!keys[@]}"; do
+    IFS=, read -r -a values <<< "${levels[i]},"
+    for l in 0 1 2 3; do
+      value=${values[l]:-}
+      [[ -n $value ]] || continue
+      printf -v sym 'U+%04x' "$(( 16#$value ))"
+      # ASCII letters are letters to the console: Caps Lock shifts them, and
+      # Control with the plain one types its control code.
+      if (( (16#$value | 0x20) >= 0x61 && (16#$value | 0x20) <= 0x7a )); then
+        sym=+$sym
+        if (( l == 0 )); then
+          printf -v lower '%b' "\\x$(printf %x "$(( 16#$value | 0x20 ))")"
+          echo "control keycode ${keys[i]} = Control_$lower" >> "$file"
+        fi
+      fi
+      echo "${names[l]} keycode ${keys[i]} = $sym" >> "$file"
+    done
+  done
+  loadkeys -q -C "$tty" us && loadkeys -q -u -C "$tty" "$file"
+}
+
+# The same keys as an XKB layout over US. XKB names a key by the keycodes
+# file: Linux keycode + 8. Either Option key chooses the third level.
+xkb_keys() {
+  local file=$1 i l value syms name values
+  declare -A named
+  while read -r code name; do
+    [[ -n ${named[$code]:-} ]] || named[$code]=$name
+  done < <(sed -nE 's/^[[:space:]]*<([A-Za-z0-9+-]+)>[[:space:]]*=[[:space:]]*([0-9]+);.*/\2 \1/p' "$evdev")
+  {
+    echo 'default partial alphanumeric_keys'
+    echo 'xkb_symbols "basic" {'
+    echo '  include "us(basic)"'
+    echo '  include "level3(lalt_switch)"'
+    echo '  include "level3(ralt_switch)"'
+    for i in "${!keys[@]}"; do
+      name=${named[$(( keys[i] + 8 ))]:-}
+      [[ -n $name ]] || return 1
+      IFS=, read -r -a values <<< "${levels[i]},"
+      syms=()
+      for l in 0 1 2 3; do
+        value=${values[l]:-}
+        if [[ -n $value ]]; then syms+=("U$(printf %04X "$(( 16#$value ))")"); else syms+=(NoSymbol); fi
+      done
+      echo "  key <$name> { [ ${syms[0]}, ${syms[1]}, ${syms[2]}, ${syms[3]} ] };"
+    done
+    echo '};'
+  } > "$file"
+}
+
+if [[ -n $keymap ]] && parse "$keymap" && console_keys "$dir/console.map"; then
+  echo "keyboard: macOS's keys (${source:-its layout})"
+  if [[ -r $evdev ]] && mkdir -p "$dir/xkb/symbols" && xkb_keys "$dir/xkb/symbols/auroramac"; then
+    printf 'XKB_CONFIG_EXTRA_PATH=%s\nXKB_DEFAULT_LAYOUT=auroramac\n' "$dir/xkb" > "$dir/keyboard.env"
+  else
+    rm -rf -- "$dir/xkb"
+    echo "keyboard: no XKB layout for macOS's keys"
+  fi
+  exit 0
+fi
+[[ -n $keymap ]] && echo "keyboard: macOS's keys could not be loaded"
+
+# keyboard=: the XKB layout with the same keys, and a console keymap systemd
+# pairs with it that kbd ships.
+if [[ -n $source ]]; then
+  read -r layout variant < <(awk -v id="$source" '!/^#/ && $1 == id {print $2, $3; exit}' "$macos")
+  if [[ -n ${layout:-} ]]; then
+    while read -r map; do
+      loadkeys -q -C "$tty" "$map" 2> /dev/null || continue
+      printf 'XKB_DEFAULT_LAYOUT=%s\n' "$layout" > "$dir/keyboard.env"
+      [[ $variant == - ]] || printf 'XKB_DEFAULT_VARIANT=%s\n' "$variant" >> "$dir/keyboard.env"
+      echo "keyboard: $map (macOS used $source)"
+      exit 0
+    done < <(awk -v l="$layout" -v v="$variant" '!/^#/ && NF {split($2, a, ","); split($4, b, ",");
+      if (a[1] == l && (b[1] == "" ? "-" : b[1]) == v) print $1}' "$models")
+  fi
+  echo "keyboard: no layout for macOS's $source"
+fi
+exit 2

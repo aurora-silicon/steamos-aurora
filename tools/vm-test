@@ -207,6 +207,10 @@ mkdir -p "\$out"
   mkdir -p /tmp/steam && tar -C /tmp/steam -xf /usr/lib/steam/steam.tar.zst ./steamrtarm64
   LD_LIBRARY_PATH=/tmp/steam/steamrtarm64 LD_TRACE_LOADED_OBJECTS=1 userpages 4k /tmp/steam/steamrtarm64/steam \
     > /dev/null && echo "steam client: loads"
+  # Game Mode's keyboard: the Mac's keys from install.conf, as gamescope
+  # compiles them (Belgian: Q's place types a).
+  ( set -a; source /run/steamos-aurora/keyboard/keyboard.env
+    xkbcli compile-keymap --layout "\$XKB_DEFAULT_LAYOUT" | grep -qE 'key <AD01>[[:space:]]*\{[[:space:]]*\[[[:space:]]*a,[[:space:]]*A,[[:space:]]*ae,[[:space:]]*AE[[:space:]]*\][[:space:]]*\};' ) && echo "keyboard: the Mac's keys"
 } > "\$out/checks.txt" 2>&1
 if [[ \$(steamos-bootconf this-image) == A ]]; then
   # As SteamOS's updater does before RAUC: the seed index's rootfs link.
@@ -240,4 +244,5 @@ done
 cat "$work/results/A/rauc.txt" 2> /dev/null || :
 grep -q '^slot: B' "$work/results/B/checks.txt"
 grep -qx 'steam client: loads' "$work/results/B/checks.txt"
+grep -qx "keyboard: the Mac's keys" "$work/results/B/checks.txt"
 echo "vm-test: install, boot and update passed"

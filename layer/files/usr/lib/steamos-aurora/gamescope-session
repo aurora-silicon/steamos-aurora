@@ -22,6 +22,13 @@ export GAMESCOPE_READY_NOTIFY_SOCKET=${NOTIFY_SOCKET:-}
 unset NOTIFY_SOCKET
 source /usr/lib/steamos/gamescope-cleanup
 export XCURSOR_THEME=steam QT_IM_MODULE=xim GTK_IM_MODULE=xim QT_QPA_PLATFORMTHEME=kde
+# The Mac's keyboard layout (steamos-aurora-keyboard.service): gamescope's
+# keymap, which Xwayland and Steam take from it.
+if [[ -r /run/steamos-aurora/keyboard/keyboard.env ]]; then
+  set -a
+  source /run/steamos-aurora/keyboard/keyboard.env
+  set +a
+fi
 
 # The screen is the DRM device with connectors. On a Mac that is the display
 # controller, not the GPU: the GPU's own node has none, so gamescope, which

@@ -1,18 +1,14 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Set the console's keyboard layout before anything is typed. A Mac's
-# keyboard doesn't tell Linux its layout (its HID country code says only
-# ANSI, ISO or JIS), so the layout is the one macOS used, which the Aurora
-# installer hands over in omarchy/install.conf, or else one chosen from a menu.
-# The installer hands over what each key types on the Mac (keymap=), and the
-# layout's name (keyboard=); the name alone finds the nearest Linux layout.
+# Set the console's keyboard layout before anything is typed: the one macOS
+# used, from the Aurora installer's omarchy/install.conf (keyboard-setup, the
+# same step SteamOS runs at each boot), or else one chosen from a menu.
 #
 # usage: keyboard [ESP_MOUNT]
 set -uo pipefail
 esp=${1:-}
 models=/usr/share/systemd/kbd-model-map
 names=/usr/share/X11/xkb/rules/base.lst
-macos=/usr/lib/steamos-aurora/macos-keyboards
 
 # systemd's table names a few keymaps kbd doesn't ship; only installed ones count.
 mapfile -t installed < <(localectl list-keymaps --no-pager)
@@ -24,9 +20,6 @@ rows() {
   awk '!/^#/ && NF {split($2, l, ","); split($4, v, ","); print $1, l[1], (v[1] == "" ? "-" : v[1])}' "$models" \
     | while read -r map layout variant; do [[ -n ${loadable[$map]:-} ]] && echo "$map $layout $variant"; done
 }
-# The console keymap systemd pairs with an XKB layout and variant.
-# Reads every row: stopping early breaks the pipe under rows' echo.
-console_map() { rows | awk -v l="$1" -v v="$2" '!found && $2 == l && $3 == v {print $1; found = 1}'; }
 apply() {
   if loadkeys -q -C /dev/tty "$1"; then
     echo "keyboard: $1 ($2)"
@@ -35,63 +28,8 @@ apply() {
   echo "keyboard: loading $1 failed; choose again"
 }
 
-# A console keymap from install.conf's keymap=: space-separated
-# KEYCODE:PLAIN,SHIFT,OPTION,SHIFT_OPTION, the characters as hex code points
-# (empty for none). Written to the file named by $2; fails on a bad entry.
-macos_keymap() {
-  local entries entry key i value sym lower levels=(plain shift altgr "shift altgr")
-  read -ra entries <<< "$1"
-  # Either Option key types the third and fourth levels, as on the Mac.
-  echo "keycode 56 = AltGr" > "$2"
-  for entry in "${entries[@]}"; do
-    [[ $entry =~ ^([1-9][0-9]{0,2}):([0-9a-f]{0,4}),([0-9a-f]{0,4}),([0-9a-f]{0,4}),([0-9a-f]{0,4})$ ]] \
-      || return 1
-    key=${BASH_REMATCH[1]}
-    (( key <= 255 )) || return 1
-    for i in 0 1 2 3; do
-      value=${BASH_REMATCH[i + 2]}
-      [[ -n $value ]] || continue
-      (( 16#$value >= 0x20 && 16#$value < 0xf000 && 16#$value != 0x7f )) || return 1
-      printf -v sym 'U+%04x' "$(( 16#$value ))"
-      # ASCII letters are letters to the console: Caps Lock shifts them, and
-      # Control with the plain one types its control code.
-      if (( (16#$value | 0x20) >= 0x61 && (16#$value | 0x20) <= 0x7a )); then
-        sym=+$sym
-        if (( i == 0 )); then
-          printf -v lower '%b' "\\x$(printf %x "$(( 16#$value | 0x20 ))")"
-          echo "control keycode $key = Control_$lower" >> "$2"
-        fi
-      fi
-      echo "${levels[i]} keycode $key = $sym" >> "$2"
-    done
-  done
-}
-
-source= keymap=
 if [[ -n $esp ]]; then
-  source=$(sed -n 's/^keyboard=//p' "$esp/omarchy/install.conf" 2> /dev/null | head -n 1)
-  keymap=$(sed -n 's/^keymap=//p' "$esp/omarchy/install.conf" 2> /dev/null | head -n 1)
-fi
-if [[ -n $keymap ]]; then
-  file=$(mktemp)
-  # US first, for every key macOS's keys don't name (Escape, arrows, F-keys);
-  # then the Mac's keys over it, as Unicode, in a load of their own: US's
-  # keymaps line leaves out Shift+Option.
-  if macos_keymap "$keymap" "$file" && loadkeys -q -C /dev/tty us \
-    && loadkeys -q -u -C /dev/tty "$file"; then
-    rm -f -- "$file"
-    echo "keyboard: macOS's keys (${source:-its layout})"
-    exit 0
-  fi
-  rm -f -- "$file"
-  echo "keyboard: macOS's keys could not be loaded"
-fi
-if [[ -n $source ]]; then
-  read -r layout variant < <(awk -v id="$source" '!/^#/ && $1 == id {print $2, $3; exit}' "$macos")
-  map=
-  [[ -n ${layout:-} ]] && map=$(console_map "$layout" "${variant:--}")
-  [[ -n $map ]] && apply "$map" "macOS used $source"
-  echo "keyboard: no console layout for macOS's $source"
+  /usr/lib/steamos-aurora/keyboard-setup "$esp/omarchy/install.conf" /dev/tty /run/steamos-aurora/keyboard && exit 0
 fi
 
 # Every layout the console can load, by its XKB name: arrow keys and Enter
