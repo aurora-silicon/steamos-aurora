@@ -24,6 +24,10 @@
 # MAC addresses from the Frame's EEPROM: a Mac's come from its own hardware.
 /usr/lib/systemd/system/set-bluetooth-mac-address.service
 /usr/lib/systemd/system/set-wifi-mac-address.service
+# The Frame's hotspot for its headset link: softapmanager watches the Wi-Fi
+# station, kills any hostapd and runs its own access point beside it.
+/usr/lib/systemd/system/softapmanager.service
+/usr/lib/systemd/system-sleep/50-softapcmd-refresh-on-resume.sh
 # The Frame's U-Boot environment.
 /usr/lib/systemd/system/setubootenv.service
 # The Frame's USB network gadget for devkits.
