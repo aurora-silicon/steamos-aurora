@@ -3,8 +3,8 @@
 # aurora-silicon/alarm-aurora; tools/check-layer shows which packages need it.
 
 # mesa-aurora (alarm-aurora packages/mesa-aurora/PKGBUILD _commit), with
-# layer/patches/mesa/ until they are in it.
-MESA_COMMIT=36623c0a4a5a3e2a94fedd5f0874258d8126648d
+# layer/patches/mesa/, if any, until they are in it.
+MESA_COMMIT=d1c183b2c39e8be2a5ffd3b99c350c241b793725
 
 # gamescope: the commit SteamOS's own gamescope 3.16.28 is built from
 # (gamescope --version: 3.16.28-76-ge383171f), with layer/patches/gamescope/,
