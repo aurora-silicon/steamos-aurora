@@ -1,6 +1,6 @@
-# Aurora's FEX in Steam's FEX app (see /usr/lib/steamos-aurora/steam-fex).
+# Aurora's FEX in Steam's FEX app and Proton ARM64 (see /usr/lib/steamos-aurora/steam-fex).
 [Unit]
-Description=Aurora's FEX in Steam's FEX app
+Description=Aurora's FEX in Steam's FEX app and Proton ARM64
 
 [Service]
 Type=oneshot

@@ -226,12 +226,17 @@ mkdir -p "\$out"
   # Steam's FEX app as Steam installs it, with Valve's launcher.
   mkdir -p \$c/steamapps/common/FEX-Emu
   printf '#!/usr/bin/env python3\n' > \$c/steamapps/common/FEX-Emu/fex-compat-tool
+  # And Proton ARM64 with Valve's FEX DLLs.
+  w="\$c/steamapps/common/Proton 11.0 (ARM64)/files/lib/wine/aarch64-windows"; mkdir -p "\$w"
+  echo valve > "\$w/libarm64ecfex.dll"; echo valve > "\$w/libwow64fex.dll"
   chmod +x \$c/ubuntu12_32/steam-runtime/run.sh \$c/steamrtarm64/steam \$c/steamapps/common/FEX-Emu/fex-compat-tool
   HOME=\$h /usr/lib/steamos-aurora/steam && cat \$c/logs/steam_output.log \
     && grep -qx 'runtime /vm-test/lib pages 4096' \$c/logs/steam_output.log && echo "steam launcher: x86 runtime through FEX"
   # Steam's FEX app now runs Aurora's FEX, as Steam calls it for an x86 game.
   [[ \$(HOME=\$h userpages 4k \$c/steamapps/common/FEX-Emu/fex-compat-tool run -- \$g/usr/bin/uname -m 2> /dev/null) == x86_64 ]] \
     && echo "steam fex app: aurora fex"
+  cmp -s \$t/usr/lib/wine/aarch64-windows/libarm64ecfex.dll "\$w/libarm64ecfex.dll" \
+    && cmp -s \$t/usr/lib/wine/aarch64-windows/libwow64fex.dll "\$w/libwow64fex.dll" && echo "steam proton: aurora fex dlls"
   # The Steam Frame's factory partition mount, which a Mac has no device for.
   [[ \$(systemctl show -P LoadState persist.mount) == masked ]] && echo "frame mounts: masked"
   # The USB drive's ext4 file system, mounted for Steam.
@@ -283,4 +288,5 @@ grep -qx "steam launcher: x86 runtime through FEX" "$work/results/B/checks.txt"
 grep -qx "hostname: aurora-vm" "$work/results/B/checks.txt"
 grep -qx "frame mounts: masked" "$work/results/B/checks.txt"
 grep -qx "steam fex app: aurora fex" "$work/results/B/checks.txt"
+grep -qx "steam proton: aurora fex dlls" "$work/results/B/checks.txt"
 echo "vm-test: install, boot and update passed"

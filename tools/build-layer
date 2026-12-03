@@ -76,6 +76,9 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   fetch "$alarm/$LSP_CHECK" sha256 "$LSP_CHECK_SHA256" "$out/dl/lsp-latency-check.c"
   fetch "$ALSA_LIB_URL" sha512 "$ALSA_LIB_SHA512" "$out/dl/alsa-lib.tar.bz2"
   fetch "$WAYLAND_URL" sha256 "$WAYLAND_SHA256" "$out/dl/wayland.tar.xz"
+  fetch "$LLVM_MINGW_URL" sha256 "$LLVM_MINGW_SHA256" "$out/dl/llvm-mingw.tar.xz"
+  mkdir -p "$out/work/llvm-mingw"
+  tar -C "$out/work/llvm-mingw" --strip-components=1 -xf "$out/dl/llvm-mingw.tar.xz"
   # The kernel's own UAPI headers for FEX, which passes Linux system calls
   # through to it (SteamOS's are older than the layer's kernel):
   # linux-api-headers from Arch Linux ARM's core, checked against its signed
@@ -126,7 +129,7 @@ mount --rbind /sys "$sysroot/sys"
 mount -t tmpfs tmpfs "$sysroot/tmp"
 mount -t tmpfs tmpfs "$sysroot/run"
 resource=$(clang -print-resource-dir)
-for path in /host/usr /src/mesa /src/gamescope /src/fex /src/linux-api-headers /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
+for path in /host/usr /src/mesa /src/gamescope /src/fex /src/linux-api-headers /src/llvm-mingw /src/host-tools /src/dl /out /usr/share/clc "$resource"; do
   mkdir -p "$sysroot$path"
 done
 # Recursive: a user namespace may not bind a directory without the mounts
@@ -147,6 +150,7 @@ mount --bind "$out/work/gamescope" "$sysroot/src/gamescope"
 bind_ro "$out/work/host-tools" "$sysroot/src/host-tools"
 bind_ro "$out/work/fex" "$sysroot/src/fex"
 bind_ro "$out/work/linux-api-headers" "$sysroot/src/linux-api-headers"
+bind_ro "$out/work/llvm-mingw" "$sysroot/src/llvm-mingw"
 bind_ro "$out/dl" "$sysroot/src/dl"
 mount --bind "$out/stage" "$sysroot/out"
 
@@ -272,6 +276,26 @@ DESTDIR=/out/fex/usr/share/steam/compatibilitytools.d/fex-aurora cmake --install
 grep -qF '"$FEX_DESCRIBE"' /out/fex/usr/share/steam/compatibilitytools.d/fex-aurora/VERSIONS.txt
 ' > "$out/work/fex.log" 2>&1 || { tail -n 40 "$out/work/fex.log" >&2; exit 1; }
 echo "FEX built: $out/stage/fex"
+
+# FEX's Windows DLLs from the same tree, for Proton ARM64's x86 Windows code:
+# ARM64EC for 64-bit, WOW64 for 32-bit. llvm-mingw cross-builds them; SteamOS's
+# flags are for aarch64 Linux, not these targets. steam-fex puts them in
+# Proton's place.
+inside '
+unset CFLAGS CXXFLAGS LDFLAGS
+export PATH=/src/llvm-mingw/bin:$PATH
+dlls=/out/fex/usr/share/steam/compatibilitytools.d/fex-aurora/usr/lib/wine/aarch64-windows
+for target in "arm64ec arm64ec-w64-mingw32 arm64ecfex" "wow64 aarch64-w64-mingw32 wow64fex"; do
+  set -- $target
+  cmake -S /src/fex -B /build/fex-$1 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE=/src/fex/Data/CMake/toolchain_mingw.cmake -DMINGW_TRIPLE=$2 -DENABLE_LTO=OFF -DENABLE_CCACHE=OFF \
+    -DENABLE_ASSERTIONS=OFF -DTUNE_CPU=none -DTUNE_ARCH=generic -DBUILD_THUNKS=OFF -DBUILD_TESTING=OFF \
+    -DOVERRIDE_VERSION='"$FEX_DESCRIBE"' -DOVERRIDE_HASH='"$FEX_COMMIT"' -DFMT_MODULE=OFF -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
+  cmake --build /build/fex-$1 -j "$JOBS" --target $3
+  install -D -m 644 /build/fex-$1/Bin/lib$3.dll $dlls/lib$3.dll
+done
+' > "$out/work/fex-dlls.log" 2>&1 || { tail -n 40 "$out/work/fex-dlls.log" >&2; exit 1; }
+echo "FEX DLLs built: $out/stage/fex"
 
 # Aurora's Mesa for FEX's x86 guest, 64-bit and 32-bit: the same commit,
 # patches and drivers as the native tree, in place of the guest image's own

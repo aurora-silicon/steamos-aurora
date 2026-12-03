@@ -1,10 +1,11 @@
-# Steam installs or updates its FEX app while it runs: put Aurora's FEX back
-# into it at once, not at the next Steam start.
+# Steam installs or updates its FEX app or a Proton while it runs (it writes
+# the app's manifest here when done): put Aurora's FEX back into them at once,
+# not at the next Steam start.
 [Unit]
-Description=Steam's FEX app, for Aurora's FEX
+Description=Steam's apps with FEX, for Aurora's FEX
 
 [Path]
-PathChanged=%h/.local/share/Steam/steamapps/common/FEX-Emu/fex-compat-tool
+PathChanged=%h/.local/share/Steam/steamapps
 Unit=steamos-aurora-steam-fex.service
 
 [Install]

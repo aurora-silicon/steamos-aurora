@@ -1,27 +1,50 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Steam runs every x86 game through its FEX app (3127680): the client adds it
-# to each x86 runtime by that app ID, and runs the app's fex-compat-tool. In
-# SteamOS's own Steam library, that entry point becomes Aurora's FEX (the
-# layer's "FEX (Aurora)", built against SteamOS), which takes its FEX,
-# emulator.json and config from its own directory. Steam's updates of the app
-# put Valve's launcher back; steam (at each start) and
+# Aurora's FEX wherever SteamOS's Steam runs x86 code with Valve's:
+# - Steam runs every x86 Linux game through its FEX app (3127680): the client
+#   adds it to each x86 runtime by that app ID, and runs the app's
+#   fex-compat-tool. That entry point becomes a launcher of the layer's "FEX
+#   (Aurora)" FEXCompatTool, which takes its FEX, emulator.json and config
+#   from its own directory.
+# - Proton ARM64 runs x86 Windows code with FEX's Windows DLLs from its own
+#   files. The layer's builds go in their place: copies, as Proton's
+#   container doesn't see the layer's /usr where it is.
+# Steam's updates bring Valve's files back; steam (at each start) and
 # steamos-aurora-steam-fex.path (on each change) run this again.
 # shortcut: only Steam's own library, not other library folders, which another
-# system may share; extend if SteamOS installs the app elsewhere.
+# system may share; extend if SteamOS installs these apps elsewhere.
 set -euo pipefail
 
-app=${XDG_DATA_HOME:-$HOME/.local/share}/Steam/steamapps/common/FEX-Emu
-tool=/usr/share/steam/compatibilitytools.d/fex-aurora/FEXCompatTool
-[[ -d $app ]] || exit 0
+steamapps=${XDG_DATA_HOME:-$HOME/.local/share}/Steam/steamapps
+aurora=/usr/share/steam/compatibilitytools.d/fex-aurora
 
-entry=$app/fex-compat-tool
-launcher="#!/bin/sh
-# Aurora's FEX (steamos-aurora's steam-fex writes this file).
-exec $tool \"\$@\""
-[[ -f $entry && $(< "$entry") == "$launcher" ]] && exit 0
 # Written beside and renamed over, so Steam never runs half a file.
-printf '%s\n' "$launcher" > "$entry.aurora"
-chmod 755 "$entry.aurora"
-mv -f -- "$entry.aurora" "$entry"
-echo "steam-fex: Steam's FEX app runs Aurora's FEX"
+replace() {
+  local from=$1 to=$2
+  cp -- "$from" "$to.aurora"
+  chmod --reference="$from" -- "$to.aurora"
+  mv -f -- "$to.aurora" "$to"
+}
+
+entry=$steamapps/common/FEX-Emu/fex-compat-tool
+if [[ -d ${entry%/*} ]]; then
+  launcher=$(mktemp)
+  trap 'rm -f -- "$launcher"' EXIT
+  printf '#!/bin/sh\n# Aurora'"'"'s FEX (steamos-aurora'"'"'s steam-fex writes this file).\nexec %s "$@"\n' \
+    "$aurora/FEXCompatTool" > "$launcher"
+  chmod 755 "$launcher"
+  if ! cmp -s "$launcher" "$entry"; then
+    replace "$launcher" "$entry"
+    echo "steam-fex: Steam's FEX app runs Aurora's FEX"
+  fi
+fi
+
+for dir in "$steamapps"/common/*/files/lib/wine/aarch64-windows; do
+  [[ -f $dir/libarm64ecfex.dll ]] || continue
+  for dll in libarm64ecfex.dll libwow64fex.dll; do
+    if ! cmp -s "$aurora/usr/lib/wine/aarch64-windows/$dll" "$dir/$dll"; then
+      replace "$aurora/usr/lib/wine/aarch64-windows/$dll" "$dir/$dll"
+      echo "steam-fex: ${dir%/files/*}: Aurora's $dll"
+    fi
+  done
+done
