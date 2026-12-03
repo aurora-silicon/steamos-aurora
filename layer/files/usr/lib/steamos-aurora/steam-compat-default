@@ -1,53 +1,184 @@
-#!/bin/bash
+#!/usr/bin/python3
 # SPDX-License-Identifier: MIT
-# Windows games run on Proton Experimental (ARM64) by default, as if the user
-# had picked it in Steam's settings (Compatibility, default tool): Steam on
-# SteamOS for ARM otherwise picks Proton 11.0 (ARM64), whose Wine (proton-11.0-3)
-# crashes on CPUs with SME but no SVE, as Apple's M4 has (ValveSoftware/Proton#10441;
-# Experimental has the fix). Once per user, before Steam starts (it reads
-# config.vdf at start), and only if the user has no default tool of their own.
-set -euo pipefail
+"""Windows games run on Proton Experimental (ARM64), as if the user had
+picked it in Steam: as the default compatibility tool (Settings,
+Compatibility) and for each game Valve recommends another Proton for (the
+game's Properties, Compatibility; Valve's recommendation outranks the
+default). Steam on SteamOS for ARM would otherwise run those games on
+Proton 11.0 (ARM64), whose Wine (proton-11.0-3) crashes on CPUs with SME but
+no SVE, as Apple's M4 has (ValveSoftware/Proton#10441; Experimental has the
+fix).
 
-marker=${XDG_CONFIG_HOME:-$HOME/.config}/steamos-aurora/steam-compat-default
-[[ -e $marker ]] && exit 0
-config=${XDG_DATA_HOME:-$HOME/.local/share}/Steam/config/config.vdf
-tool=proton-experimental-arm64
+Runs before Steam starts (Steam reads config.vdf at start), from the
+appinfo cache of the last session. Each choice is made once: a game the
+user sets back, or a default the user changes, stays as the user left it.
+shortcut: a game bought during a session gets its choice at the next Steam
+start, when its appinfo is cached; until then it runs Valve's choice."""
+import os
+import struct
+import sys
 
-# Steam's own layout: one key per line, tab indents; the default tool is
-# InstallConfigStore/Software/Valve/Steam/CompatToolMapping/"0".
-entry=$'\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"'$tool$'"\n\t\t\t\t\t\t"config"\t\t""\n\t\t\t\t\t\t"priority"\t\t"75"\n\t\t\t\t\t}'
-block=$'\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'$entry$'\n\t\t\t\t}'
+TOOL = 'proton-experimental-arm64'
+home = os.path.expanduser('~')
+data = os.environ.get('XDG_DATA_HOME') or os.path.join(home, '.local/share')
+state_dir = os.environ.get('XDG_CONFIG_HOME') or os.path.join(home, '.config')
+steam = os.path.join(data, 'Steam')
+config = os.path.join(steam, 'config/config.vdf')
+appinfo = os.path.join(steam, 'appcache/appinfo.vdf')
+# The mappings made before, one key per line ("0" is the default).
+state = os.path.join(state_dir, 'steamos-aurora/steam-compat-default')
 
-mkdir -p "${config%/*}" "${marker%/*}"
-new=$config.aurora
-if [[ ! -s $config ]]; then
-  printf '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n%s\n\t\t\t}\n\t\t}\n\t}\n}\n' "$block" > "$new"
-else
-  # Prints the file with the entry added (with its CompatToolMapping block
-  # if there is none); exits 2 if the user has a default tool already, 3 if
-  # the file isn't laid out as Steam writes it.
-  hasmap=0
-  grep -qxF $'\t\t\t\t"CompatToolMapping"' "$config" && hasmap=1
-  status=0
-  awk -v entry="$entry" -v block="$block" -v hasmap=$hasmap '
-    $0 == "\t\t\t\"Steam\"" && !steam { steam = 1 }
-    $0 == "\t\t\t\t\"CompatToolMapping\"" && steam == 2 { mapping = 1 }
-    $0 == "\t\t\t\t\t\"0\"" && mapping == 2 { found = 1; exit }
-    $0 == "\t\t\t\t}" && mapping == 2 { mapping = 3 }
-    $0 == "\t\t\t}" && steam == 2 { steam = 3 }
-    { print }
-    $0 == "\t\t\t{" && steam == 1 { steam = 2; if (!hasmap) { print block; mapping = 3 } }
-    $0 == "\t\t\t\t{" && mapping == 1 { mapping = 2; print entry }
-    END { if (found) exit 2; if (steam != 3 || mapping != 3) exit 3 }
-  ' "$config" > "$new" || status=$?
-  if (( status == 2 )); then
-    rm -f -- "$new"; : > "$marker"; exit 0
-  elif (( status != 0 )); then
-    rm -f -- "$new"
-    echo "steam-compat-default: $config is not laid out as Steam writes it; Steam keeps its default tool" >&2
-    exit 1
-  fi
-fi
-mv -f -- "$new" "$config"
-: > "$marker"
-echo "steam-compat-default: Windows games default to Proton Experimental (ARM64)"
+
+def apps(path):
+    """(appid, appinfo) for each app in Steam's binary appinfo cache (v28, v29)."""
+    with open(path, 'rb') as f:
+        buf = f.read()
+    magic, _ = struct.unpack_from('<II', buf, 0)
+    if magic not in (0x07564428, 0x07564429):
+        raise ValueError(f'appinfo format {magic:#x}')
+    pos, strings = 8, None
+    if magic == 0x07564429:
+        (table,) = struct.unpack_from('<q', buf, pos)
+        pos += 8
+        (count,) = struct.unpack_from('<I', buf, table)
+        strings = buf[table + 4:].split(b'\0', count)[:count]
+
+    def cstr(p):
+        end = buf.index(b'\0', p)
+        return buf[p:end], end + 1
+
+    def kv(p):
+        out = {}
+        while (t := buf[p]) != 8:
+            if strings is None:
+                k, p = cstr(p + 1)
+            else:
+                k, p = strings[struct.unpack_from('<I', buf, p + 1)[0]], p + 5
+            k = k.decode('utf-8', 'replace')
+            if t == 0:
+                out[k], p = kv(p)
+            elif t == 1:
+                v, p = cstr(p)
+                out[k] = v.decode('utf-8', 'replace')
+            elif t in (2, 3):
+                p += 4
+            elif t == 7:
+                p += 8
+            else:
+                raise ValueError(f'appinfo value type {t}')
+        return out, p + 1
+
+    while (appid := struct.unpack_from('<I', buf, pos)[0]) != 0:
+        (size,) = struct.unpack_from('<I', buf, pos + 4)
+        # Past info state, change time, token, hash, change number, binary hash.
+        yield appid, kv(pos + 68)[0].get('appinfo', {})
+        pos += 8 + size
+
+
+def games(path):
+    """The games whose tool, as Steam ranks the choices in appinfo, is a Windows
+    tool other than TOOL. Steam's ranks: Valve's pin for the game (100), the
+    game's own tool, as a Linux build's runtime (90), Valve's recommendation,
+    the Steam Frame's else the Steam Deck's (85)."""
+    tools, chosen = {}, {}  # tools: name or alias -> {(name, aliases, from_oslist)}
+
+    def choose(appid, priority, runtime):
+        if runtime and priority > chosen.get(str(appid), (0, ''))[0]:
+            chosen[str(appid)] = (priority, runtime)
+
+    for appid, info in apps(path):
+        extended = info.get('extended', {})
+        for name, tool in extended.get('compat_tools', {}).items():
+            aliases = frozenset([name, *tool.get('aliases', '').split(',')])
+            for alias in aliases:
+                tools.setdefault(alias, set()).add((name, aliases, tool.get('from_oslist', '')))
+        for pinned, pin in extended.get('app_mappings', {}).items():
+            if pin.get('platform', 'linux') == 'linux':
+                choose(pinned, 100, pin.get('tool'))
+        for own in info.get('config', {}).get('app_mappings', {}).values():
+            if own.get('platform', 'linux') == 'linux':
+                choose(appid, 90, own.get('tool'))
+        common = info.get('common', {})
+        choose(appid, 85, common.get('steam_frame_compatibility', {}).get('configuration', {}).get('recommended_runtime')
+               or common.get('steam_deck_compatibility', {}).get('configuration', {}).get('recommended_runtime'))
+    # Steam for ARM runs a tool through its ARM64 tool of the same alias.
+    ours = {alias for name, aliases, _ in tools.get(TOOL, ()) if name == TOOL for alias in aliases}
+    return [appid for appid, (_, runtime) in chosen.items()
+            if (named := tools.get(runtime, set()))
+            and not any(aliases & ours for _, aliases, _ in named)
+            and any('windows' in oslist.split(',') for _, _, oslist in named)]
+
+
+def entry(key, priority):
+    return [f'\t\t\t\t\t"{key}"', '\t\t\t\t\t{', f'\t\t\t\t\t\t"name"\t\t"{TOOL}"',
+            '\t\t\t\t\t\t"config"\t\t""', f'\t\t\t\t\t\t"priority"\t\t"{priority}"', '\t\t\t\t\t}']
+
+
+def add(lines, wanted):
+    """Adds wanted ({key: priority}) to InstallConfigStore/Software/Valve/Steam/
+    CompatToolMapping in Steam's own layout (one key per line, tab indents),
+    except the keys the user has an entry for. Returns the keys the user
+    has, or None if the file isn't laid out as Steam writes it."""
+    try:
+        s = lines.index('\t\t\t"Steam"')
+        end = lines.index('\t\t\t}', s)
+        if lines[s + 1] != '\t\t\t{':
+            return None
+        try:
+            m = lines.index('\t\t\t\t"CompatToolMapping"', s, end)
+        except ValueError:
+            m = s + 2
+            lines[m:m] = ['\t\t\t\t"CompatToolMapping"', '\t\t\t\t{', '\t\t\t\t}']
+        if lines[m + 1] != '\t\t\t\t{':
+            return None
+        close = lines.index('\t\t\t\t}', m)
+    except ValueError:
+        return None
+    have = {line[6:-1] for line in lines[m + 2:close] if line.startswith('\t\t\t\t\t"')}
+    lines[close:close] = [line for key, priority in wanted.items() if key not in have
+                          for line in entry(key, priority)]
+    return have
+
+
+def main():
+    try:
+        with open(state) as f:
+            done = set(f.read().split())
+    except FileNotFoundError:
+        done = set()
+    wanted = {} if '0' in done else {'0': 75}
+    try:
+        wanted |= {appid: 250 for appid in games(appinfo) if appid not in done}
+    except FileNotFoundError:
+        pass
+    except (ValueError, IndexError, struct.error) as e:
+        print(f'steam-compat-default: {appinfo}: {e}; games keep Valve\'s tool', file=sys.stderr)
+    if not wanted:
+        return 0
+    try:
+        with open(config, encoding='utf-8', errors='surrogateescape') as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ''
+    lines = (text or '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n'
+             '\t\t\t"Steam"\n\t\t\t{\n\t\t\t}\n\t\t}\n\t}\n}\n').split('\n')
+    have = add(lines, wanted)
+    if have is None:
+        print(f'steam-compat-default: {config} is not laid out as Steam writes it; '
+              'Steam keeps its tools', file=sys.stderr)
+        return 1
+    os.makedirs(os.path.dirname(config), exist_ok=True)
+    with open(config + '.aurora', 'w', encoding='utf-8', errors='surrogateescape') as f:
+        f.write('\n'.join(lines))
+    os.replace(config + '.aurora', config)
+    os.makedirs(os.path.dirname(state), exist_ok=True)
+    with open(state + '.new', 'w') as f:
+        f.write(''.join(f'{key}\n' for key in sorted(done | set(wanted))))
+    os.replace(state + '.new', state)
+    added = sorted(set(wanted) - have, key=int)
+    if added:
+        print(f'steam-compat-default: Proton Experimental (ARM64) for {" ".join(added)}')
+    return 0
+
+
+sys.exit(main())

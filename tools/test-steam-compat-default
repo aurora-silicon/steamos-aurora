@@ -1,0 +1,114 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Checks layer/files/usr/lib/steamos-aurora/steam-compat-default on a small
+appinfo cache (format v29) with each way Steam picks a game's tool, in a
+temporary home. usage: tools/test-steam-compat-default"""
+import os
+import pathlib
+import struct
+import subprocess
+import tempfile
+
+script = pathlib.Path(__file__).resolve().parent.parent / 'layer/files/usr/lib/steamos-aurora/steam-compat-default'
+
+
+def appinfo(apps):
+    strings, body = [], b''
+
+    def kv(d):
+        out = b''
+        for k, v in d.items():
+            if k not in strings:
+                strings.append(k)
+            ref = struct.pack('<I', strings.index(k))
+            out += b'\0' + ref + kv(v) if isinstance(v, dict) else b'\1' + ref + v.encode() + b'\0'
+        return out + b'\x08'
+
+    for appid, info in apps.items():
+        data = struct.pack('<II8s20sI20s', 2, 0, b'', b'', 1, b'') + kv({'appinfo': info})
+        body += struct.pack('<II', appid, len(data)) + data
+    body += struct.pack('<I', 0)
+    table = 16 + len(body)
+    return (struct.pack('<IIq', 0x07564429, 1, table) + body + struct.pack('<I', len(strings))
+            + b''.join(s.encode() + b'\0' for s in strings))
+
+
+def tool(appid, aliases, from_oslist='windows'):
+    return {'appid': appid, 'aliases': aliases, 'from_oslist': from_oslist, 'to_oslist': 'linux'}
+
+
+def rec(runtime):
+    return {'common': {'steam_frame_compatibility': {'configuration': {'recommended_runtime': runtime}}}}
+
+
+cache = appinfo({
+    891390: {'extended': {
+        'compat_tools': {'proton_11': tool('1', 'proton-stable,proton-9'),
+                         'proton_experimental': tool('2', 'proton-experimental')},
+        'app_mappings': {'30': {'platform': 'linux', 'tool': 'proton_11'},
+                         '31': {'platform': 'linux', 'tool': 'proton_experimental'}}}},
+    3043620: {'extended': {'compat_tools': {
+        'proton-experimental-arm64': tool('3', 'proton-experimental'),
+        'proton_11-arm64': tool('4', 'proton-stable'),
+        'steamlinuxruntime_4': tool('5', 'SteamLinuxRuntime_4', 'linux')}}},
+    10: rec('proton-stable'),                         # Valve's recommendation
+    11: {'common': {'steam_deck_compatibility': {'configuration': {'recommended_runtime': 'proton-9'}}}},
+    12: rec('proton-experimental'),                   # already Experimental
+    13: rec('native'),
+    14: {**rec('proton-stable'),                      # its Linux build's runtime ranks higher
+          'config': {'app_mappings': {'0': {'platform': 'linux', 'tool': 'SteamLinuxRuntime_4'}}}},
+    30: rec('native'),                                # Valve's pin ranks higher
+    31: rec('proton-stable'),                         # pinned to Experimental
+    40: rec('proton-stable'),                         # the user's own choice
+})
+config = '''"InstallConfigStore"
+{
+\t"Software"
+\t{
+\t\t"Valve"
+\t\t{
+\t\t\t"Steam"
+\t\t\t{
+\t\t\t\t"CompatToolMapping"
+\t\t\t\t{
+\t\t\t\t\t"40"
+\t\t\t\t\t{
+\t\t\t\t\t\t"name"\t\t"proton_11-arm64"
+\t\t\t\t\t\t"config"\t\t""
+\t\t\t\t\t\t"priority"\t\t"250"
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+}
+'''
+
+
+def mapping(home):
+    lines = (home / '.local/share/Steam/config/config.vdf').read_text().split('\n')
+    return {lines[i][6:-1]: (lines[i + 2].split('"')[3], lines[i + 4].split('"')[3])
+            for i in range(len(lines)) if lines[i].startswith('\t\t\t\t\t"')}
+
+
+def run(home):
+    subprocess.run([script], env={'HOME': str(home), 'PATH': os.environ['PATH']}, check=True)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    home = pathlib.Path(tmp)
+    (home / '.local/share/Steam/config').mkdir(parents=True)
+    (home / '.local/share/Steam/appcache').mkdir(parents=True)
+    (home / '.local/share/Steam/appcache/appinfo.vdf').write_bytes(cache)
+    (home / '.local/share/Steam/config/config.vdf').write_text(config)
+    run(home)
+    exp = 'proton-experimental-arm64'
+    assert mapping(home) == {'0': (exp, '75'), '10': (exp, '250'), '11': (exp, '250'), '30': (exp, '250'),
+                             '40': ('proton_11-arm64', '250')}, mapping(home)
+    # A game the user sets back to the default stays there.
+    text = (home / '.local/share/Steam/config/config.vdf').read_text()
+    start = text.index('\t\t\t\t\t"10"\n')
+    (home / '.local/share/Steam/config/config.vdf').write_text(text[:start] + text[text.index('\t\t\t\t\t}\n', start) + 7:])
+    run(home)
+    assert '10' not in mapping(home), mapping(home)
+print('steam-compat-default: ok')
