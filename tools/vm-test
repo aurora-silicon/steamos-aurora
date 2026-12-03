@@ -235,6 +235,9 @@ mkdir -p "\$out"
   # Steam's FEX app now runs Aurora's FEX, as Steam calls it for an x86 game.
   [[ \$(HOME=\$h userpages 4k \$c/steamapps/common/FEX-Emu/fex-compat-tool run -- \$g/usr/bin/uname -m 2> /dev/null) == x86_64 ]] \
     && echo "steam fex app: aurora fex"
+  # Windows games' default tool, in the config.vdf the launcher wrote for Steam.
+  grep -A2 -x \$'\\t\\t\\t\\t\\t"0"' \$c/config/config.vdf | grep -qxF \$'\\t\\t\\t\\t\\t\\t"name"\\t\\t"proton-experimental-arm64"' \
+    && echo "steam default tool: proton experimental arm64"
   cmp -s \$t/usr/lib/wine/aarch64-windows/libarm64ecfex.dll "\$w/libarm64ecfex.dll" \
     && cmp -s \$t/usr/lib/wine/aarch64-windows/libwow64fex.dll "\$w/libwow64fex.dll" && echo "steam proton: aurora fex dlls"
   # The Steam Frame's factory partition mount, which a Mac has no device for.
@@ -288,5 +291,6 @@ grep -qx "steam launcher: x86 runtime through FEX" "$work/results/B/checks.txt"
 grep -qx "hostname: aurora-vm" "$work/results/B/checks.txt"
 grep -qx "frame mounts: masked" "$work/results/B/checks.txt"
 grep -qx "steam fex app: aurora fex" "$work/results/B/checks.txt"
+grep -qx "steam default tool: proton experimental arm64" "$work/results/B/checks.txt"
 grep -qx "steam proton: aurora fex dlls" "$work/results/B/checks.txt"
 echo "vm-test: install, boot and update passed"

@@ -1,0 +1,53 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Windows games run on Proton Experimental (ARM64) by default, as if the user
+# had picked it in Steam's settings (Compatibility, default tool): Steam on
+# SteamOS for ARM otherwise picks Proton 11.0 (ARM64), whose Wine (proton-11.0-3)
+# crashes on CPUs with SME but no SVE, as Apple's M4 has (ValveSoftware/Proton#10441;
+# Experimental has the fix). Once per user, before Steam starts (it reads
+# config.vdf at start), and only if the user has no default tool of their own.
+set -euo pipefail
+
+marker=${XDG_CONFIG_HOME:-$HOME/.config}/steamos-aurora/steam-compat-default
+[[ -e $marker ]] && exit 0
+config=${XDG_DATA_HOME:-$HOME/.local/share}/Steam/config/config.vdf
+tool=proton-experimental-arm64
+
+# Steam's own layout: one key per line, tab indents; the default tool is
+# InstallConfigStore/Software/Valve/Steam/CompatToolMapping/"0".
+entry=$'\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"'$tool$'"\n\t\t\t\t\t\t"config"\t\t""\n\t\t\t\t\t\t"priority"\t\t"75"\n\t\t\t\t\t}'
+block=$'\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'$entry$'\n\t\t\t\t}'
+
+mkdir -p "${config%/*}" "${marker%/*}"
+new=$config.aurora
+if [[ ! -s $config ]]; then
+  printf '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n%s\n\t\t\t}\n\t\t}\n\t}\n}\n' "$block" > "$new"
+else
+  # Prints the file with the entry added (with its CompatToolMapping block
+  # if there is none); exits 2 if the user has a default tool already, 3 if
+  # the file isn't laid out as Steam writes it.
+  hasmap=0
+  grep -qxF $'\t\t\t\t"CompatToolMapping"' "$config" && hasmap=1
+  status=0
+  awk -v entry="$entry" -v block="$block" -v hasmap=$hasmap '
+    $0 == "\t\t\t\"Steam\"" && !steam { steam = 1 }
+    $0 == "\t\t\t\t\"CompatToolMapping\"" && steam == 2 { mapping = 1 }
+    $0 == "\t\t\t\t\t\"0\"" && mapping == 2 { found = 1; exit }
+    $0 == "\t\t\t\t}" && mapping == 2 { mapping = 3 }
+    $0 == "\t\t\t}" && steam == 2 { steam = 3 }
+    { print }
+    $0 == "\t\t\t{" && steam == 1 { steam = 2; if (!hasmap) { print block; mapping = 3 } }
+    $0 == "\t\t\t\t{" && mapping == 1 { mapping = 2; print entry }
+    END { if (found) exit 2; if (steam != 3 || mapping != 3) exit 3 }
+  ' "$config" > "$new" || status=$?
+  if (( status == 2 )); then
+    rm -f -- "$new"; : > "$marker"; exit 0
+  elif (( status != 0 )); then
+    rm -f -- "$new"
+    echo "steam-compat-default: $config is not laid out as Steam writes it; Steam keeps its default tool" >&2
+    exit 1
+  fi
+fi
+mv -f -- "$new" "$config"
+: > "$marker"
+echo "steam-compat-default: Windows games default to Proton Experimental (ARM64)"

@@ -43,6 +43,8 @@ pages=()
 
 # Steam's FEX app (3127680, every x86 runtime) and Proton ARM64 run Aurora's FEX.
 /usr/lib/steamos-aurora/steam-fex || echo "steam: Steam keeps Valve's FEX" >&2
+# Windows games default to Proton Experimental (ARM64), unless the user chose a default.
+/usr/lib/steamos-aurora/steam-compat-default || :
 
 # x86 games run through the layer's FEX, the Steam compatibility tool
 # "FEX (Aurora)", which also reads the 32-bit runtime's library paths. FEX
