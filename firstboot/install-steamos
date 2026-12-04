@@ -101,11 +101,17 @@ if [[ -n $old ]]; then
   done
   number=$(jq -r .node <<< "$old" | grep -o '[0-9]*$')
   say "replacing Root (partition $number, $(( size / mib )) MiB) with SteamOS's partitions"
+  # udev probes every partition when a writer closes the disk, and the kernel
+  # refuses to drop a partition that is open. Hold the disk's lock, as udev
+  # asks partitioning tools to, so it probes only once the table is final.
+  exec {lock}< "$disk"
+  flock "$lock"
   sfdisk -q --no-reread --no-tell-kernel --delete "$disk" "$number"
   sfdisk -q --no-reread --no-tell-kernel --append "$disk" < "$layout"
   partx --delete --nr "$number" "$disk"
   partx --add "$disk" 2> /dev/null || :
   partx --update "$disk"
+  exec {lock}<&-
   udevadm settle
 fi
 declare -A dev
