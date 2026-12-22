@@ -45,7 +45,8 @@ for try in {1..6}; do
   ! udevadm wait --timeout=2 "${links[@]}" || exit 0
   missing=()
   for link in "${links[@]}"; do [[ -e $link ]] || missing+=("$link"); done
-  echo "steamos-partsets: try $try: udev has not made ${missing[*]:-every name}" >&2
+  (( ${#missing[@]} )) || exit 0
+  echo "steamos-partsets: try $try: udev has not made ${missing[*]}" >&2
 done
 echo "steamos-partsets: gave up: SteamOS cannot start without these names" >&2
 exit 1
