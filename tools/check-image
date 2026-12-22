@@ -46,7 +46,8 @@ cmp "$steam/valve-steamos-ca.pem" "$root/keys/valve-steamos-ca.pem"
 # partitions the installer writes. Every file of firstboot/ is in it, and
 # everything in its own directory is from here or made by build-image.
 unsquashfs -q -no-xattrs -d "$work/system" "$steam/system.sqfs" usr/lib/steamos-aurora usr/share/steamos-aurora \
-  usr/lib/systemd/system usr/lib/initcpio/install etc/systemd etc/steamos-aurora > /dev/null
+  usr/lib/systemd/system usr/lib/initcpio/install usr/share/licenses \
+  etc/systemd etc/steamos-aurora > /dev/null
 chmod -R u+rwX "$work/system"
 lib=$work/system/usr/lib/steamos-aurora
 while read -r file; do
@@ -76,7 +77,13 @@ done < <(cd "$lib" && find . ! -type d -printf '%P\n')
 grep -qx "BOOT_UUID=$(field .boot_uuid)" "$lib/layout"
 grep -qx "ROOT_UUID=$(field .root_uuid)" "$lib/layout"
 [[ -x $lib/desync ]] || fail "the first-boot system has no desync"
-[[ -s $work/system/usr/share/licenses/steamos-aurora/SOURCES ]] || fail "the first-boot system does not say where its sources are"
+# unsquashfs says nothing about a directory that is not there.
+for file in steamos-aurora/SOURCES desync/LICENSE desync/MODULES; do
+  [[ -s $work/system/usr/share/licenses/$file ]] || fail "the first-boot system has no usr/share/licenses/$file"
+done
+while read -r file; do
+  cmp "$root/image/licenses/$file" "$work/system/usr/share/licenses/$file"
+done < <(cd "$root/image/licenses" && find . -mindepth 2 -type f -printf '%P\n')
 [[ -L $work/system/etc/systemd/system/multi-user.target.wants/steamos-firstboot.service ]] \
   || fail "the first-boot installer is not enabled"
 
