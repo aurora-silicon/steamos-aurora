@@ -1,0 +1,4 @@
+# storage-guard makes sure no such disk can appear. Should one all the same,
+# the Mac restarts at once, before anything can use it.
+ACTION=="add", SUBSYSTEM=="nvme|mtd|mmc_block", RUN+="/bin/sh -c 'echo b > /proc/sysrq-trigger'"
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="nvme*|mmcblk*|mtdblock*", RUN+="/bin/sh -c 'echo b > /proc/sysrq-trigger'"

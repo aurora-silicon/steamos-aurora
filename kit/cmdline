@@ -1,0 +1,9 @@
+# The kernel arguments the kit cannot start without, one group per line.
+# Internal storage: the kernel refuses these drivers, whoever asks for them.
+# nvme_init is PCI NVMe, which Aurora's kernel has built in. spi_nor is the
+# flash chip that holds the Mac's boot settings.
+module_blacklist=nvme_apple,mmc_block,spi_nor,@AUDIO@
+initcall_blacklist=nvme_init
+# A panic restarts the Mac.
+panic=10
+console=tty0

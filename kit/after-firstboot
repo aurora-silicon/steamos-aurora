@@ -1,0 +1,10 @@
+#!/bin/bash
+# After the first-boot installer, in its system: the step's result.
+# shellcheck source=lib
+source /run/initramfs/kit/lib
+[[ ! -s $out/result ]] || exit 0
+cp /run/steamos-firstboot/report.txt "$out/firstboot-report.txt"
+if ! grep -q '^RESULT: SteamOS installed' "$out/firstboot-report.txt"; then
+  fail "$(grep -m 1 '^FAIL\|FAIL ' "$out/firstboot-report.txt" || echo 'the installer did not finish')"
+fi
+finish_step

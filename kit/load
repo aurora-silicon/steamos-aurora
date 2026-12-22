@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Start the kit on a Mac where the kit's own aura (KIT_DIR/aura.bin) waits for
+its proxy over USB, with the proxy client's own Linux loader (tools/linux.py).
+That loader keeps 1 GiB for everything it loads, too little for the kit's
+initramfs: here it gets as much as the kit needs. Nothing on the Mac's disk is
+read or written.
+
+usage: load PROXYCLIENT KIT_DIR DTB [ARGUMENT...] [-- LOADER_OPTION...]
+  PROXYCLIENT    the proxyclient directory of aura's source, of the kit's version
+  KIT_DIR        kit/build-kit's output, checked against its SHA256SUMS
+  DTB            the Mac's device tree, a name in KIT_DIR/dtbs (t6030-j514s.dtb)
+  ARGUMENT       kit.NAME=VALUE, as kit/README.md lists them
+  LOADER_OPTION  passed on to tools/linux.py: --tty=DEVICE
+
+AURADEVICE names the serial device, as for every proxy tool. When another aura
+runs on the Mac, this says so, and how to start the kit's in its place.
+"""
+import hashlib
+import re
+import runpy
+import sys
+from pathlib import Path
+
+LIMIT = 2048    # COMMAND_LINE_SIZE of arm64's Linux, its last byte included
+# Nothing else of tools/linux.py: --bootargs, in any of the short forms it takes,
+# would replace the kit's arguments, and --u-boot start another program first.
+OPTIONS = r'--tty=\S+'
+VERSION = re.compile(rb'##aura_ver##([!-~]+)\0')
+
+
+def main():
+    arguments, options = sys.argv[1:], []
+    if '--' in arguments:
+        at = arguments.index('--')
+        arguments, options = arguments[:at], arguments[at + 1:]
+    if len(arguments) < 3:
+        sys.exit(__doc__)
+    client, kit, dtb = Path(arguments[0]).resolve(), Path(arguments[1]).resolve(), arguments[2]
+    for line in (kit / 'SHA256SUMS').read_text().splitlines():
+        digest, name = line.split(maxsplit=1)
+        with (kit / name).open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                # The Mac's Wi-Fi firmware may follow the initramfs (kit/README.md).
+                if name != 'initramfs.img':
+                    sys.exit(f'load: {name} is not the one SHA256SUMS names')
+                print('load: initramfs.img was changed since the kit was built')
+    if not (kit / 'dtbs' / dtb).is_file():
+        sys.exit(f'load: no {dtb} in {kit}/dtbs')
+    for argument in arguments[3:]:
+        if not re.fullmatch(r'kit\.[a-z]+=\S+', argument):
+            sys.exit(f'load: {argument} is not a kit.NAME=VALUE argument')
+        if argument.startswith('kit.audio='):
+            sys.exit('load: a kit has sound only if kit/build-kit built it with --audio')
+    for option in options:
+        if not re.fullmatch(OPTIONS, option):
+            sys.exit(f'load: {option} is not an option for the loader that the kit allows')
+    # The kit's own arguments always come whole: they keep internal storage out of reach.
+    line = ' '.join([(kit / 'cmdline').read_text().strip(), *arguments[3:]])
+    if len(line) >= LIMIT:
+        sys.exit(f'load: {len(line)} characters of kernel arguments; Linux takes {LIMIT - 1}')
+    loader = client / 'tools/linux.py'
+    if not loader.is_file() or not (client / 'aura/proxyutils.py').is_file():
+        sys.exit(f"load: {client} is not aura's proxyclient directory")
+    # The kit's aura is loaded as it is in the file, so its version is as far
+    # from its first byte in the Mac's memory.
+    version = VERSION.search((kit / 'aura.bin').read_bytes())
+
+    sys.path.insert(0, str(client))
+    from aura.proxyutils import ProxyUtils as utils
+    # The loader's 512 MiB for the kernel, the initramfs, and room for the rest.
+    heap = 1024 * 1024 * 1024 + (kit / 'initramfs.img').stat().st_size
+    original = utils.__init__
+
+    def init(self, proxy, heap_size=None, **others):
+        original(self, proxy, heap_size=heap_size or heap, **others)
+        # Before anything else that a proxy tool does to the Mac.
+        if self.iface.readmem(self.base + version.start(), len(version[0])) != version[0]:
+            sys.exit(f"load: the Mac does not run the kit's aura, {version[1].decode()}. Start that first, "
+                     'then wait until its serial device is back:\n'
+                     f"  {client}/tools/chainload.py --vector-only -r {kit}/aura.bin")
+        print(f"load: the Mac runs the kit's aura, {version[1].decode()}")
+        # In a trial start (aura-try) it runs on with a host there, for less than
+        # sending the kit may take. The kit starts its own (init).
+        proxy.wdt_disable()
+
+    utils.__init__ = init
+    sys.argv = [str(loader), str(kit / 'vmlinuz'), str(kit / 'dtbs' / dtb), str(kit / 'initramfs.img'),
+                *options, '--compression', 'none', '--bootargs', line]
+    runpy.run_path(str(loader), run_name='__main__')
+
+
+main()

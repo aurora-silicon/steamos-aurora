@@ -1,0 +1,23 @@
+#!/bin/bash
+# What the games started since this boot left behind, for the games the layer
+# has never run on a Mac (kit/README.md): kernel messages about the GPU,
+# crashes, and Proton's logs. The last line is what failed.
+export PATH=/usr/bin
+home=$(getent passwd 1000 | cut -d: -f6)
+steam=$home/.local/share/Steam
+echo "== installed"
+for manifest in "$steam"/steamapps/appmanifest_*.acf; do
+  [[ -e $manifest ]] && awk -F'"' '$2 == "appid" || $2 == "name" {printf "%s ", $4} END {print ""}' "$manifest"
+done
+echo "== started since this boot"
+grep -aE 'Game process (added|removed)|App .* state changed .*(Running|Fully Installed)' "$steam"/logs/{gameprocess_log,content_log}.txt 2> /dev/null | tail -n 60
+echo "== Proton's logs"
+for log in "$home"/steam-*.log; do [[ -e $log ]] && { echo "-- $log"; grep -aiE 'err:|fatal|device lost' "$log" | tail -n 40; }; done
+echo "== crashes"
+coredumpctl --no-pager --no-legend list 2>&1 | tail -n 20
+echo "== GPU"
+if dmesg | grep -iE '(asahi|agx|gpu).*(fault|timeout|hang|crash)'; then
+  echo "the GPU driver reported a fault while the games ran"
+  exit 1
+fi
+echo "no GPU fault"

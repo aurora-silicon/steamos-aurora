@@ -1,0 +1,95 @@
+#!/bin/bash
+# Show that the hardware kit makes no sound, whatever sound card appears and
+# whenever. Six machines start (tests/kit-silence-machine), each with systemd,
+# PipeWire and WirePlumber with the layer's configuration, and a program in
+# sddm's place that plays noise without end, as Steam might. Virtual cards
+# appear in them after that program has started.
+#   without     nothing of the kit: shows that this test hears a sound, also
+#               after every output there was has been muted
+#   default     the kit
+#   audio       the kit with --audio, with a card named as a Mac's
+#   not-muted   the same, but its outputs do not start muted: the program that
+#               plays must never start
+#   speakers    the same, with outputs that have the paths of a Mac's speakers
+#   open        the kit without --audio, with a card the user can open from the
+#               start: the program that plays must never start either
+# Each has a layer that would turn the Mac's speakers on by itself.
+#
+# usage: kit-silence MACHINE_DIR WORK [ROOTFS]
+#   ROOTFS  SteamOS's root filesystem (tools/fetch-steamos): the machines then
+#           take its udev rules and its PipeWire and WirePlumber configuration
+#           instead of Arch's
+#
+# Needs x86_64, no root. What it does not cover: Aurora's kernel and a Mac's
+# cards, SteamOS's own builds of the programs, gamescope and Steam.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+(( $# == 2 || $# == 3 )) || { echo "usage: kit-silence MACHINE_DIR WORK [ROOTFS]" >&2; exit 2; }
+machine=$(realpath "$1") work=$(realpath -m "$2") rootfs=${3:+$(realpath "$3")}
+[[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
+mkdir -p "$work"
+# The machines' memory: a file, and slow on a disk.
+memory=$(mktemp -d -p /dev/shm kit-silence.XXXXXX)
+cases=(without default audio not-muted speakers open)
+trap 'kill $(jobs -p) 2> /dev/null || :; rm -rf -- "${work:?}"/*.disk "${memory:?}"' EXIT
+
+for case in "${cases[@]}"; do
+  # Written to by users in the machine, whoever runs this.
+  mkdir -m 777 "$work/$case"
+  # The words after -- are bash's; the kernel takes them apart at spaces and quotes.
+  TMPDIR=$memory timeout -k 5 600 "$machine/linux" mem=512M umid="kit-silence-$$-$case" uml_dir="$memory/" \
+    ubd0="$work/$case.disk,$machine/root.img" root=/dev/ubda rw quiet con=null con0=null,fd:1 con1=null,fd:1 \
+    init=/usr/bin/bash -- -c "\"mount -t hostfs none /mnt -o hostfs=$root && exec bash /mnt/tests/kit-silence-init $case $work/$case ${rootfs:--}\"" \
+    > "$work/$case/console.log" 2>&1 < /dev/null &
+done
+wait
+
+failed=0
+check() { # CASE DESCRIPTION COMMAND...
+  if "${@:3}"; then echo "ok    $1: $2"; else echo "FAIL  $1: $2"; failed=1; fi
+}
+holds() { grep -qE -- "$2" "$work/$case/$1" 2> /dev/null; }
+lacks() { [[ -e $work/$case/$1 ]] && ! grep -qE -- "$2" "$work/$case/$1"; }
+empty() { [[ -e $work/$case/$1 && ! -s $work/$case/$1 ]]; }
+absent() { [[ ! -e $work/$case/$1 ]]; }
+
+case=without
+check $case "a card that appears is heard" holds card-1 'something plays on'
+check $case "the user can open it" holds card-1 'can open /dev/snd/'
+check $case "PipeWire has it" holds card-1 'PipeWire has a sound device'
+check $case "a card that appears after muting is not muted" holds card-2-outputs 'Volume: 0\.[0-9]*[1-9][0-9]*$'
+check $case "the program that plays runs" holds session '^started'
+check $case "the layer starts the speakers" holds speakers-started 'speakerguardd-v2'
+check $case "and their first setup" holds speakers-started 'aurora-speaker-upgrade'
+case=default
+for step in no-card card-1 card-2 card-again; do check $case "$step: no sound" empty $step; done
+check $case "the cards were there" holds cards 'Loopback'
+check $case "the session started after the gate" holds order '^gate session $'
+check $case "the user cannot play on a card directly" holds session 'direct: refused'
+check $case "the user never played on a card directly" lacks session 'direct: played'
+case=audio
+check $case "the outputs were checked" holds 1-checks/sound-card.txt 'AppleK123a'
+check $case "nothing was wrong with them" empty wrong
+check $case "a second card appeared meanwhile" holds outputs-seen 'Loopback|aloop'
+check $case "PipeWire had an output for each" holds outputs-count '^[2-9]'
+for step in after card-again; do check $case "$step: no sound" empty $step; done
+check $case "the session started after that" holds order '^sound gate session $'
+check $case "the user never played on a card directly" lacks session 'direct: played'
+case=not-muted
+check $case "the check fails" holds wrong 'did not start muted'
+check $case "the session does not start" absent session
+case=speakers
+check $case "WirePlumber's path of a speaker fails" holds wrong 'speakers \(hw:AppleJ314,1\)'
+check $case "speakerguardd's path of a speaker fails" holds wrong 'speakers \(hw:CARD=AppleJ314,DEV=2\)'
+check $case "a name with a letter fails" holds wrong 'speakers \(hw:AppleJ773g,1\)'
+check $case "a K board's name fails" holds wrong 'speakers \(hw:CARD=AppleK123a,DEV=2\)'
+check $case "the session does not start" absent session
+case=open
+check $case "the gate fails" holds wrong 'can open /dev/snd/'
+check $case "the session does not start" absent session
+for case in default audio not-muted speakers open; do
+  check $case "no kit starts the speakers" absent speakers-started
+  check $case "it ran to its end" holds journal .
+done
+if (( failed )); then echo "kit-silence: FAIL (logs in $work)"; exit 1; fi
+echo "kit-silence: no sound"

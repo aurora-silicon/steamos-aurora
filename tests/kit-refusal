@@ -1,0 +1,86 @@
+#!/bin/bash
+# The hardware kit must not start where the machine's own storage could be
+# reached. kit/storage-guard is given the /sys and /proc of machines it must
+# refuse, one reason each, and of one it must accept.
+#
+# usage: tests/kit-refusal [KIT_DIR]
+#   KIT_DIR  a kit from kit/build-kit: its own first program is started too, on
+#            this machine's real /sys and /proc, and must stop there. That needs
+#            unprivileged user namespaces, arm64, and a disk that is not on USB.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+failed=0
+
+# A Mac started with the kit's arguments: RAM and loop devices, a USB drive.
+sys=$work/sys proc=$work/proc
+good() {
+  rm -rf -- "${work:?}/sys" "${work:?}/proc"
+  mkdir -p "$sys"/{block,class/{nvme,mtd,mmc_host},bus/{platform,pci,spi}/drivers,module/kernel/parameters} "$proc"
+  grep -o '^module_blacklist=.*' "$root/kit/cmdline" | sed 's/^[^=]*=//; s/,@AUDIO@//' > "$sys/module/kernel/parameters/module_blacklist"
+  local disk usb=$sys/devices/platform/soc/702280000.usb/xhci-hcd.1.auto/usb1/1-1/1-1:1.0/host0/target0:0:0/0:0:0:0/block/sda
+  for disk in virtual/block/{loop0,zram0,zram1,ram0}; do mkdir -p "$sys/devices/$disk"; ln -s "../devices/$disk" "$sys/block/${disk##*/}"; done
+  mkdir -p "$usb"
+  ln -s "../${usb#"$sys/"}" "$sys/block/sda"
+  printf 'major minor  #blocks  name\n\n 254 0 1 zram0\n 7 0 1 loop0\n 8 0 1 sda\n' > "$proc/partitions"
+}
+check() {
+  local expected=$1 name=$2 output status=0
+  output=$("$root/kit/storage-guard" "$sys" "$proc") || status=$?
+  if [[ $expected == accept && $status == 0 ]] || { [[ $expected != accept && $status == 1 ]] && grep -qF -- "$expected" <<< "$output"; }; then
+    echo "ok    $name"
+  else
+    echo "FAIL  $name: exit status $status"; sed 's/^/        /' <<< "$output"
+    failed=1
+  fi
+}
+blacklist() { sed -i "$1" "$sys/module/kernel/parameters/module_blacklist"; }
+
+good; check accept "only RAM disks and a USB drive"
+good; : > "$sys/module/kernel/parameters/module_blacklist"; check "may load nvme_apple" "no module_blacklist at all"
+good; rm "$sys/module/kernel/parameters/module_blacklist"; check "may load nvme_apple" "a kernel that does not say what it refuses"
+for module in nvme_apple mmc_block spi_nor; do
+  good; blacklist "s/$module/no_such_module/"; check "may load $module" "$module may be loaded"
+  good; blacklist "s/$module/x$module/"; check "may load $module" "$module only as part of another name"
+  good; mkdir "$sys/module/$module"; check "$module is already in the kernel" "$module is in the kernel"
+done
+good; mkdir "$sys/bus/platform/drivers/nvme-apple"; check "driver nvme-apple" "Apple's NVMe driver is active"
+good; mkdir "$sys/bus/pci/drivers/nvme"; check "driver nvme" "the PCI NVMe driver is active"
+good; mkdir "$sys/class/nvme/nvme0"; check "device nvme0" "an NVMe controller"
+good; mkdir "$sys/class/mtd/mtd0"; check "device mtd0" "the flash chip"
+for disk in nvme0n1 mmcblk0 sdb vda dm-0 mtdblock0; do
+  good; mkdir -p "$sys/devices/platform/soc/disk/$disk"; ln -s "../devices/platform/soc/disk/$disk" "$sys/block/$disk"
+  check "disk $disk is not" "the disk $disk, not on USB"
+done
+good; ln -s ../devices/platform/soc/gone/nvme0n1 "$sys/block/nvme0n1"; check "disk nvme0n1 is not" "a disk that is only half there"
+good; echo ' 259 0 1 nvme0n1' >> "$proc/partitions"; check "kernel lists nvme0n1" "a disk only /proc/partitions has"
+good; rm -r "$sys/block"; check "no $sys/block" "no list of disks"
+good; rm "$proc/partitions"; check "no $proc/partitions" "no list of partitions"
+
+# The kit's own initramfs, from its first program, on this machine. It must stop
+# before the watchdog, and before it touches a module or makes a disk. It then
+# restarts the machine after 60 seconds, which is this one: real root, as in a
+# privileged container, may do that from any namespace. So what restarts it is
+# /dev/null here, and the kit is killed before (unshare ignores SIGTERM).
+if [[ -n ${1:-} ]]; then
+  kit=$(realpath "$1")
+  mkdir "$work/initrd"
+  # -f: the zeros build-kit adds at the end, which the kernel skips.
+  zstd -dcf "$kit/initramfs.img" | bsdtar -C "$work/initrd" -xf -
+  timeout -s KILL 30 unshare --user --map-root-user --mount --pid --net --fork --kill-child bash -euc '
+    cd "$1"; mkdir -p dev proc sys
+    mount --rbind /dev dev; mount -t proc proc proc; mount --rbind /sys sys
+    mount --bind dev/null proc/sysrq-trigger
+    if [[ -e dev/watchdog ]]; then mount --bind dev/null dev/watchdog; fi
+    exec chroot . /init' _ "$work/initrd" > "$work/init.log" 2>&1 < /dev/null || :
+  sed 's/^/        /' "$work/init.log"
+  if grep -q '^storage-guard: REFUSED: the disk ' "$work/init.log" && grep -q '^AURORA KIT: STOPPED' "$work/init.log" \
+    && ! grep -qE 'watchdog|test-disk|mount the|Starting' "$work/init.log"; then
+    echo "ok    the kit's first program stops on this machine"
+  else
+    echo "FAIL  the kit's first program did not stop as it must"; failed=1
+  fi
+fi
+(( failed == 0 )) && echo "kit-refusal: all refused as they must"
+exit "$failed"

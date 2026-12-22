@@ -1,0 +1,29 @@
+#!/bin/bash
+# The gate before Game Mode, in every kit and at every start of SteamOS:
+# kit-sound-gate.service runs this, and sddm, and with it gamescope and Steam,
+# starts after it and only if it succeeds. It passes when no sound device is
+# open to the session's user and PipeWire is told to ignore every card.
+#
+# A screen's card may appear later. The rule that closes it then is the one
+# whose work is looked at here (run/udev/rules.d/72-aurora-kit-silent.rules),
+# and the checks look again once Steam runs (checks).
+export PATH=/usr/bin
+# shellcheck source=lib
+source /run/initramfs/kit/lib
+mkdir -p "$out"
+
+rule=/run/udev/rules.d/72-aurora-kit-silent.rules
+[[ -s $rule && $(< "$rule") == "$(< "$kit/${rule#/}")" ]] || fail "the rule that closes the sound devices is not in place"
+# The card of a screen that was there from the start gets time to come up.
+for _ in $(seq 10); do compgen -G '/proc/asound/card[0-9]*' > /dev/null && break; sleep 1; done
+udevadm settle --timeout=60 || fail "udev did not come to rest"
+closed_to_user
+for card in /sys/class/sound/card[0-9]*; do
+  [[ -e $card ]] || continue
+  [[ $(udevadm info --query=property --property=ACP_IGNORE --value "$card") == 1 ]] || fail "PipeWire may use ${card##*/}"
+done
+{ cat /proc/asound/cards; ls -l /dev/snd; } > "$out/sound-gate.txt" 2>&1
+if (( ${#failures[@]} == 0 )); then pass "no sound device is open to the session's user"; fi
+
+printf '%s\n' "${failures[@]}" > "$out/sound-gate-failures.txt"
+(( ${#failures[@]} == 0 ))
