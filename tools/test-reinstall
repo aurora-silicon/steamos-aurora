@@ -6,18 +6,26 @@
 # ESP must stay as it was, so that the Mac starts SteamOS; after it, starting
 # the Mac must resume the install without a question.
 #
+# Installing again promises that games and files stay: home has to come through
+# it as it was, and one that cannot be read has to stop it, not be formatted.
+#
 # firstboot, recovery and install-steamos are the real ones. The disk, the
 # network, the console, slot-setup and Valve's files are stand-ins: the
-# partitions are directories. A cut loses no cached writes here, so this
+# partitions are directories. Only home's holds a real file system, in a file,
+# for the real mkfs.ext4 and blkid. A cut loses no cached writes here, so this
 # checks the order of the steps, not their syncs.
 #
-# usage: test-reinstall     needs jq and setsid; no root, no disk, no network
+# usage: test-reinstall     needs jq, setsid, blkid and mkfs.ext4; no root, no
+#                           disk, no network
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "${work:?}"' EXIT
-code=$work/code bin=$work/bin
-mkdir -p "$code" "$bin"
+code=$work/code bin=$work/bin homes=$work/homes
+mkdir -p "$code" "$bin" "$homes"
+PATH=$PATH:/usr/sbin:/sbin
+BLKID=$(command -v blkid) MKFS=$(command -v mkfs.ext4)
+export BLKID MKFS
 
 # The scripts, with each path of the running system inside one Mac's directory.
 for script in firstboot recovery install-steamos; do
@@ -77,6 +85,7 @@ SH
 # filesystem in $MAC/dev/NAME, its label in $MAC/labels/NAME.
 stand_in "$bin/blkid" <<'SH'
 for last; do :; done
+case $last in */home) [ -e "$last/filesystem" ] || exit 2; exec "$BLKID" "$@/filesystem" ;; esac
 case "$1 $2" in
   "-t PARTUUID="*) name=$(awk -v u="${2#PARTUUID=}" '$2 == u {print $1}' "$MAC/parts") ;;
   "-t UUID=boot") name=boot ;;
@@ -121,6 +130,7 @@ stand_in "$bin/mkfs.ext4" <<'SH'
 for last; do [ "${previous:-}" = -L ] && label=$last; previous=$last; done
 find "${last:?}/" -mindepth 1 -delete
 echo "$label" > "$MAC/labels/${last##*/}"
+case $last in */home) truncate -s 2M "$last/filesystem"; exec "$MKFS" "$@/filesystem" ;; esac
 SH
 stand_in "$bin/curl" <<'SH'
 step download || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
@@ -158,6 +168,15 @@ now=$(cd "$MAC" && find dev labels -printf '%p %i %s %T@\n' | cksum | tr ' ' -)
 [ -e "$CUTS/$now" ] || cp -a "$MAC/dev" "$MAC/labels" "$(mkdir "$CUTS/$now" && echo "$CUTS/$now")/"
 SH
 
+# What a home partition can hold, HOMES/KIND.
+"$MKFS" -q -F -L home "$homes/home" 2M
+"$MKFS" -q -F -L games "$homes/games" 2M
+# Its first 4 KiB are gone, and with them the superblock. The files are there.
+{ head -c 4096 /dev/zero; tail -c +4097 "$homes/games"; } > "$homes/damaged"
+truncate -s 2M "$homes/nothing"
+{ printf 'LUKS\xba\xbe\0\1aes\0'; head -c 4096 /dev/urandom; } > "$homes/luks"
+truncate -s 2M "$homes/luks"
+
 uuid() { printf '%08x-0000-4000-8000-000000000000' "$1"; }
 new_mac() { # DIR KIND: SteamOS installed, or a first install that has its partitions
   local mac=${1:?} number=0 name
@@ -183,8 +202,8 @@ new_mac() { # DIR KIND: SteamOS installed, or a first install that has its parti
   echo steamcl > "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI"
   touch "$mac/dev/esp/EFI/BOOT/steamcl-restricted" "$mac/dev/esp/aurora/recovery"
   echo "slot A as it was" > "$mac/dev/esp/SteamOS/conf/A.conf"
-  for name in efi-A rootfs-A var-A efi-B rootfs-B var-B home; do echo "$name as it was" > "$mac/dev/$name/system"; done
-  echo home > "$mac/labels/home"
+  for name in efi-A rootfs-A var-A efi-B rootfs-B var-B; do echo "$name as it was" > "$mac/dev/$name/system"; done
+  cp "$homes/home" "$mac/dev/home/filesystem"
 }
 run() { # DIR [NAME=VALUE]...: start the first-boot system once
   local mac=${1:?}
@@ -212,14 +231,17 @@ check() { # WHAT COMMAND...: the command must succeed
   if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fi
 }
 is() { [[ -f $1 && $(< "$1") == "$2" ]]; } # FILE CONTENT
-complete() { # DIR KIND: a finished install, with recovery and home as they should be
+holds() { cmp -s "$1/dev/home/filesystem" "$homes/$2"; } # DIR KIND: home is as it was
+new_home() { [[ $("$BLKID" -p -o value -s TYPE -s LABEL "$1/dev/home/filesystem") == $'home\next4' ]]; }
+complete() { # DIR KIND: a finished install, with recovery and home as they
+  # should be: KIND is new_mac's, or what an installed one's home held
   local mac=$1 esp=$1/dev/esp
   [[ $(starts "$mac") == SteamOS && -e $esp/aurora/recovery && ! -e $esp/EFI/BOOT/BOOTAA64.EFI.new ]] || return 1
   is "$esp/aurora/firstboot.efi" "Aurora's GRUB" || return 1
   is "$esp/SteamOS/conf/A.conf" "--image A set-mode reboot" || return 1
   is "$mac/dev/rootfs-A/system" "new SteamOS" || return 1
   is "$mac/dev/efi-A/grub.cfg" "slot A" || return 1
-  [[ $2 != installed ]] || is "$mac/dev/home/system" "home as it was"
+  case $2 in installed) holds "$mac" home ;; first) new_home "$mac" ;; *) holds "$mac" "$2" ;; esac
 }
 finishes() { complete "$@" && [[ $(tail -n 1 "$1/steps") == reboot ]]; }
 unchanged() { # DIR: as new_mac left it
@@ -268,6 +290,47 @@ after_write() { # STEP HOW
   check "stopped at $1 ($2), after the first write" stopped "$mac" "$1" "$2" "starting this Mac again resumes it"
   check "  and the next start finishes it, without a question" resumes "$mac" installed
 }
+# Homes that do not look like the one this installer makes.
+unread="home cannot be read"
+keeps() { # HOME: installing again keeps it, at once and when it resumes
+  local mac=$work/mac-keeps-$1
+  new_mac "$mac" installed
+  cp "$homes/$1" "$mac/dev/home/filesystem"
+  run "$mac"
+  check "home ($1), installed again: kept" finishes "$mac" "$1"
+  switched "$mac-resumed" "$1"
+  check "home ($1), resumed: kept" resumes "$mac-resumed" "$1"
+}
+refuses() { # HOME: installing again stops before anything changes
+  local mac=$work/mac-refuses-$1 before_system
+  new_mac "$mac" installed
+  cp "$homes/$1" "$mac/dev/home/filesystem"
+  before_system=$(system_state "$mac")
+  run "$mac"
+  check "home ($1), installed again: nothing changed" unchanged "$mac"
+  check "  and says why" grep -q "$unread. Nothing was changed: installing again would have erased it" "$mac/output"
+  check "  and what a restart does" grep -q "is unchanged, and restarting starts it" "$mac/output"
+  switched "$mac-resumed" "$1"
+  run "$mac-resumed"
+  check "home ($1), resumed: not touched" holds "$mac-resumed" "$1"
+  check "  and says why" grep -q "$unread. It was left as it is" "$mac-resumed/output"
+  # Repaired, the install goes on.
+  cp "$homes/games" "$mac-resumed/dev/home/filesystem"
+  check "  and goes on once it can be read" resumes "$mac-resumed" games
+}
+switched() { # DIR HOME: a reinstall cut off after the switch, and its home then
+  new_mac "$1" installed
+  run "$1" STOP=extract HOW=off
+  [[ $(starts "$1") == installer ]] || echo "FAIL  not after the switch"
+  cp "$homes/$2" "$1/dev/home/filesystem"
+}
+formats() { # HOME: a first install does, whatever was on the disk before
+  local mac=$work/mac-formats-$1
+  new_mac "$mac" first
+  cp "$homes/$1" "$mac/dev/home/filesystem"
+  run "$mac"
+  check "first install over an old header ($1): complete, with a new home" finishes "$mac" first
+}
 power_cut() { # KIND SNAPSHOT: start the Mac with the disk a power cut left
   local mac=$2.mac what
   new_mac "$mac" "$1"
@@ -301,6 +364,9 @@ start() {
 }
 start record installed
 start record first
+for kind in home games; do start keeps $kind; done
+for kind in damaged nothing luks; do start refuses $kind; done
+for kind in games damaged nothing luks; do start formats $kind; done
 start left_alone restart
 start left_alone back
 start again
@@ -316,7 +382,7 @@ for kind in installed first; do
 done
 wait
 cat "$work"/result-* | tee "$work/results"
-expected=$(( 2 + 2 * 3 + 2 * 2 * 18 + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
+expected=$(( 2 + 2 * 2 + 3 * 6 + 4 + 2 * 3 + 2 * 2 * 18 + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
 passed=$(grep -c '^ok ' "$work/results" || :)
 (( passed == expected && $(wc -l < "$work/results") == expected )) \
   || { echo "test-reinstall: $passed of $expected checks passed" >&2; exit 1; }
