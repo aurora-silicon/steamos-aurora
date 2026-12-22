@@ -85,8 +85,10 @@ def main():
 
     sys.path.insert(0, str(client))
     from aura.proxyutils import ProxyUtils as utils
-    # The loader's 512 MiB for the kernel, the initramfs, and room for the rest.
+    # The loader's 512 MiB for the kernel, the initramfs, and room for the rest. In
+    # whole pages: the client refuses a heap that does not end on 64 bytes.
     heap = 1024 * 1024 * 1024 + (kit / 'initramfs.img').stat().st_size
+    heap += -heap % 0x4000
     original = utils.__init__
 
     def init(self, proxy, heap_size=None, **others):

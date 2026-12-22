@@ -52,6 +52,8 @@ class Load(unittest.TestCase):
         self.memory = Path(directory.name) / 'memory'
         (self.client / 'aura/proxyutils.py').write_text(
             'class ProxyUtils:\n    def __init__(self, p, heap_size=None, aura_heap=1):\n'
+            # As the client's Heap (aura/malloc.py), from where its proxyutils starts it.
+            '        if heap_size % 64:\n            raise ValueError("heap end not aligned")\n'
             '        self.heap, self.iface, self.base = heap_size, self, 0x800\n'
             f'    def readmem(self, address, size):\n        return open({str(self.memory)!r}, "rb").read()[address - 0x800:][:size]\n')
         # What the Mac has of the tree, and what aura and Linux would get of it.
@@ -71,7 +73,7 @@ class Load(unittest.TestCase):
         aura = b'code' * 5 + b'##aura_ver##1.2.3\0data'
         self.memory.write_bytes(aura + b'heap')
         (self.kit / 'dtbs').mkdir(parents=True)
-        for name, data in (('vmlinuz', b'k'), ('initramfs.img', b'i' * 1000), ('cmdline', ARGUMENTS.encode() + b'\n'),
+        for name, data in (('vmlinuz', b'k'), ('initramfs.img', b'i' * 1001), ('cmdline', ARGUMENTS.encode() + b'\n'),
                            ('aura.bin', aura), ('dtbs/t6030-j514s.dtb', device_tree())):
             (self.kit / name).write_bytes(data)
         self.write_sums()
@@ -89,11 +91,21 @@ class Load(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('watchdog off', result.stdout)
         heap, kernel, dtb, initramfs, *options = json.loads(result.stdout.splitlines()[-1])
-        self.assertEqual(heap, (1 << 30) + 1000)
+        self.assertEqual(heap, (1 << 30) + 0x4000)
         self.assertEqual([Path(p).relative_to(self.kit).as_posix() for p in (kernel, initramfs)], ['vmlinuz', 'initramfs.img'])
         self.assertEqual(Path(dtb).name, 't6030-j514s.dtb')
         self.assertFalse(Path(dtb).exists(), 'the changed tree is left behind')
         self.assertEqual(options, ['--tty=/dev/ttyUSB0', '--compression', 'none', '--bootargs', f'{ARGUMENTS} kit.wait=60'])
+
+    def test_makes_the_heap_end_where_the_client_takes_it(self):
+        for size in 0, 1, 44, 64, 0x4000 - 1, 0x4000, 0x4000 + 1:
+            with self.subTest(size):
+                (self.kit / 'initramfs.img').write_bytes(b'i' * size)
+                result = self.load('t6030-j514s.dtb')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                heap = json.loads(result.stdout.splitlines()[-1])[0]
+                self.assertGreaterEqual(heap, (1 << 30) + size)
+                self.assertLess(heap, (1 << 30) + size + 0x4000)
 
     def use_tree(self, blob):
         (self.kit / 'dtbs/t6030-j514s.dtb').write_bytes(blob)
