@@ -2,8 +2,11 @@
 # Test an encrypted SteamOS's key handling with real LUKS2 containers, in
 # files, without root: the containers the first boot makes, the first boot's
 # questions, the initramfs's unlock and what it does to GRUB's count of starts,
-# and the change of password, also when it stops partway. Stubs stand in for the console, udev and device mapper: a
-# container "opened" as a mapping is one whose secret cryptsetup accepts.
+# and the change of password, also when it stops partway. Stubs stand in for
+# the console, udev and device mapper: a container "opened" as a mapping is one
+# whose secret cryptsetup accepts.
+#
+# Needs cryptsetup, dialog, python3 and script.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 aurora=$root/layer/files/usr/lib/steamos-aurora
@@ -14,6 +17,8 @@ source "$aurora/luks.sh"
 
 mkdir -p "$work/bin" "$work/links/by-partuuid" "$work/links/by-partsets/self/efi/EFI/steamos" "$work/partsets" "$work/first"
 real=$(command -v cryptsetup)
+dialog=$(command -v dialog) || fail "needs dialog"
+mkdir "$work/dialogs"
 # A fast key derivation, and no device mapper. KILL_AT stops luks_change_password
 # at that many changes to a container.
 cat > "$work/bin/cryptsetup" <<STUB
@@ -49,6 +54,7 @@ printf '#!/bin/bash\nrm "$1" && mkdir "$1"\n' > "$work/bin/umount"
 cat > "$work/bin/dialog" <<STUB
 #!/bin/bash
 echo "\$*" >> "$work/prompts"
+printf '%s\\0' "\$@" > "$work/dialogs/\$(printf '%s\\0' "\$@" | cksum | cut -d' ' -f1)"
 answer=\$(head -n 1 "$work/answers"); sed -i 1d "$work/answers"
 [[ \$answer != NO ]] || exit 1
 printf '%s' "\$answer" >&3
@@ -129,6 +135,36 @@ for only in 0a 0b 0c; do
   [[ ! -s $work/answers && ! -e $work/stopped/unlock ]] || fail "a password that opens only $only is not asked again"
   rm -rf -- "$work/some"
 done
+
+# Each dialog so far, drawn by dialog itself on a console of 80 by 25, with all
+# of its text: the recovery key is of no use where nobody sees it.
+python3 - "$dialog" "$work"/dialogs/* <<'PY' || fail "a dialog does not show all of its text"
+import fcntl, os, pty, re, select, struct, sys, termios
+for file in sys.argv[2:]:
+    arguments = open(file).read().split('\0')[:-1]
+    child, console = pty.fork()
+    if not child:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('4H', 25, 80, 0, 0))
+        os.dup2(os.open('/dev/null', os.O_WRONLY), 3)
+        os.set_inheritable(3, True)
+        os.environ['TERM'] = 'linux'
+        os.execv(sys.argv[1], [sys.argv[1], *arguments])
+    screen = b''
+    while select.select([console], [], [], 1)[0]:
+        try:
+            screen += os.read(console, 65536)
+        except OSError:
+            break
+    os.close(console)
+    os.waitpid(child, 0)
+    screen = re.sub(r'\x1b\[[0-9;]*m|[\x0e\x0f]', '', screen.decode(errors='replace'))
+    screen = re.sub(r'\x1b[^a-zA-Z]*[a-zA-Z]', ' ', screen)
+    options = dict(zip(arguments, arguments[1:]))
+    kind = next(a for a in arguments if a in ('--yesno', '--passwordbox'))
+    missing = [w for w in options[kind].replace('\\n', ' ').split() if w not in screen]
+    if missing:
+        sys.exit(f'not on the screen: {" ".join(missing)}')
+PY
 
 # The initramfs, in slot A and in slot B.
 printf 'esp 0e\nhome 0c\n' > "$work/partsets/shared"
