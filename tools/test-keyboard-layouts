@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Every keyboard layout through the first boot's own scripts: are the keys and
+# the dead keys' combinations the disk password is chosen with those a later
+# start of SteamOS has, and does the layout type the recovery key or give way
+# to the US one? The console is a file (console-keys.c), so this needs no root.
+# About a minute.
+#
+# The layouts are macOS's as CLDR has them, once as the keys the Aurora installer
+# hands over (keymap=), for ANSI and for ISO keyboards, and once by name alone;
+# and all of kbd's keymaps for PC keyboards, of which the first boot's menu
+# offers some.
+#
+# usage: test-keyboard-layouts CLDR KBD_FIRST_BOOT KBD_STEAMOS
+#   CLDR             github.com/unicode-org/cldr at release-43, the last with
+#                    keyboards/osx
+#   KBD_FIRST_BOOT   the first boot's kbd, its package unpacked (2.10.0)
+#   KBD_STEAMOS      SteamOS's (2.6.4)
+# Needs cc, and kbd's keymaps in /usr/share/kbd/keymaps.
+import collections
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+if len(sys.argv) != 4:
+    raise SystemExit('usage: test-keyboard-layouts CLDR KBD_FIRST_BOOT KBD_STEAMOS')
+cldr, first_kbd, steamos_kbd = (Path(a).resolve() for a in sys.argv[1:])
+repo = Path(__file__).resolve().parent.parent
+aurora = repo / 'layer/files/usr/lib/steamos-aurora'
+TABLES = 134404  # console-keys.c: the keys and the dead keys' combinations
+
+# CLDR's names of the keys, as Linux keycodes.
+KEYS = {f'E{i:02}': 1 + i for i in range(1, 13)} | {f'D{i:02}': 15 + i for i in range(1, 13)}
+KEYS |= {f'C{i:02}': 29 + i for i in range(1, 12)} | {'D13': 43, 'A03': 57} | {f'B{i:02}': 43 + i for i in range(1, 11)}
+GEOMETRY = {'ansi': {'E00': 41}, 'iso': {'B00': 41, 'E00': 86}}
+
+
+def covers(modifiers, pressed):
+    left = set(pressed)
+    for token in modifiers.split('+'):
+        name = token.rstrip('?')
+        hit = {p for p in pressed if p.startswith(name)}
+        if not hit and not token.endswith('?'):
+            return False
+        left -= hit
+    return not left
+
+
+def character(to):
+    to = re.sub(r'\\u\{([0-9A-Fa-f]+)\}', lambda m: chr(int(m[1], 16)), to)
+    code = ord(to) if len(to) == 1 else 0
+    return '' if code < 0x20 or 0x7f <= code < 0xa0 or code >= 0xf000 else f'{code:x}'
+
+
+def handed_over(root, geometry):
+    """A layout as the Aurora installer writes it to install.conf."""
+    levels = []
+    for pressed in (), ('shiftL',), ('optL',), ('shiftL', 'optL'):
+        for keys in root.findall('keyMap'):
+            modifiers = keys.get('modifiers')
+            if not pressed if modifiers is None else any(covers(m, pressed) for m in modifiers.split()):
+                levels.append({k.get('iso'): character(k.get('to')) for k in keys.findall('map')})
+                break
+        else:
+            levels.append({})
+    codes = sorted((KEYS | GEOMETRY[geometry]).items(), key=lambda k: k[1])
+    return ' '.join(f'{code}:' + ','.join(level.get(key, '') for level in levels)
+                    for key, code in codes if any(level.get(key) for level in levels))
+
+
+def run(*command, console, kbd, **options):
+    environment = os.environ | {'CONSOLE': str(console), 'KBD': str(kbd), 'PATH': f'{work}/bin:{os.environ["PATH"]}'}
+    return subprocess.run([str(c) for c in command], env=environment, capture_output=True, **options)
+
+
+def one(case):
+    """What the first boot and then a start of SteamOS do with a layout."""
+    kind, name, keymap = case
+    here = Path(tempfile.mkdtemp(dir=work))
+    console, asked, keys = here / 'console', here / 'asked', here / 'keys'
+    console.write_bytes(fresh)
+    if kind == 'kbd':
+        if run('loadkeys', '-q', '-C', '/dev/null', name, console=console, kbd=first_kbd).returncode:
+            return kind, name, 'does not load'
+    else:
+        lines = [f'keyboard=com.apple.keylayout.{name}'] + ([f'keymap={keymap}'] if keymap else [])
+        (here / 'install.conf').write_text('\n'.join(lines) + '\n')
+        if run('bash', work / 'keyboard-setup', here / 'install.conf', '/dev/null', here / 'keyboard', console=console, kbd=first_kbd).returncode:
+            return kind, name, 'opens the menu'
+    keys.mkdir()
+    done = run('bash', work / 'disk-password', keys, name, asked, console=console, kbd=first_kbd)
+    if done.returncode:
+        return kind, name, f'FAIL: {done.stderr.decode(errors="replace")}'
+    # The start: the kernel's own keys, SteamOS's kbd and the unlock's function.
+    console.write_bytes(fresh)
+    done = run('bash', '-c', 'source "$1"; keymap_load /dev/null "$2"', '_', aurora / 'luks.sh', keys / 'keymap', console=console, kbd=steamos_kbd)
+    if done.returncode:
+        return kind, name, f"FAIL: SteamOS's loadkeys: {done.stderr.decode(errors='replace')}"
+    if asked.read_bytes()[:TABLES] != console.read_bytes()[:TABLES]:
+        return kind, name, 'FAIL: the start has other keys'
+    return kind, name, 'US' if (keys / 'keymap').open().readline() == '# layout: US\n' and name != 'US' else 'its own'
+
+
+with tempfile.TemporaryDirectory() as directory:
+    work = Path(directory)
+    subprocess.run(['cc', '-shared', '-fPIC', '-o', work / 'console-keys.so', repo / 'tools/console-keys.c'], check=True)
+    (work / 'bin').mkdir()
+    for name in 'loadkeys', 'dumpkeys':
+        (work / 'bin' / name).write_text(f'#!/bin/bash\nLD_PRELOAD={work}/console-keys.so exec "$KBD/usr/bin/{name}" "$@"\n')
+        (work / 'bin' / name).chmod(0o755)
+    # keyboard-setup, and disk-password up to its first question.
+    setup = (aurora / 'keyboard-setup').read_text()
+    macos = repo / 'layer/files/usr/share/steamos-aurora/macos-keyboards'
+    (work / 'keyboard-setup').write_text(setup.replace('/usr/share/steamos-aurora/macos-keyboards', str(macos)))
+    script, rest = (repo / 'firstboot/disk-password').read_text().split('\nif (( $# )); then\n')
+    assert 'ask_unlock' in rest and script.count('shift 2\n') == 1
+    script = script.replace('shift 2\n', 'asked=$3\n').replace('/dev/tty', '/dev/null').replace('"$(dirname "$0")/luks.sh"', f'"{aurora}/luks.sh"')
+    (work / 'disk-password').write_text(script + '\ncp "$CONSOLE" "$asked"\n')
+    (work / 'fresh').touch()
+    assert run('loadkeys', '-q', '-C', '/dev/null', 'defkeymap', console=work / 'fresh', kbd=first_kbd).returncode == 0
+    fresh = (work / 'fresh').read_bytes()
+
+    cases = []
+    for file in sorted((cldr / 'keyboards/osx').glob('*.xml')):
+        if '-t-k0-osx' not in file.name:
+            continue
+        root = ET.parse(file).getroot()
+        name = root.find('names/name').get('value')
+        cases += [(geometry, name, handed_over(root, geometry)) for geometry in GEOMETRY] + [('by name', name, '')]
+    keymaps = {f.name.split('.map')[0] for f in Path('/usr/share/kbd/keymaps/i386').rglob('*.map*') if f.parent.name != 'include'}
+    cases += [('kbd', name, '') for name in sorted(keymaps)]
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 2)) as pool:
+        results = list(pool.map(one, cases))
+
+for (kind, result), number in sorted(collections.Counter((k, r.split(':')[0]) for k, _, r in results).items()):
+    print(f'{kind:8} {number:4}  {result}')
+for kind in 'ansi', 'iso', 'kbd':
+    print(f'\n{kind}, typed with the US layout:', ', '.join(sorted(n for k, n, r in results if (k, r) == (kind, 'US'))))
+bad = [r for r in results if r[2].startswith('FAIL') or r[2] == 'does not load']
+for result in bad:
+    print(*result)
+if bad or not cases:
+    raise SystemExit(f'test-keyboard-layouts: {len(bad)} of {len(results)} fail')
+print(f'\ntest-keyboard-layouts: passed, {sum(r[2] in ("US", "its own") for r in results)} with the same keys at a later start')
