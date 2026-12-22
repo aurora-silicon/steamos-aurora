@@ -35,7 +35,7 @@ for file in steamos/holo-sync-var steamos/holo-post-update-shutdown rauc/atomic-
   cp "$rootfs/usr/lib/$file" "$valve/lib/$file"
 done
 stand_in() { { echo "#!/bin/bash"; cat; } > "$stand_ins/bin/$1"; chmod +x "$stand_ins/bin/$1"; } # NAME
-cp /usr/bin/{mount,mv} "$stand_ins/lib/test/"
+cp /usr/bin/{curl,mount,mv} "$stand_ins/lib/test/"
 stand_in mount <<'SH'
 [[ ! -e /slots/no-mount || $1 != /dev/disk/by-partsets/?/efi ]] || { echo "mount: $1: can't read superblock" >&2; exit 32; }
 exec /usr/lib/test/mount --bind "${@: -2:1}" "${@: -1}"
@@ -81,6 +81,14 @@ else
 fi
 SH
 stand_in curl <<'SH'
+if [[ -e /slots/feed/port ]]; then
+  # The real one with a server that hangs, and a twentieth of its patience.
+  arguments=("$@")
+  for (( i = 1; i < $#; i++ )); do
+    [[ ${arguments[i - 1]} != --@(connect-timeout|speed-time) ]] || arguments[i]=$(( arguments[i] / 20 ))
+  done
+  exec timeout 20 /usr/lib/test/curl --cacert /slots/feed/server.pem --connect-to "::127.0.0.1:$(< /slots/feed/port)" "${arguments[@]}"
+fi
 while [[ $1 != -o ]]; do shift; done
 [[ $3 != */layer.json ]] || echo feed >> /run/feed
 # Another address than this has no layer.
@@ -300,6 +308,28 @@ for answer in "6 000 Could not resolve host: aurorasilicon.org" "22 503 The requ
   check "    and it doesn't say there is no layer" eval '! no_layer'
 done
 rm "$slots/feed/answer"
+# Two connections: one that isn't answered, one that stops after a byte.
+openssl req -x509 -newkey ed25519 -nodes -keyout "$work/server.key" -out "$slots/feed/server.pem" \
+  -subj /CN=test -addext subjectAltName=DNS:aurorasilicon.org 2> /dev/null
+python3 - "$slots/feed" "$work/server.key" <<'PY' &
+import os, signal, socket, ssl, sys
+signal.alarm(60)
+server = socket.create_server(('127.0.0.1', 0))
+with open(sys.argv[1] + '/port.new', 'w') as file:
+    file.write(str(server.getsockname()[1]))
+os.rename(sys.argv[1] + '/port.new', sys.argv[1] + '/port')
+silent = server.accept()[0]
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(sys.argv[1] + '/server.pem', sys.argv[2])
+stalled = context.wrap_socket(server.accept()[0], server_side=True)
+stalled.recv(65536)
+stalled.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{')
+stalled.recv(1)
+PY
+for (( i = 0; i < 100; i++ )); do [[ ! -e $slots/feed/port ]] || break; sleep 0.1; done
+check "  and with a server that doesn't answer" refused "/4/layer.json failed (curl: (28) "
+check "  and with one that stops sending" refused "/4/layer.json failed (curl: (28) Operation too slow."
+rm "$slots/feed"/{port,server.pem}
 layer 4 four
 rm "$slots/feed/4/layer.tar.zst"
 check "  and with a layer without its archive" refused "/4/layer.tar.zst failed (curl: (22) The requested URL returned error: 404)"
