@@ -306,7 +306,7 @@ class Slot:
         with mounted(device(f'efi-{letter}'), '-o', 'ro') as efi:
             config = (efi / 'EFI/steamos/grub.cfg').read_text()
             shutil.copy(efi / 'aurora/initramfs.img', work / 'initramfs.img')
-        cmdline = next(l for l in config.splitlines() if l.split()[:1] == ['linux']).split(None, 2)[2]
+        cmdline = re.search(r'^ *(?:if )?linux /aurora/vmlinuz (.*?)(?:; then)?$', config, re.M).group(1)
         check(f'steamos.efi=PARTUUID={self.efi}' in cmdline, f'slot {letter} boots its own efi partition')
         # Unpacked with the first-boot system's mkinitcpio, run with nothing else.
         initramfs = work / 'initramfs'
