@@ -1,8 +1,9 @@
 name: Build
 # Builds the Aurora layer inside SteamOS's own root filesystem, which each run
 # downloads from Valve and checks against Valve's signature. SteamOS never
-# leaves the runner: no artifact, cache or log holds any of it. Everything
-# here is signed with a throwaway key, so no installed Mac accepts it.
+# leaves the runner: no artifact, cache or log holds any of it. Then the
+# first-boot image and the installer payload, which hold only Aurora's part.
+# Everything here is signed with a throwaway key, so no installed Mac accepts it.
 on:
   pull_request:
   push:
@@ -19,6 +20,9 @@ concurrency:
 env:
   RELEASE: 0.4.5
   WORK: /home/runner/steamos-aurora
+  # aurora-installer with the steamos-gamemode profile (aurora-installer#224's
+  # head until it merges).
+  INSTALLER_COMMIT: 5b2e638a82e273b152b80b51a3b9efdef09dc69a
 jobs:
   checks:
     runs-on: ubuntu-24.04
@@ -116,5 +120,62 @@ jobs:
         with:
           name: layer-build-logs
           path: /home/runner/steamos-aurora/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  image:
+    needs: layer
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: aurora-silicon/aurora-installer
+          ref: ${{ env.INSTALLER_COMMIT }}
+          path: installer
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: layer
+          path: /home/runner/steamos-aurora/layer
+      - name: Build the builder container
+        run: .github/scripts/builder builder
+      - name: Build the first-boot image
+        run: |
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
+            bash -c 'tools/build-image "$1" /work/layer /work/image > /work/image.log 2>&1 || { tail -n 80 /work/image.log; exit 1; }; tail -n 1 /work/image.log' _ "$RELEASE"
+          df -h "$WORK"
+      - name: Check the image
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder tools/check-image /work/image/bundle
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/image/bundle"
+      - name: Assemble and check the installer payload
+        run: |
+          tools/assemble-payload installer "$WORK/image/bundle" "$WORK/payload"
+          tools/check-payload "$WORK/payload" "$WORK/image/bundle" installer
+          tar -C "$WORK/image" --sparse -cf - bundle | zstd -T0 -q -o "$WORK/image.tar.zst"
+          { echo '### First-boot image'; echo '```'; cat "$WORK/image/bundle/image.json"; ls -l "$WORK/payload" "$WORK/image.tar.zst"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image
+          path: /home/runner/steamos-aurora/image.tar.zst
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: payload
+          path: /home/runner/steamos-aurora/payload
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: image-build-log
+          path: /home/runner/steamos-aurora/image.log
           if-no-files-found: ignore
           retention-days: 14

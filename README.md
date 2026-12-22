@@ -10,8 +10,10 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/build-layer ROOTFS MESA DIR`: rebuild the packages that don't (Mesa, lsp-plugins) inside the release, with its toolchain.
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
+- `tools/check-image BUNDLE`: check an image bundle: its images, scripts, layer signature, and that nothing in it is Valve's.
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
 - `tools/assemble-payload INSTALLER BUNDLE DIR`: turn the bundle into the installer payload with the installer's own assembler.
+- `tools/check-payload PAYLOAD_DIR BUNDLE INSTALLER`: check a payload against its bundle and the installer's catalog generator.
 - `tools/macos-developer-build INSTALLER PAYLOAD_DIR DIR`: on macOS, build an ad-hoc developer installer that trusts a throwaway test key and installs the local payload.
 
 `layer/` is the hardware layer: the packages and paths it takes (`packages`), the SteamOS files it may replace (`overrides`), the SteamOS scripts it is written against (`valve-interfaces`), the rebuilt sources (`sources`) and its own files (`files/`). `firstboot/` is the first-boot installer.
