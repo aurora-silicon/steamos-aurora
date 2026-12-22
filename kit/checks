@@ -124,11 +124,12 @@ usb_disk() {
   local node names since at before=${#failures[@]}
   [[ $(< "$kit/disk") == usb* ]] || return 0
   names=$(jq -r '.partitiontable.partitions[].node | sub("^/dev/"; "")' disk.json)
-  # The kit's starts share one kernel, and so one boot to the journal.
-  since=$(systemctl show --timestamp=unix -P InitRDTimestamp)
+  # The kit's starts share one kernel, and so one boot to the journal. kit/start
+  # writes this file right before each of them.
+  since=@$(stat -c %Y /run/kit-task)
   { lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS "$(jq -r .partitiontable.device disk.json)"
     journalctl -b --since "$since" -o short-precise --no-pager | grep -E 'block-device-event|steamos-automount|udisks'; } > usb-disk.txt 2>&1
-  [[ -n $since && -n $names ]] || fail "the test disk's partitions could not be checked"
+  [[ $since == @[0-9]* && -n $names ]] || fail "the test disk's partitions could not be checked"
   for node in $names; do
     udevadm info -q property "/dev/$node" | grep -qx UDISKS_SYSTEM=1 || fail "udev does not know $node as the system's"
     ! grep -qE "block-device-event\.sh add $node\.?\$" usb-disk.txt || fail "Steam's rule for USB drives started for $node (usb-disk.txt)"
