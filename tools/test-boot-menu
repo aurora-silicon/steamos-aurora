@@ -138,14 +138,13 @@ tries() { # SLOT [NAME=VALUE]...: write its grubenv as SteamOS does
 }
 env_of() { mtype -i "$(at "$1")" ::/EFI/steamos/grubenv | tr '\n#' '  ' | sed -E 's/ *GRUB Environment Block *//; s/ +$//'; }
 
+# The configuration is the one GRUB opens itself, as on a Mac. In one that
+# configfile opens, Esc would leave the menu for GRUB's command line.
 start() { # SLOT [KEY]...: the first thing GRUB would have started
   local number=3
   [[ $1 == B ]] && number=4
-  cat > "$work/grub/grub.cfg" <<GRUB
-set root=hd0,gpt$number
-set prefix=(hd0,gpt$number)/EFI/steamos
-configfile (hd0,gpt$number)/EFI/steamos/grub.cfg
-GRUB
+  { printf 'set root=hd0,gpt%s\nset prefix=(hd0,gpt%s)/EFI/steamos\n' "$number" "$number"
+    mtype -i "$(at "$1")" ::/EFI/steamos/grub.cfg; } > "$work/grub/grub.cfg"
   shift
   timeout 12 script -qec "stty cols 200 rows 40; '$emu' -m '$work/device.map' -d '$work/grub' -r host" /dev/null \
     < <(sleep 0.4; for key; do printf '%b' "$key"; sleep 0.4; done; exec sleep 12) > "$work/output" 2>&1 || :
@@ -210,6 +209,7 @@ menu() {
   tries A tries=1
   expect "Esc, then the second entry: slot B" "$(start A '\e' '\x0e' '\r')" "$grub_b"
   expect "choosing slot B is no failed start of slot A" "$(env_of A)" "tries=1"
+  expect "Esc more than once: still the menu" "$(start A '\e' '\e' '\e' '\x0e' '\r')" "$grub_b"
   expect "slot B's menu offers slot A" "$(start B '\e' '\x0e' '\r')" "$grub_a"
   recovery_system
   asks_first
