@@ -187,7 +187,7 @@ bash partsets "$name/partsets.txt" > "$name/links.txt"
 RUN
 printf '[Resolve]\nDNS=%s\n' "$(awk '$1 == "nameserver" {printf "%s ", $2}' /run/systemd/resolve/resolv.conf)" \
   > "$work/run/systemd/resolved.conf.d/lifecycle.conf"
-cp "$root"/kit/{partsets,slot-checks,slot-update} "$work/test/"
+cp "$root"/kit/{partsets,slot-checks,slot-update,slot-starts,slot-refused,slot-cut} "$work/test/"
 
 # start_slot SLOT NAME: one start of the Mac into the slot its boot
 # configuration selects, which must be SLOT. SteamOS runs the commands on
@@ -230,42 +230,35 @@ check_slot() {
 }
 bundle_url=$mirror/${BUNDLE_URL#https://*/}
 
-# SteamOS offers a build Aurora has no layer for yet: the update must fail and
-# leave slot A the one that starts. Another build in the kept layer's manifest
-# makes the offered one look new, and Aurora's server is asked for a layer
-# under an address where there never is one.
-say "slot A: checks, and an update to a build without an Aurora layer"
+# An update that is refused must be so before it writes to the other slot
+# (kit/slot-refused). Slot B is still empty here, and complete further down.
+refused() {
+  local dir=$work/test/$1
+  cat "$dir/refused/refused.txt"
+  [[ -e $dir/refused/refused.txt && ! -s $dir/problems.txt ]] || { cat "$dir/problems.txt"; fail "$1: an update that must be refused"; }
+}
+say "slot A: checks, and two updates that must be refused"
 start_slot A first <<RUN
 echo kept > /home/lifecycle
 bash slot-checks first; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> first/A/checks.txt
-kept=/var/boot/steamos-aurora/layer/layer.json conf=/usr/lib/steamos-aurora/layer.conf
-cp \$kept /var/tmp/layer.json
-sed 's|^LAYER_URL=.*|&/none|' \$conf > /var/tmp/layer.conf
-mount --bind /var/tmp/layer.conf \$conf
-jq '.steamos_build_id = "19700101.1"' /var/tmp/layer.json > \$kept
-bash slot-update no-layer $bundle_url
-umount \$conf
-cp /var/tmp/layer.json \$kept
+bash slot-refused first/refused $bundle_url > first/problems.txt
 RUN
 check_slot A first
-cat "$work"/test/no-layer/{rauc,bootconf}.txt
-! grep -qx 'rauc exit 0' "$work/test/no-layer/rauc.txt" || fail "an update without an Aurora layer passed as done"
-grep -q "no Aurora layer for SteamOS $BUILD_ID" "$work"/test/no-layer/rauc{,-journal}.txt || fail "the failed update does not say that there is no Aurora layer"
-[[ $(tail -n 1 "$work/test/no-layer/bootconf.txt") == A ]] || fail "after a failed update, slot A is not the one that starts"
+refused first
 
-say "slot A: the update, cut off while it writes slot B"
-mkdir "$work/test/cut"
-( until [[ -e $work/test/cut/writing ]]; do sleep 1; done; docker kill lifecycle > /dev/null ) &
-killer=$!
-start_slot A cut <<RUN
-( disk=\$(realpath /dev/disk/by-partsets/B/rootfs)
-  sectors() { awk '{print \$7}' "/sys/class/block/\${disk##*/}/stat"; }
-  until (( \$(sectors) > 2097152 )); do sleep 0.5; done
-  touch cut/writing ) &
-bash slot-update cut $bundle_url
+cut_off() { # NAME
+  local killer
+  mkdir "$work/test/$1"
+  ( until [[ -e $work/test/$1/writing ]]; do sleep 0.2; done; docker kill lifecycle > /dev/null ) &
+  killer=$!
+  start_slot A "$1" <<RUN
+bash slot-cut $1 $bundle_url touch $1/writing > $1/problems.txt 2>&1
 RUN
-kill "$killer" 2> /dev/null || :
-[[ -e $work/test/cut/writing && ! -e $work/test/cut.done ]] || fail "the update was over before it could be cut off"
+  kill "$killer" 2> /dev/null || :
+  [[ -e $work/test/$1/writing && ! -e $work/test/$1.done ]] || { cat "$work/test/$1/problems.txt"; fail "$1: the update was not cut off"; }
+}
+say "slot A: the update, cut off while it writes slot B for the first time"
+cut_off cut
 
 say "slot A: the update, to its end"
 # At the next restart SteamOS copies slot A's /var over slot B's once more. The
@@ -280,21 +273,35 @@ RUN
 finished update
 cat "$work"/test/update/{rauc,bootconf}.txt
 grep -qx 'rauc exit 0' "$work/test/update/rauc.txt" || { tail -n 60 "$work/test/update/rauc-journal.txt"; fail "the update failed"; }
+[[ $(< "$work/test/update/starts.txt") == all ]] || fail "slot B is to start next, but its count of starts says '$(< "$work/test/update/starts.txt")'"
 
-say "slot B: checks, then slot A is asked for"
-start_slot B updated <<'RUN'
-bash slot-checks updated; [[ $(< /home/lifecycle) == kept ]] && echo "home: kept" >> updated/B/checks.txt
+say "slot B: checks and the refused updates, now with slot A complete, then slot A is asked for"
+start_slot B updated <<RUN
+bash slot-checks updated; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> updated/B/checks.txt
 [[ -e /usr/lib/steamos-aurora/slot-b && -e /var/boot/steamos-aurora/layer/slot-b ]] && echo "layer: slot B's own" >> updated/B/checks.txt
+bash slot-refused updated/refused $bundle_url > updated/problems.txt
 steamos-bootconf --image A set-mode reboot
 RUN
 check_slot B updated
 grep -qxF "layer: slot B's own" "$work/test/updated/B/checks.txt" || fail "the restart after the update replaced slot B's layer with slot A's"
+refused updated
 
-say "slot A again"
+say "slot A again, which the refused updates left as it was"
 start_slot A rollback <<'RUN'
 bash slot-checks rollback; [[ $(< /home/lifecycle) == kept ]] && echo "home: kept" >> rollback/A/checks.txt
 RUN
 check_slot A rollback
+
+# Slot B could start before. Half written it must not, also not as the slot
+# that A's GRUB falls back to.
+say "slot A: another update, cut off while it writes slot B"
+cut_off cut-again
+starts=$(bash "$root/kit/slot-starts" "$(sfdisk -J "$loop" | jq -r '.partitiontable.partitions[] | select(.name == "efi-B") | .node')")
+[[ $starts == tries=3 ]] || fail "after an update that was cut off, slot B's count of starts says '$starts'"
+selected=$(first_boot /repo/kit/boot-disk unpack "$loop" /work/after-cut | tail -n 1)
+[[ $selected == A ]] || fail "after an update that was cut off, the boot configuration selects '$selected', not A"
+rm -r -- "${work:?}/after-cut"
+echo "after the cut, slot B has no starts left and slot A is the one that starts"
 
 say "removal"
 mount -t vfat -o ro "$esp" "$work/esp"

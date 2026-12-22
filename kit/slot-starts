@@ -1,0 +1,13 @@
+#!/bin/bash
+# What a slot's GRUB holds about its starts, for tests/lifecycle and the
+# hardware kit: "tries=N" for N failed ones, "all" for none, or "nothing to
+# start". With tries=3 the other slot's GRUB does not fall back to it.
+#
+# usage: slot-starts EFI_PARTITION
+export PATH=/usr/bin
+efi=$(mktemp -d) || exit 1
+mount -t vfat -o ro "$1" "$efi" 2> /dev/null || { rmdir "$efi"; echo "no file system"; exit 1; }
+if [[ ! -e $efi/EFI/steamos/grub.cfg ]]; then echo "nothing to start"
+elif [[ ! -e $efi/EFI/steamos/grubenv ]]; then echo "no grubenv"
+else tries=$(sed -n '/^tries=/p' "$efi/EFI/steamos/grubenv"); echo "${tries:-all}"; fi
+umount "$efi" && rmdir "$efi"

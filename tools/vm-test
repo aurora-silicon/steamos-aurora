@@ -189,7 +189,7 @@ for path in /lib/overlays /lib/overlays/etc $upper $upper/systemd $upper/systemd
   printf 'sif %s uid 0\nsif %s gid 0\n' "$path" "$path"
 done | debugfs -w -f - "$disk?offset=$var_a" > /dev/null
 mkdir -p "$work/vmtest"
-cp "$root/kit/slot-checks" "$root/kit/slot-update" "$work/vmtest/"
+cp "$root"/kit/{slot-checks,slot-update,slot-starts} "$work/vmtest/"
 cat > "$work/vmtest/run" <<EOF
 #!/bin/bash
 # The slot's checks; on slot A, then a SteamOS update into slot B.
