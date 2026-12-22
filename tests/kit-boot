@@ -58,6 +58,24 @@ read -r port <&"${MIRROR[0]}"
 "$root/kit/receive-report" "$work/report" "$gateway" 8099 > "$work/receiver.log" 2>&1 &
 receiver=$!
 files=$work/initrd/kit
+# dev: SteamOS's step at the restart, with (0) or without (1) the layer.
+cp "$root/dev/restart-try" "$files/"
+[[ ${WITHOUT_LAYER:-0} == 0 ]] || touch "$files/without-layer"
+python3 - "$files/checks" <<'PY'
+import sys
+path = sys.argv[1]; text = open(path).read()
+def put(old, new):
+    global text
+    assert text.count(old) == 1, old
+    text = text.replace(old, new)
+put('    bash /run/initramfs/kit/slot-update', '    bash /run/initramfs/kit/restart-try before "$out"\n    bash /run/initramfs/kit/slot-update')
+put('  checks-and-back)\n', '  checks-and-back)\n    bash /run/initramfs/kit/restart-try after "$out"\n')
+head, tail = text.split('  checks-and-back)\n')
+assert head.endswith('    failed_units ;;\n')
+text = head[:-len('    failed_units ;;\n')] + '    failed_units\n    bash /run/initramfs/kit/restart-try updated "$out" ;;\n  checks-and-back)\n' + tail
+open(path, 'w').write(text)
+PY
+bash -n "$files/checks"
 mkdir -p "$files/run/systemd/network" "$files/run/systemd/resolved.conf.d"
 dns=$(awk '$1 == "nameserver" {print "DNS=" $2}' /run/systemd/resolve/resolv.conf)
 printf '[Match]\nName=eth0\n[Network]\nAddress=%s/%s\nGateway=%s\n%s\n' "$address" "$length" "$gateway" "$dns" > "$files/run/systemd/network/10-kit-boot.network"
