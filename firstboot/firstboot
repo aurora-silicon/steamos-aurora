@@ -128,7 +128,7 @@ gpu=$(ls /dev/dri 2>/dev/null | tr '\n' ' ')
 # Aurora's GRUB is in steamcl's place, and that install resumes.
 starts_steamos() {
   local loader=$espdir/EFI/BOOT/BOOTAA64.EFI grub=$espdir/aurora/firstboot.efi
-  [[ -e $espdir/aurora/recovery && $(sha256sum < "$loader") != "$(sha256sum < "$grub")" ]]
+  [[ -e $espdir/aurora/steamos-installed && $(sha256sum < "$loader") != "$(sha256sum < "$grub")" ]]
 }
 
 # The install. Everything it asks comes first.
@@ -138,10 +138,10 @@ run_install() {
   if (( encrypt )); then
     keys=$work/keys
     mkdir -m 700 "$keys" || return
-    # With a boot configuration or recovery SteamOS was installed before, and
+    # With a boot configuration or this file SteamOS was installed before, and
     # its home may hold files: install-steamos keeps home, var-A and var-B, so
     # they must open.
-    if [[ -n $record ]] && [[ -e $espdir/SteamOS/conf/A.conf || -e $espdir/aurora/recovery ]]; then
+    if [[ -n $record ]] && [[ -e $espdir/SteamOS/conf/A.conf || -e $espdir/aurora/steamos-installed ]]; then
       mapfile -t containers < <(jq -r --arg dir /dev/disk/by-partuuid '.partitions[6, 2, 5] | $dir + "/" + ascii_downcase' "$record")
     fi
     /usr/lib/steamos-aurora/disk-password "$keys" "$(< /run/steamos-aurora/keyboard/name)" "${containers[@]}" || return
