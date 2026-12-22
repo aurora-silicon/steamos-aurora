@@ -2,4 +2,4 @@
 # PACKAGE WHY. SOURCES in the layer says the same. Any other package without
 # all of its texts stops the build, and so does a line that is no longer true.
 
-triforce-lv2  its package has its own licence, not those of the Rust crates compiled into triforce.so; alarm-aurora has to add them
+triforce-lv2  its package has its own licence, not those of the Rust crates compiled into triforce.so, nor those of Rust's own library and its crates (addr2line, gimli, hashbrown, miniz_oxide, rustc-demangle); alarm-aurora has to add them

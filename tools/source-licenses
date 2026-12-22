@@ -2,13 +2,13 @@
 """Collect the licence texts and copyright notices of what a build compiled:
 from the files ninja read, those of the project and of everything it brings
 along, whether as a submodule, a wrap or a copied file. Stops when something
-it brings along has neither a licence text nor a notice.
+it brings along has neither a licence text nor a notice, and when a file names
+a licence by its SPDX identifier whose full text is not among the texts.
 
 usage: source-licenses SYSROOT SOURCE TEXTS OUT [BUILD...] < FILES
   SYSROOT  the root the build ran in
   SOURCE   the project's source, a path in SYSROOT
-  TEXTS    texts for what has none in SOURCE, at the same path as there; may
-           not exist
+  TEXTS    texts that SOURCE lacks, at the same path as there; may not exist
   OUT      new directory for the texts and NOTICES
   FILES    "BUILD FILE" per line: a build directory and a file ninja read, a
            path in SYSROOT or relative to BUILD
@@ -20,24 +20,23 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
+from licence_texts import any_text, identifiers, is_text, without_full_text  # noqa: E402
+
 TEXT = re.compile(r'(licen[cs]es?|copying|copyright|notice|unlicense)([.-].*)?$', re.IGNORECASE)
 # Directories whose children are other projects.
 BUNDLES = {'external', 'subprojects', 'third_party', 'thirdparty', '3rdparty'}
 COMMENT = re.compile(r'/\*.*?\*/|<!--.*?-->|<copyright>.*?</copyright>|(?:^[ \t]*//[^\n]*\n?)+|(?:^[ \t]*#(?:[ \t#][^\n]*)?\n)+',
                      re.DOTALL | re.MULTILINE)
-NOTICE = re.compile(r'copyright|permission is hereby granted|public domain', re.IGNORECASE)
+NOTICE = re.compile(r'copyright|permission is hereby granted|public domain|SPDX-License-Identifier', re.IGNORECASE)
 
 
 def fail(message):
     sys.exit(f'source-licenses: {message}')
 
 
-def notices(path):
-    """The comments of a source file that speak of copyright, without the comment marks."""
-    try:
-        text = path.read_text(errors='replace')
-    except IsADirectoryError:
-        return
+def notices(text):
+    """The comments in a source file about copyright or licences, without the comment marks."""
     for comment in COMMENT.findall(text):
         if NOTICE.search(comment):
             lines = [re.sub(r'^\s*(/\*+|\*+/|\*|//+!?|#+|<!--|<copyright>)?\s?', '', line) for line in comment.splitlines()]
@@ -70,7 +69,7 @@ def main():
 
     bundled = set(submodules(root))
     out.mkdir(parents=True)
-    said, blocks, taken = defaultdict(int), defaultdict(list), set()
+    said, blocks, taken, named = defaultdict(int), defaultdict(list), set(), defaultdict(list)
     for path in sorted(used):
         owner, texts_here = root, []
         parts = path.relative_to(root).parts
@@ -80,17 +79,20 @@ def main():
                 owner, texts_here = directory, []
             # Mesa has its own in docs/.
             texts_here += [entry for entry in (*directory.iterdir(), *(directory / 'docs').glob('license.*'))
-                           if TEXT.match(entry.name)
-                           and not (entry.is_file() and entry.suffix in ('.py', '.xml', '.h', '.c'))]
+                           if TEXT.match(entry.name) and entry.suffix not in ('.py', '.xml', '.h', '.c')
+                           and (is_text(entry) or entry.is_dir() and any_text(entry))]
         said[owner] += len(texts_here)
         taken.update(texts_here)
-        for notice in notices(path):
+        text = path.read_text(errors='replace')
+        for name in identifiers(text):
+            named[name].append(path.relative_to(root).as_posix())
+        for notice in notices(text):
             said[owner] += 1
             blocks[notice].append(path.relative_to(root).as_posix())
 
     for owner in sorted(said):
         name = owner.relative_to(root)
-        if (texts / name).is_dir() and any((texts / name).iterdir()):
+        if any_text(texts / name):
             shutil.copytree(texts / name, out / name, dirs_exist_ok=True)
         elif not said[owner]:
             fail(f'{source / name} is in the build, without a licence text or notice: add one to {texts / name}')
@@ -101,14 +103,21 @@ def main():
             shutil.copytree(entry, target, dirs_exist_ok=True)
         else:
             shutil.copyfile(entry, target)
-    if not any(entry.parent == root for entry in taken) and not (texts.is_dir() and any(texts.iterdir())):
+    # Its own: TEXTS may have only those of the files it took from others.
+    if not any(entry.parent == root for entry in taken) \
+            and not any(TEXT.match(entry.name) and is_text(entry) for entry in texts.glob('*')):
         fail(f'{source} has no licence text')
+    missing = without_full_text(named, [path for path in out.rglob('*') if path.is_file()])
+    if missing:
+        fail(''.join(f'\n  {source} has no full text of {name}, which {named[name][0]} names' for name in missing)
+             + f'\nadd it to {texts}, and lib/licence_texts.py must know it')
     with open(out / 'NOTICES', 'w') as stream:
         stream.write('The copyright notices in the source files of this build.\n')
         for notice, paths in blocks.items():
             more = f' and {len(paths) - 3} more' if len(paths) > 3 else ''
             stream.write(f'\n{"=" * 78}\n{", ".join(paths[:3])}{more}:\n\n{notice}\n')
-    print(f'{source}: {len(used)} files read; {len(said)} projects, {len(taken)} texts, {len(blocks)} notices')
+    print(f'{source}: {len(used)} files read; {len(said)} projects, {len(taken)} texts, {len(blocks)} notices, '
+          f'licences named: {", ".join(sorted(named)) or "none"}')
     for owner in sorted(said):
         print(f'  {owner.relative_to(root)}: {said[owner]}')
 
