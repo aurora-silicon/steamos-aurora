@@ -10,7 +10,7 @@ ask() { dialog --output-fd 3 --backtitle "Aurora recovery" "$@" 3>&1 1> /dev/tty
 
 # Arrow keys and Enter only; Esc, or a console that can't show it, leaves.
 choice=$(ask --no-tags --no-cancel --default-item restart --title "Recovery" \
-  --menu "SteamOS is installed on this Mac." 0 0 0 \
+  --menu "SteamOS is installed on this Mac." 0 0 2 \
   restart "Restart into SteamOS" reinstall "Install SteamOS again") || exit 1
 [[ $choice == reinstall ]] || exit 1
 ask --defaultno --yes-label "Install again" --no-label "Go back" --title "Install SteamOS again" --yesno \
