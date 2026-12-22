@@ -64,12 +64,11 @@ tar -xzf "$work/src/aurora-platform.tar.gz" -C "$work/src"
 platform=$work/src/$AURORA_PLATFORM_ROOT
 fetch "$CTXR_STAGE2_URL" "$CTXR_STAGE2_SHA256" "$work/src/prepare-ctxr-stage2.py"
 
-# Packages, verified against the repositories' keys.
-gpg=$sysroot/etc/pacman.d/gnupg
-# shortcut: the repository keys come from this machine's installed keyrings;
-# pin them in this repository, as alarm-aurora does, before a release build.
+# Packages, verified against the repositories' keys pinned in keys/pacman.
+gpg=$work/gnupg
+mkdir -m 755 "$gpg"
 pacman-key --gpgdir "$gpg" --init > /dev/null 2>&1
-pacman-key --gpgdir "$gpg" --populate archlinuxarm asahi-alarm aurora > /dev/null 2>&1
+pacman-key --gpgdir "$gpg" --populate-from "$root/keys/pacman" --populate archlinuxarm asahi-alarm aurora > /dev/null 2>&1
 mapfile -t packages < <(grep -v '^#' "$root/image/packages" | grep .)
 pacman --root "$sysroot" --dbpath "$sysroot/var/lib/pacman" --config "$root/image/pacman.conf" \
   --cachedir "$work/cache" --gpgdir "$gpg" --noconfirm -Sy "${packages[@]}"
@@ -95,7 +94,8 @@ chroot "$sysroot" /usr/bin/env -i PATH=/usr/bin HOME=/build CGO_ENABLED=0 GOFLAG
 install -Dm755 "$sysroot/build/desync" "$sysroot/usr/lib/steamos-aurora/desync"
 chmod -R u+w "$sysroot/build"
 rm -r -- "$sysroot/build"
-pacman --root "$sysroot" --dbpath "$sysroot/var/lib/pacman" --config "$root/image/pacman.conf" --noconfirm -Rns go
+pacman --root "$sysroot" --dbpath "$sysroot/var/lib/pacman" --config "$root/image/pacman.conf" \
+  --gpgdir "$gpg" --noconfirm -Rns go
 
 # The first-boot installer: the system it runs in, its initramfs and the
 # slot setup it shares with the Aurora layer, which trusts the layer's key.

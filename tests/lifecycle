@@ -1,0 +1,279 @@
+#!/bin/bash
+# The whole life of an installation, without a VM. A first-boot image's own
+# system installs SteamOS on a loop disk laid out as the Aurora installer
+# leaves a Mac, stopped where a power cut could hurt and started again; the
+# installed SteamOS boots from its own initramfs in a container, fails and then
+# finishes an update into slot B, boots that and goes back to slot A; and the
+# installation is removed by the record the first boot left for macOS.
+#
+# usage: lifecycle BUNDLE WORK CACHE
+#   BUNDLE  tools/build-image's bundle
+#   WORK    new directory: the disk image, logs and results
+#   CACHE   Valve's files, which tools/valve-mirror keeps between installs
+#
+# Needs root on an arm64 machine with docker that nobody else uses: its udev is
+# stopped while the test's containers run their own. It writes to its own loop
+# device only.
+#
+# What it does not show: Aurora's kernel, the Mac's hardware and boot loaders,
+# and Game Mode. SteamOS runs on the machine's kernel, so the checks that need
+# Aurora's (4K pages in one process, FEX) are printed, not required. A stop here
+# loses no written data, unlike a power cut: tools/test-partitions and
+# tools/vm-test cover that.
+set -euo pipefail
+trap 'echo "lifecycle failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+(( $# == 3 )) || { echo "usage: lifecycle BUNDLE WORK CACHE" >&2; exit 2; }
+bundle=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3")
+[[ $(uname -m) == aarch64 && $(id -u) == 0 ]] || { echo "lifecycle: needs root on arm64" >&2; exit 2; }
+[[ -f $bundle/image.json && -f $bundle/boot.img ]] || { echo "$bundle is not an image bundle" >&2; exit 2; }
+[[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
+mkdir -p "$work"/{esp,test} "$cache"
+source "$root/releases/$(jq -r .steamos_release "$bundle/image.json")"
+say() { echo "== $(date -u +%T) $*"; }
+fail() { echo "lifecycle: FAIL $*" >&2; exit 1; }
+
+units=(systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service)
+loop='' stop=''
+cleanup() {
+  docker rm -f lifecycle > /dev/null 2>&1 || :
+  [[ -z ${MIRROR_PID:-} ]] || kill "$MIRROR_PID" 2> /dev/null || :
+  umount "$work/esp" 2> /dev/null || :
+  [[ -z $loop ]] || detach || :
+  systemctl start "${units[@]}" || :
+}
+trap cleanup EXIT
+
+# The disk as a Mac's kernel sees it after a start: the partition table read
+# from the disk, and none of the names the last start's udev gave.
+attach() {
+  loop=$(losetup --find --show --partscan --sector-size 4096 "$work/disk.img")
+  esp=${loop}p2
+}
+detach() {
+  losetup -d "$loop"
+  # A stopped container lets go of its mounts a moment later.
+  for _ in $(seq 60); do [[ -n $(losetup -j "$work/disk.img") ]] || break; sleep 0.5; done
+  [[ -z $(losetup -j "$work/disk.img") ]] || fail "$loop is still in use"
+  find /dev/disk -type l -lname "*/${loop#/dev/}*" -delete
+  loop=
+}
+on_esp() { mount -t vfat "$esp" "$work/esp"; "$@"; umount "$work/esp"; }
+
+run=(docker run --name lifecycle --rm --privileged --cgroupns private
+  -v /dev:/dev -v "$root:/repo:ro" -v "$bundle:/bundle:ro" -v "$work:/work")
+first_boot() { "${run[@]}" -e ESP_UUID="${esp_uuid:-}" -e STOP_AT="$stop" first-boot /repo/tests/in-first-boot "$@"; }
+
+say "the image's first-boot system, as a container"
+modprobe -a loop btrfs ext4 vfat overlay squashfs 2> /dev/null || :
+modprobe nbd 2> /dev/null || :
+debugfs -R "dump /steamos/system.sqfs $work/system.sqfs" "$bundle/boot.img" 2> /dev/null
+unsquashfs -q -n -d "$work/system" "$work/system.sqfs" > /dev/null
+tar -C "$work/system" -c . | docker import - first-boot > /dev/null
+rm -r -- "${work:?}/system" "${work:?}/system.sqfs"
+
+# Valve's files through the mirror, at the address containers reach this
+# machine by. It holds the first download after 2000 chunks.
+gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+coproc MIRROR { VALVE_MIRROR_LISTEN=$gateway exec "$root/tools/valve-mirror" "$cache" "$work/mirror.log" 2000; }
+read -r port <&"${MIRROR[0]}"
+mirror=http://$gateway:$port
+: > "$work/mirror.log"
+
+# The disk, as the Aurora installer leaves a Mac's.
+new_disk() {
+  local stop=
+  [[ -z $loop ]] || detach
+  rm -f -- "${work:?}/disk.img"
+  truncate -s "$(( $(jq .root_bytes "$bundle/image.json") + 4 * 1073741824 ))" "$work/disk.img"
+  attach
+  esp_uuid=$(first_boot /repo/kit/lay-out-disk /bundle "$loop" /repo/kit/install.conf | tail -n 1)
+  sfdisk -J "$loop" > "$work/before.json"
+  other=$(sha256sum < "${loop}p1")
+  on_esp bash -c 'mkdir -p "$1/aurora" && echo "$2" > "$1/aurora/steamos-mirror"' _ "$work/esp" "$mirror"
+}
+systemctl stop "${units[@]}"
+
+# One start of the Mac into the first boot. With "stop" set, the power goes
+# there. Then the Mac is off, and macOS must be able to remove what is there.
+start_first_boot() {
+  local log=$work/firstboot-$1.log killer=
+  if [[ -n $stop ]]; then
+    ( until [[ -e $work/stopped ]]; do sleep 0.2; done; docker kill lifecycle > /dev/null ) &
+    killer=$!
+  fi
+  first_boot /usr/lib/steamos-aurora/firstboot > "$log" 2>&1 < /dev/null || :
+  if [[ -n $stop ]]; then
+    kill "$killer" 2> /dev/null || :
+    [[ -e $work/stopped ]] || { tail -n 40 "$log"; fail "the install did not come to '$stop'"; }
+    rm -f -- "${work:?}/stopped"
+  fi
+  detach
+  attach
+  mount -t vfat -o ro "$esp" "$work/esp"
+  python3 "$root/tests/check-removal" "$work/before.json" "$work/esp" "$loop"
+  umount "$work/esp"
+}
+
+# Before the table changes, between its backup and the one that is read, and
+# after both. Each start goes on from what the one before left.
+new_disk
+for stop in 'before:dd of=/dev/loop' 'after:dd of=/dev/loop' 'after:partx --delete'; do
+  say "install, stopped $stop"
+  start_first_boot "${stop//[^a-z]/_}"
+done
+
+say "install, stopped mid-download"
+stop=download
+( until (( $(grep -c '\.cacnk$' "$work/mirror.log" || :) >= 2000 )); do sleep 1; done; sleep 3; touch "$work/stopped" ) &
+start_first_boot download
+kill -USR1 "$MIRROR_PID"
+mv "$work/mirror.log" "$work/mirror-stopped.log"
+: > "$work/mirror.log"
+
+stop='before:unshare --propagation'
+say "install, resumed, then stopped while setting slot A up"
+start_first_boot slot-setup
+# The resumed install fetches only what the stopped one had not written.
+chunks() { grep -o '[^ ]*\.cacnk$' "$1" | sort -u; }
+before=$(chunks "$work/mirror-stopped.log" | wc -l)
+again=$(comm -12 <(chunks "$work/mirror-stopped.log") <(chunks "$work/mirror.log") | wc -l)
+echo "resume: $before chunks before the stop, $again of them fetched again"
+(( again * 10 <= before )) || fail "the resumed install fetched again what it had"
+
+stop='before:mv BOOTAA64.EFI.new'
+say "install, stopped before the ESP starts SteamOS"
+start_first_boot esp
+
+stop=
+say "install, to its end"
+start_first_boot last
+report() { cat "$work/esp/aurora/steamos-firstboot-report.txt"; }
+on_esp report | tee "$work/firstboot-report.txt"
+grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt" || fail "the install did not finish"
+
+# What the test adds to the SteamOS it starts, all of it in /run: the disk
+# holds only what an installation does. The commands run as a unit; and since
+# the container's network has no DHCP, the machine's DNS servers are named.
+units_dir=$work/run/systemd/system
+mkdir -p "$units_dir/multi-user.target.wants" "$work/run/systemd/resolved.conf.d"
+cat > "$units_dir/lifecycle.service" <<'UNIT'
+[Unit]
+Description=steamos-aurora lifecycle test
+Wants=network-online.target
+After=network-online.target rauc.service
+[Service]
+# Started at once: SteamOS confirms a start after graphical.target.
+Type=exec
+ExecStart=/bin/bash /run/test/run
+StandardOutput=journal+console
+UNIT
+ln -s ../lifecycle.service "$units_dir/multi-user.target.wants/"
+printf '[Resolve]\nDNS=%s\n' "$(awk '$1 == "nameserver" {printf "%s ", $2}' /run/systemd/resolve/resolv.conf)" \
+  > "$work/run/systemd/resolved.conf.d/lifecycle.conf"
+cp "$root/kit/slot-checks" "$root/kit/slot-update" "$work/test/"
+
+# start_slot SLOT NAME: one start of the Mac into the slot its boot
+# configuration selects, which must be SLOT. SteamOS runs the commands on
+# standard input and turns off.
+start_slot() {
+  local slot=$1 name=$2 selected
+  { echo 'cd /run/test'; cat
+    echo "mkdir -p $name; journalctl -b -o short-monotonic --no-pager > $name/journal.txt"
+    echo "touch $name.done; sync; systemctl poweroff"; } > "$work/test/run"
+  selected=$(first_boot /repo/kit/boot-disk unpack "$loop" "/work/start-$name" | tail -n 1)
+  [[ $selected == "$slot" ]] || fail "$name: the boot configuration selects slot '$selected', not $slot"
+  cp -r "$work/run" "$work/start-$name/run"
+  timeout -k 30 40m "${run[@]}" -t first-boot \
+    /repo/kit/boot-disk enter "/work/start-$name" /work/test:/run/test > "$work/steamos-$name.log" 2>&1 || :
+  docker rm -f lifecycle > /dev/null 2>&1 || :
+  rm -r -- "${work:?}/start-$name"
+  detach
+  attach
+}
+finished() { [[ -e $work/test/$1.done ]] || { tail -n 60 "$work/steamos-$1.log"; fail "$1: SteamOS did not finish the test's commands"; }; }
+# What a slot's checks must show, whatever the kernel.
+check_slot() {
+  local line checks=$work/test/$2/$1/checks.txt
+  finished "$2"
+  echo "-- slot $1 ($2)"; cat "$checks"
+  for line in "slot: $1, kernel $(uname -r)" "hostname: aurora-test" "BUILD_ID=$BUILD_ID" \
+    "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed" "home: kept" "steam client: loads"; do
+    grep -qxF -- "$line" "$checks" || fail "slot $1 ($2) lacks '$line'"
+  done
+  grep -q '^/usr .*overlay' "$checks" || fail "slot $1 ($2): the Aurora layer is not merged"
+}
+bundle_url=$mirror/${BUNDLE_URL#https://*/}
+
+# SteamOS offers a build Aurora has no layer for yet: the update must fail and
+# leave slot A the one that starts. Another build in the kept layer's manifest
+# makes the offered one look new, and Aurora's server is asked for a layer
+# under an address where there never is one.
+say "slot A: checks, and an update to a build without an Aurora layer"
+start_slot A first <<RUN
+echo kept > /home/lifecycle
+bash slot-checks first; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> first/A/checks.txt
+kept=/var/boot/steamos-aurora/layer/layer.json conf=/usr/lib/steamos-aurora/layer.conf
+cp \$kept /var/tmp/layer.json
+sed 's|^LAYER_URL=.*|&/none|' \$conf > /var/tmp/layer.conf
+mount --bind /var/tmp/layer.conf \$conf
+jq '.steamos_build_id = "19700101.1"' /var/tmp/layer.json > \$kept
+bash slot-update no-layer $bundle_url
+umount \$conf
+cp /var/tmp/layer.json \$kept
+RUN
+check_slot A first
+cat "$work"/test/no-layer/{rauc,bootconf}.txt
+! grep -qx 'rauc exit 0' "$work/test/no-layer/rauc.txt" || fail "an update without an Aurora layer passed as done"
+grep -q "no Aurora layer for SteamOS $BUILD_ID" "$work"/test/no-layer/rauc{,-journal}.txt || fail "the failed update does not say that there is no Aurora layer"
+[[ $(tail -n 1 "$work/test/no-layer/bootconf.txt") == A ]] || fail "after a failed update, slot A is not the one that starts"
+
+say "slot A: the update, cut off while it writes slot B"
+mkdir "$work/test/cut"
+( until [[ -e $work/test/cut/writing ]]; do sleep 1; done; docker kill lifecycle > /dev/null ) &
+killer=$!
+start_slot A cut <<RUN
+( disk=\$(realpath /dev/disk/by-partsets/B/rootfs)
+  sectors() { awk '{print \$7}' "/sys/class/block/\${disk##*/}/stat"; }
+  until (( \$(sectors) > 2097152 )); do sleep 0.5; done
+  touch cut/writing ) &
+bash slot-update cut $bundle_url
+RUN
+kill "$killer" 2> /dev/null || :
+[[ -e $work/test/cut/writing && ! -e $work/test/cut.done ]] || fail "the update was over before it could be cut off"
+
+say "slot A: the update, to its end"
+# At the next restart SteamOS copies slot A's /var over slot B's once more. The
+# update is to the same build, so both slots have the same layer: a file only
+# slot B's has stands for a newer one.
+start_slot A update <<RUN
+bash slot-update update $bundle_url
+mount /dev/disk/by-partsets/B/var /mnt
+touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/slot-b /mnt/boot/steamos-aurora/layer/slot-b
+umount /mnt
+RUN
+finished update
+cat "$work"/test/update/{rauc,bootconf}.txt
+grep -qx 'rauc exit 0' "$work/test/update/rauc.txt" || { tail -n 60 "$work/test/update/rauc-journal.txt"; fail "the update failed"; }
+
+say "slot B: checks, then slot A is asked for"
+start_slot B updated <<'RUN'
+bash slot-checks updated; [[ $(< /home/lifecycle) == kept ]] && echo "home: kept" >> updated/B/checks.txt
+[[ -e /usr/lib/steamos-aurora/slot-b && -e /var/boot/steamos-aurora/layer/slot-b ]] && echo "layer: slot B's own" >> updated/B/checks.txt
+steamos-bootconf --image A set-mode reboot
+RUN
+check_slot B updated
+grep -qxF "layer: slot B's own" "$work/test/updated/B/checks.txt" || fail "the restart after the update replaced slot B's layer with slot A's"
+
+say "slot A again"
+start_slot A rollback <<'RUN'
+bash slot-checks rollback; [[ $(< /home/lifecycle) == kept ]] && echo "home: kept" >> rollback/A/checks.txt
+RUN
+check_slot A rollback
+
+say "removal"
+mount -t vfat -o ro "$esp" "$work/esp"
+python3 "$root/tests/check-removal" "$work/before.json" "$work/esp" "$loop" --remove
+[[ $(sha256sum < "${loop}p1") == "$other" ]] || fail "the other system's partition changed"
+say "install, stops, update, rollback and removal passed"
