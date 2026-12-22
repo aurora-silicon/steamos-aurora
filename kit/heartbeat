@@ -1,15 +1,18 @@
 #!/bin/bash
 # With kit.report=, a sign of life about once a minute, so that whoever watches
 # kit/receive-report can tell a slow step from a Mac that hangs: the step, the
-# seconds since the kit's start, and the megabytes this start has received. It
+# seconds since the kit's start, the megabytes this start has received, and
+# whether it goes without Game Mode because there is no screen (kit/screen). It
 # runs in every system the kit starts (run-report), and whether anybody hears it
 # makes no difference.
 # shellcheck source=lib
 source /run/initramfs/kit/lib
 url=$(argument report)
+no_screen=
+if [[ -e /run/kit-no-screen ]]; then no_screen=/no-screen; fi
 while :; do
   read -r seconds _ < /proc/uptime
   received=0
   for file in /sys/class/net/[^l]*/statistics/rx_bytes; do received=$(( received + $(cat "$file" 2> /dev/null || echo 0) )); done
-  if curl -s -o /dev/null --max-time 10 -d '' "${url%/}/alive/$(< "$kit/step")-$task/${seconds%.*}/$(( received / 1000000 ))"; then sleep 60; else sleep 10; fi
+  if curl -s -o /dev/null --max-time 10 -d '' "${url%/}/alive/$(< "$kit/step")-$task/${seconds%.*}/$(( received / 1000000 ))$no_screen"; then sleep 60; else sleep 10; fi
 done

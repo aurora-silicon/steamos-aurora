@@ -16,6 +16,7 @@ missing=() number=0
     [[ -s /run/udev/rules.d/90-steamos-partsets-$set.rules ]] || { echo "MISSING $set/: it has no rules"; missing+=("$set/"); }
   done
   for rules in /run/udev/rules.d/90-steamos-partsets-*.rules; do
+    before=$number
     while read -r rule; do
       [[ $rule =~ ID_PART_ENTRY_UUID\}==\"([^\"]+)\".*SYMLINK\+=\"disk/by-partsets/([^\"]+)\" ]] || { echo "not understood: $rule"; missing+=("${rules##*/}"); continue; }
       partition=/dev/disk/by-partuuid/${BASH_REMATCH[1]} link=${BASH_REMATCH[2]}
@@ -31,6 +32,7 @@ missing=() number=0
       echo "MISSING $link: $why (${partition##*/})"
       if [[ -e $partition ]]; then udevadm info "$partition"; fi
     done < "$rules"
+    (( number > before )) || { echo "MISSING ${rules##*/}: it names no partition"; missing+=("${rules##*/}"); }
   done
   # The kit's starts share one kernel, and so one boot to the journal.
   since=$(systemctl show --timestamp=unix -P InitRDTimestamp)

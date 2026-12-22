@@ -1,8 +1,8 @@
 [Unit]
 Description=Aurora kit: checks of the installed SteamOS
 ConditionPathExists=/run/initramfs/kit/checks
-Wants=kit-sound-gate.service
-After=kit-sound-gate.service
+Wants=kit-sound-gate.service kit-screen.service
+After=kit-sound-gate.service kit-screen.service
 [Service]
 # Counts as started at once: graphical.target waits for what it wants.
 Type=exec

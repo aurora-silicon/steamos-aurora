@@ -12,6 +12,6 @@ ExecStopPost=/bin/bash /run/initramfs/kit/sound afterwards
 # speakerguardd's first start downloads the speakers' tuning from Apple, for 15
 # minutes at most.
 TimeoutStartSec=35min
-TimeoutStopSec=10min
+TimeoutStopSec=15min
 StandardOutput=journal+console
 StandardError=journal+console

@@ -15,13 +15,13 @@ The kit never starts the internal SSD, and never reads or writes data on it.
 - A udev rule restarts the Mac at once if such a disk appears all the same.
 - The test disk is never searched for: it is the RAM disk the kit made, or the one USB drive whose serial number you give. A USB drive that holds anything is refused.
 - The kit changes nothing about how the Mac starts: no boot policy, no Stage 1, no EFI system partition.
-- The watchdog runs from the first second. A hang restarts the Mac within about a minute, a kernel panic after 10 seconds, and a start that takes longer than 90 minutes is ended.
+- The watchdog runs from the kit's first program on. A hang after that restarts the Mac within about a minute, a kernel panic after 10 seconds, and a start that takes longer than 90 minutes is ended.
 
 ## What keeps it silent
 
 - The kernel refuses the drivers of the Mac's own sound card and of USB sound, like those of internal storage. HDMI and DisplayPort sound is part of the screen's driver and cannot be refused, so such a card can appear, at any time.
 - Whatever card appears, only root can open its devices, and PipeWire ignores it ([72-aurora-kit-silent.rules](run/udev/rules.d/72-aurora-kit-silent.rules)). Steam, games and everything else in the session run as SteamOS's user and have no sound output. Nothing of SteamOS that runs as root is known to play sound, but nothing stops root from it.
-- Before each start of Game Mode, [sound-gate](sound-gate) looks whether that holds. If the user can open any sound device, or PipeWire may use a card, Game Mode does not start and the step fails.
+- Before each start of Game Mode, [sound-gate](sound-gate) looks whether that holds. If the user can open any sound device, or PipeWire may use a card, Game Mode does not start and the test ends.
 - The checks fail if PipeWire has a sound device, the user can open one, or anything plays, after Steam started and again after the games.
 - Every kit masks the units that turn a Mac's speakers on (`speakerguardd-v2`, `aurora-speaker-upgrade`), and the one that connects them with PipeWire, for every user (`speakerguardd-v2-session`). Nothing in the kit unmasks that last one.
 - **There is no kit with `--audio` for now**, one with the Mac's own sound card: `kit/build-kit` refuses to build it, `kit/load` to load it, and its first program to start it. No option lifts that. Its check of the speakers' protection ([sound](sound), [speakers](speakers)) has to be reviewed first, and has run on no Mac.
@@ -37,7 +37,7 @@ At every start of SteamOS, before Game Mode, it goes through steps 1 to 3 of [sp
 
 **What can still open the speakers is speakerguardd's own self-check**, which runs as root. On a Mac whose speakers report voltage and current it sends zeros to them, which powers the amplifiers. Whether that clicks is not known. So steps 2 and 3 run only with `kit.speakers=selfcheck`. Without it, step 1 alone runs, and the result says `not tried: the speakers' protection`. On a Mac without such a report, such as the J773g, nothing opens them. The check does not take that for granted: from before speakerguardd's first start it records every sound device that anybody opens, and fails if one is opened that the self-check has no reason to. It also fails if that record breaks off.
 
-A Mac whose speakers speakerguardd refuses passes, with the reason in the report. If anything else is not as speaker-test.md says, the check stops there and Game Mode does not start. However it ends, also killed or at its time limit, PipeWire and speakerguardd are then stopped and masked. Only after a check that passed can PipeWire start again, for Game Mode, without a sound device.
+A Mac whose speakers speakerguardd refuses passes, with the reason in the report. If anything else is not as speaker-test.md says, the check stops there, Game Mode does not start, and the whole test ends. However it ends, also killed or at its time limit, PipeWire and speakerguardd are then stopped and masked. Only after a check that passed can PipeWire start again, for Game Mode, without a sound device.
 
 [tests/kit-silence](../tests/kit-silence) shows with virtual cards that appear at the wrong moments, and with a card the user can open, that no kit makes a sound. [tests/test-speakers](../tests/test-speakers) runs the check of the speakers with systemd, PipeWire and a virtual card, and stand-ins for speakerguardd: every way it can go and end, and what happens without each of its safeguards. No Mac's card or speakers have been tried.
 
@@ -59,7 +59,7 @@ The Mac needs:
 
 ## Starting it
 
-Download the `kit` artifact of a [Build run](../.github/workflows/build.yml), or build it with `kit/build-kit`, and unpack it on another computer. An artifact loses the programs' permissions: `chmod +x load receive-report`. It has the kernel, the initramfs, the kernel's arguments (`cmdline`), every Mac's device tree (`dtbs/`), the aura that starts them (`aura.bin`), and `load` with `ssd_out.py`, which does that over USB on a Mac whose m1n1 or aura waits for its proxy.
+Download the `kit` artifact of a [Build run](../.github/workflows/build.yml), or build it with `kit/build-kit`, and unpack it on another computer. An artifact loses the programs' permissions: `chmod +x load receive-report hold-stage1`. It has the kernel, the initramfs, the kernel's arguments (`cmdline`), every Mac's device tree (`dtbs/`), the aura that starts them (`aura.bin`), and `load` with `ssd_out.py`, which does that over USB on a Mac whose m1n1 or aura waits for its proxy.
 
 Get the proxy client of the version `aura.bin` has (`grep -ao '##aura_ver##[^[:cntrl:]]*' aura.bin`), here 1.0.0b23.1. Then start `aura.bin` in the place of what waits on the Mac, whatever its version. It lives in RAM and waits for its proxy in turn:
 
@@ -76,6 +76,8 @@ Once the serial device is back, start the kit:
 ```
 
 `load` refuses to start on any other aura: an older one may hand the kernel over in a way it does not know, and newer ones leave starting Linux to the second stage. It checks the kit against its `SHA256SUMS` and hands it to the proxy client's own `tools/linux.py`, with more memory for the initramfs than that takes by default. After `--` it passes `--tty=DEVICE` on to `tools/linux.py`, and refuses its other options, which could replace the kit's arguments. Use no other loader: the device tree has to be changed first, as above, and without all of `cmdline` the kit stops.
+
+[tests/kit-load](../tests/kit-load) does the same with this client and a kit you name, without a Mac: it only keeps a list of what `load` would write where, and checks it. Try that before you take a new kit to a Mac.
 
 Do both without a break. An aura that waits with no computer talking to it restarts the Mac after 178 seconds, and that goes for this one too, until `load` talks to it.
 
@@ -107,15 +109,22 @@ mkdir kit && cp firmware.cpio kit/ && echo kit/firmware.cpio | cpio -o -H newc -
 
 `load` refuses an `initramfs.img` that was changed in any other way.
 
-With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and so does the end result. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
+With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and the end result says so too. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
 
 ## What you see
 
-1. `Aurora kit VERSION, kernel ...` and `storage-guard: no internal storage can be reached`. If it says `AURORA KIT: STOPPED` instead, it tells why, has done nothing, and restarts the Mac after a minute.
+1. `Aurora kit VERSION, kernel ...` and `storage-guard: no internal storage can be reached`. If it says `AURORA KIT: STOPPED` instead, it tells why, has done nothing, and restarts the Mac after [one to four minutes](#with-nobody-at-the-mac).
 2. The SteamOS installer's first boot, as on any Mac: its checks, then the download with a progress bar.
-3. SteamOS starts: Game Mode's welcome screen. The checks run behind it for about four minutes; do not touch the Mac.
+3. SteamOS starts: Game Mode's welcome screen. The checks run behind it for about four minutes; do not touch the Mac. On a Mac [without a screen](#without-a-screen) there is no Game Mode.
 4. With enough memory: the update (Game Mode stays on the screen), a restart into slot B, the same checks and three updates that must be refused, and a restart back into slot A. There another update is cut off while it writes slot B. Slot A must start again by itself, and the next update is cut off at its very end, when slot B is complete but for its three starts. Slot A starts again, an update runs to its end, and slot B starts from it with the same checks. There one more update is refused because slot A is mounted, and then, in the same start, goes through without that.
-5. A text screen with one line per step and `RESULT: PASS` or `RESULT: FAIL (step)`. After ten minutes the Mac restarts. Holding the power button at any time turns it off; the kit is gone then.
+5. A text screen with one line per step and `RESULT: PASS`, `RESULT: FAIL` with every step that failed, such as `FAIL (2. A: checks, 5. A: checks-and-cut)`, or `RESULT: STOPPED` with the reason. After ten minutes the Mac restarts. Holding the power button at any time turns it off; the kit is gone then.
+
+When checks fail, the step gets to its end and the test goes on with the next one: one thing that does not work must not cost all the others. The test ends early only
+
+- when the storage guard refuses, anything could play a sound, or a look at the sound devices finds something or cannot be made (`sound-gate`, and `sound` with `--audio`);
+- when the kernel reports a bug, an oops or a GPU fault (in the words of the GPU's drivers, [gpu-faults](gpu-faults)), or its messages can't be read;
+- when a step left no result, because it hung, was ended after 90 minutes or did not start;
+- when the installation or an update failed, an update was not refused as it must be, or the disk does not start the slot the next step expects.
 
 It takes about an hour with everything, nearly half of that for the download; 25 minutes without the update. These are estimates until the first run on a Mac.
 
@@ -129,7 +138,7 @@ It lives in RAM, so take it off before the Mac restarts, one of these ways:
 
 It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody chose one, and the account's name if someone signed in to Steam. Hardware addresses are taken out. Do not post it in public.
 
-`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (with `--audio` also `sound-card.txt`, and with `kit.speakers=selfcheck` `speakers.txt` and `sound-opened.txt`, every sound device that was opened during the check), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
+`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages (`dmesg.txt`, in `kernel-faults.txt` those that end the test, and in `gpu-words.txt` those of the GPU's drivers with words such as "fault", which a healthy start has too) and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (with `--audio` also `sound-card.txt`, and with `kit.speakers=selfcheck` `speakers.txt` and `sound-opened.txt`, every sound device that was opened during the check), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
 
 `partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so that report comes only with the last archive, on a `KITREPORT` drive, or as a photo of the summary. Do not just start the kit again: the report is what shows why a link was missing.
 
@@ -152,9 +161,41 @@ Start `receive-report` first, then the kit with `kit.report=`. The network must 
 
 `receive-report` keeps the signs of life in `alive.txt`. An archive that ends in `.part` broke off on its way.
 
-Two early stops send nothing: when `storage-guard` refuses, because no driver may be loaded then, and when the kit cannot open its own system. `receive-report` then shows no sign of life at all.
+Before the first boot there is no network, and a stop is only on the screen. So each reason has a time of its own until the Mac restarts, and the computer that started the kit can tell them apart: take the time from the end of `load` until the Mac's serial device is back, less what the Mac needs to start the kernel and to restart.
 
-**Have a computer ready for the Mac when the kit ends, also after a pass.** The Mac restarts then. If it has a Stage 1 that waits for a computer, that restarts the Mac again and again, every 178 seconds, until it gets a proxy request; an open serial port is not enough. Up to 1.0.0b13, aura does not clear the Mac's own count of failed starts on most chips, and after a few of these the Mac stops in recoveryOS.
+| Seconds | Why the kit stopped |
+| --- | --- |
+| less than 60 | no stop: the kernel did not get to the kit, broke (it restarts after 10 seconds), or hung (the watchdog's 30) |
+| 60 | the kernel arguments could not be read |
+| 80 | a kit with `--audio` |
+| 100 | `storage-guard` refused: the Mac's own storage could be reached |
+| 120 | there is no watchdog |
+| 140 | the kit's Boot image does not mount |
+| 160 | the first-boot system does not mount |
+| 180 | no overlay for it |
+| 200 | the kit's own files or mounts are not in it |
+| 220, after the test disk's own time | the test disk could not be made. This one tries to send its reason too, as `0-summary` |
+| `kit.wait` or more | the first boot started, and the summary was on the screen |
+
+**When to reset the Mac.** No watchdog runs from the moment aura starts the kernel until the kit's first program does, so a kernel that hangs there stays. Without any network the kit still ends by itself: at most five minutes until the first boot starts, two minutes in which that waits for a network, and `kit.wait` with the summary on the screen. If one of its programs hangs before the first boot, the watchdog is no longer fed after 15 minutes. So if there was no sign of life, and the Mac's serial device is not back 20 minutes after `load` ended (or `kit.wait` and ten minutes, if that is longer), only a reset from outside helps. That is for whoever looks after that Mac to do, and never sooner: the kit may be writing its report. After a sign of life, a hang restarts the Mac by itself.
+
+**Have a computer ready for the Mac when the kit ends, also after a pass.** The Mac restarts then. If it has a Stage 1 that waits for a computer, that restarts the Mac again and again, every 178 seconds, until it gets a proxy request; an open serial port is not enough. Up to 1.0.0b13, aura does not clear the Mac's own count of failed starts on most chips, and after a few of these the Mac stops in recoveryOS. [hold-stage1](hold-stage1) is that computer's part. Start it on the computer that started the kit, as soon as `load` has ended, and leave it running:
+
+```
+./hold-stage1 aura/proxyclient '/dev/serial/by-id/usb-Aurora_Silicon_aura_uartproxy_*_SERIAL-if00'
+```
+
+SERIAL is the Mac's serial number: other Macs on the same computer must not match. Each time the Mac's Stage 1 comes up, it sends the request that turns the watchdog off, sets the count to 0 and says what it was. It starts nothing on the Mac. Stop it with Ctrl-C before you use another proxy tool; when one opens the device, it ends by itself.
+
+## Without a screen
+
+A Mac mini or Studio may have no screen, or one that is asleep when the Mac starts. It can still run the installation, the first start of each slot, the count of starts, the updates and the way back: SteamOS confirms a start without anybody logged in. Game Mode needs a screen. At every start of SteamOS the kit looks for one before Game Mode ([screen](screen)): an output of the Mac's display controller with something connected. The picture the Mac's firmware leaves behind counts for nothing, since the kernel always calls that one connected.
+
+Without a screen, Game Mode is not started, and none of what needs it is tried: its session, Steam, PipeWire, the panel, `kit.hold`. The storage guard, the GPU's driver, the sound devices and the peripherals are checked as always. The signs of life of these starts and the summary say `no screen: Game Mode was not tried`, and the test can end with `RESULT: PASS, not tried: Game Mode (no screen)`. That is no word on whether Game Mode works.
+
+A kit with `--audio` would check the speakers' protection in the same way, whether there is a screen or not. That check comes before Game Mode and needs neither it nor a screen: it starts a PipeWire of its own for step 3 and ends it again. Nothing starts another one after it then.
+
+With a screen connected, a Game Mode that does not start is a failure. So it is when the display controller is switched on and its driver shows no output, when a Mac with a built-in screen shows nothing on it, and when a screen is connected only after Game Mode was left out.
 
 ## A MacBook's screen and keyboard
 
@@ -173,6 +214,6 @@ Two games have never run on a Mac with this layer: Transport Fever 3 with 4x MSA
 1. Wait until the welcome screen has been there for four minutes, then sign in to Steam. The account is on the test disk only. A RAM disk is gone after the restart; erase a USB drive.
 2. Install Balatro and start it. Play a hand. Quit from its menu.
 3. Install Transport Fever 3. In its settings, choose 4x MSAA, then load a map and move the camera for two minutes. Look for square blocks with wrong colours, which is what the fix is for.
-4. Take a photo of anything wrong. The kit collects the rest when the time is up: the games' logs, crashes and GPU faults, in `games.txt`.
+4. Take a photo of anything wrong. The kit collects the rest when the time is up: the games' logs and crashes in `games.txt`, GPU faults in `kernel-faults.txt`.
 
 To go on before the time is up, `touch /run/kit-continue` as root.

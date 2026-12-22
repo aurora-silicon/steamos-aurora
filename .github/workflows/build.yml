@@ -73,4 +73,5 @@ jobs:
           sudo apt-get update -q > /dev/null
           sudo apt-get install -y -q dosfstools e2fsprogs jq libarchive-tools mtools util-linux cpio inotify-tools > /dev/null
           python3 -B -m unittest discover -s tests
-          sudo tests/test-kit-safeguards
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          tests/test-kit-safeguards

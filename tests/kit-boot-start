@@ -1,0 +1,64 @@
+#!/usr/bin/python3
+"""Start the kit's initramfs as a Mac's kernel does (tests/kit-boot): its /init
+as PID 1 with the kernel's two environment variables, signals and limits as the
+kernel leaves them, the console as its input and output, and nothing mounted, not
+even /proc. Of the machine it runs on, nothing is left below it.
+
+usage: kit-boot-start INITRAMFS_DIR ...     (as PID 1 of namespaces of its own)
+
+INITRAMFS_DIR is a mount. Its kit-boot/ gets the terminals, for kit-boot-mount.
+"""
+import ctypes
+import os
+import resource
+import signal
+import socket
+import sys
+
+MS_BIND, MS_REC, MS_PRIVATE, MNT_DETACH = 0x1000, 0x4000, 0x40000, 2
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def call(name, *arguments):
+    if getattr(libc, name)(*arguments):
+        sys.exit(f'kit-boot-start: {name} {arguments}: {os.strerror(ctypes.get_errno())}')
+
+
+def bind(source, target):
+    call('mount', source.encode(), target.encode(), None, MS_BIND, None)
+
+
+if os.getpid() != 1:
+    sys.exit('kit-boot-start: must run as PID 1')
+terminal = os.ttyname(0)
+os.chdir(sys.argv[1])
+call('mount', None, b'/', None, MS_REC | MS_PRIVATE, None)
+# What an initramfs has from the kernel itself: /dev/console.
+os.makedirs('dev', exist_ok=True)
+open('dev/console', 'w').close()
+bind(terminal, 'dev/console')
+bind(os.path.dirname(terminal), 'kit-boot/terminals')
+with open('kit-boot/terminal', 'w') as number:
+    print(os.path.basename(terminal), file=number)
+
+socket.sethostname('(none)')
+os.setsid()
+os.umask(0o022)
+for number in signal.valid_signals() - {signal.SIGKILL, signal.SIGSTOP}:
+    try:
+        signal.signal(number, signal.SIG_DFL)
+    except (OSError, ValueError):    # one that libc has for itself
+        pass
+signal.pthread_sigmask(signal.SIG_SETMASK, [])
+resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 4096))
+resource.setrlimit(resource.RLIMIT_CORE, (0, resource.RLIM_INFINITY))
+
+# The old root ends up on top of the new one, and goes (pivot_root(2)).
+call('pivot_root', b'.', b'.')
+call('umount2', b'.', MNT_DETACH)
+os.chdir('/')
+console = os.open('/dev/console', os.O_RDWR | os.O_NOCTTY)
+for number in range(3):
+    os.dup2(console, number)
+os.closerange(3, 65536)
+os.execve('/init', ['/init'], {'HOME': '/', 'TERM': 'linux'})

@@ -6,10 +6,31 @@
 # every handover between the systems, the report. It cannot cover what the kit
 # is for: Aurora's kernel, the Mac's drivers and Game Mode.
 #
+# The first program starts as a Mac's kernel starts it (kit-boot-start): alone
+# with the initramfs, nothing mounted, in /dev only what the kernel makes, and a
+# network card that nobody has set up. These differ from a Mac:
+# - The kernel is this machine's: its version, drivers, sysctl settings, and
+#   what it has loaded already. It looks for modules it needs itself in this
+#   machine's own system.
+# - /proc and /sys are the kernel's, with a few files as a Mac has them
+#   (kit-boot-mount). /dev has kit-boot-* besides, the folders this machine has
+#   mounts on (pts, shm, mqueue, hugepages), and a file as the watchdog, which
+#   never restarts anything.
+# - The console is a terminal of this machine's, not the kernel's.
+# - systemd takes this for a container. It loads no modules, and does not hand
+#   over to the kit when a system ends: kit-boot-pid1 does that.
+# tests/kit-network has a kernel, a watchdog and restarts of its own.
+#
 # The kit is told that the machine has the memory of a 24 GB Mac, or it would
 # leave the update out. What the two slots really take shows in memory.log.
 #
-# usage: kit-boot KIT_DIR WORK CACHE [DRIVE]
+# usage: kit-boot [--failed-check|--no-screen] KIT_DIR WORK CACHE [DRIVE]
+#   --failed-check  one check fails in step 2: the test must go on, and say so
+#                   at its end
+#   --no-screen     only the picture the firmware left, as on a Mac mini alone:
+#                   the kit leaves Game Mode out and says so. Without this, the
+#                   machine needs a screen, and Game Mode, which has no GPU
+#                   here, ends and starts again for as long as the system runs
 #   KIT_DIR  kit/build-kit's output
 #   WORK     new directory: console.log, memory.log and the report
 #   CACHE    Valve's files, for tools/valve-mirror
@@ -24,7 +45,12 @@ set -euo pipefail
 trap 'echo "kit-boot failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-(( $# == 3 || $# == 4 )) || { echo "usage: kit-boot KIT_DIR WORK CACHE [DRIVE]" >&2; exit 2; }
+failed_check='' no_screen=''
+case ${1:-} in
+  --failed-check) failed_check=1; shift ;;
+  --no-screen) no_screen=1; shift ;;
+esac
+(( $# == 3 || $# == 4 )) || { echo "usage: kit-boot [--failed-check|--no-screen] KIT_DIR WORK CACHE [DRIVE]" >&2; exit 2; }
 kit=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3") serial=${4:-} drive=
 [[ $(uname -m) == aarch64 && $(id -u) == 0 ]] || { echo "kit-boot: needs root on arm64" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
@@ -38,6 +64,7 @@ if [[ -n $serial ]]; then
   [[ -n $drive ]] || { echo "kit-boot: no USB drive $serial" >&2; exit 2; }
 fi
 mkdir -p "$work"/{initrd,report} "$cache"
+root_only=$work/initrd/kit-boot    # for kit-boot-start and kit-boot-mount
 # This machine's own udev, and its login on the terminal the installer takes:
 # started anew each time that is taken away, it would hang the installer up.
 units=(systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service getty@tty1.service)
@@ -48,6 +75,8 @@ cleanup() {
   [[ -z ${meter:-} ]] || kill "$meter" 2> /dev/null || :
   [[ -z ${lister:-} ]] || kill "$lister" 2> /dev/null || :
   rm -f /dev/kit-boot-partitions
+  if [[ -d /dev/kit-boot-terminals ]]; then rmdir /dev/kit-boot-terminals || :; fi
+  [[ ! -s $work/dev.tar ]] || tar -C /dev --skip-old-files -xf "$work/dev.tar" || :
   docker rm -f kit-net > /dev/null 2>&1 || :
   if mountpoint -q "$work/initrd"; then umount -l "$work/initrd"; fi
   systemctl start "${units[@]}" || :
@@ -82,7 +111,18 @@ steam-notif-daemon.service  always  it needs Game Mode
 steam.service               always  it needs Game Mode
 scx.service                 always  this machine's kernel lacks what the scheduler needs
 UNITS
-sed 's/^MemTotal:.*/MemTotal:       24200000 kB/' /proc/meminfo > "$files/meminfo"
+mv "$work/initrd/usr/bin/mount" "$work/initrd/usr/bin/mount.kit"
+install -m 755 "$root/tests/kit-boot-mount" "$work/initrd/usr/bin/mount"
+mkdir -p "$root_only"/{terminals,sys/block,sys/firmware/devicetree/base/chosen}
+sed 's/^MemTotal:.*/MemTotal:       24200000 kB/' /proc/meminfo > "$root_only/meminfo"
+for name in loop{0..15} zram{0..3}; do ln -s "../devices/virtual/block/$name" "$root_only/sys/block/$name"; done
+if [[ -n $drive ]]; then ln -s "..$(realpath "/sys/block/$drive" | sed 's|^/sys||')" "$root_only/sys/block/$drive"; fi
+printf 'aurora,test\0' > "$root_only/sys/firmware/devicetree/base/compatible"
+printf 'desktop\0' > "$root_only/sys/firmware/devicetree/base/chassis-type"
+if [[ -n $no_screen ]]; then
+  mkdir -p "$root_only/sys/class/drm/card0-Unknown-1"
+  echo connected > "$root_only/sys/class/drm/card0-Unknown-1/status"
+fi
 # A login on /dev/console, which systemd starts only in a container.
 mkdir -p "$files/run/systemd/system"
 ln -s /dev/null "$files/run/systemd/system/console-getty.service"
@@ -100,8 +140,13 @@ Type=oneshot
 ExecStart=/usr/bin/mount --make-rshared /
 UNIT
 ln -s ../kit-boot-mounts.service "$files/run/systemd/system/sysinit.target.wants/"
-echo "$(< "$kit/cmdline") kit.mirror=http://$gateway:$port kit.report=http://$gateway:8099 kit.wait=60${serial:+ kit.disk=usb:$serial}" > "$files/cmdline"
-sed -n 's/.*module_blacklist=\([^ ]*\).*/\1/p' "$files/cmdline" > "$files/cmdline-blacklist"
+if [[ -n $failed_check ]]; then
+  mkdir -p "$files/run/systemd/system/multi-user.target.wants"
+  printf '[Service]\nType=oneshot\nExecStart=/usr/bin/grep -vx 2 /run/initramfs/kit/step\n' > "$files/run/systemd/system/kit-boot-fails.service"
+  ln -s ../kit-boot-fails.service "$files/run/systemd/system/multi-user.target.wants/"
+fi
+echo "$(< "$kit/cmdline") kit.mirror=http://$gateway:$port kit.report=http://$gateway:8099 kit.wait=60${serial:+ kit.disk=usb:$serial}" > "$root_only/cmdline"
+sed -n 's/.*module_blacklist=\([^ ]*\).*/\1/p' "$root_only/cmdline" > "$root_only/module_blacklist"
 # The kit's first program needs a watchdog to open; a file does.
 [[ -e /dev/watchdog ]] || touch /dev/watchdog
 
@@ -117,6 +162,15 @@ done &
 lister=$!
 
 systemctl stop "${units[@]}"
+# What udev and systemd added to this machine's /dev, which the kit mounts too,
+# goes until the end: links, and the folders that had nothing else. (<(...) does
+# not work here from now on either.)
+( cd /dev; find . -xdev -type l -print0 | tar --null -T - -cf "$work/dev.tar" )
+find /dev -xdev -type l -delete
+find /dev -xdev -mindepth 1 -depth -type d -empty -delete 2> /dev/null || :
+[[ ! -e /dev/fd && ! -e /dev/disk ]] || { echo "kit-boot: /dev still has what the kernel does not make" >&2; exit 1; }
+# The card is there, and nobody has set it up.
+nsenter --net="/proc/$netns/ns/net" bash -euc 'ip addr flush dev eth0; ip link set eth0 down; ip link set lo down; ip -br addr'
 mkdir -p /sys/fs/cgroup/kit-boot
 while sleep 20; do
   { date -u +%T; free -m; tail -n +1 /sys/block/zram*/mm_stat; } >> "$work/memory.log" 2>&1
@@ -130,7 +184,7 @@ log=$work/console.log
 holder=$!
 sleep 1
 pid1=$(< "$root/tests/kit-boot-pid1")
-stage=first started=$SECONDS
+start=("$root/tests/kit-boot-start" "$work/initrd") started=$SECONDS
 limit=5400
 # Slower than a disk in RAM, and there is more to write.
 [[ -z $serial ]] || limit=10800
@@ -152,11 +206,11 @@ while :; do
   enter=(unshare --pid --fork --kill-child
     nsenter --mount="/proc/$holder/ns/mnt" --net="/proc/$netns/ns/net" --cgroup="/proc/$holder/ns/cgroup"
     --uts="/proc/$holder/ns/uts" --ipc="/proc/$holder/ns/ipc"
-    bash -c "$pid1" kit-boot-pid1 "$stage" "$work/initrd" "$drive")
+    "${start[@]}")
   # A program that hangs the terminal up sends SIGHUP to unshare, which would
   # take the whole PID namespace with it.
   ( echo "$BASHPID" > /sys/fs/cgroup/kit-boot/cgroup.procs
-    exec script -qefc "trap '' HUP; exec $(printf '%q ' "${enter[@]}")" /dev/null ) >> "$log" 2>&1 < /dev/null &
+    exec script -qefc "terminal=\$(tty); trap '' HUP; exec $(printf '%q ' "${enter[@]}") \"\${terminal##*/}\"" /dev/null ) >> "$log" 2>&1 < /dev/null &
   runner=$!
   while kill -0 "$runner" 2> /dev/null; do
     if grep -aq '^RESULT: ' "$log"; then break 2; fi
@@ -174,7 +228,7 @@ while :; do
   done
   echo "-- PID 1 ended; the next start" >> "$log"
   (( SECONDS - started > 3 )) || { echo "kit-boot: the kit ends at once" >&2; break; }
-  stage=next started=$SECONDS
+  start=(env -i --default-signal HOME=/ TERM=linux setsid bash -c "$pid1" kit-boot-pid1) started=$SECONDS
 done
 # With the summary on its screen the kit sends everything once more, by itself.
 for _ in $(seq 50); do [[ -z $(find "$work/report" -name '*-summary.tar.gz') ]] || break; sleep 1; done
@@ -182,16 +236,20 @@ sleep 1
 tail -c 6000 "$log" | tr -d '\r'
 ls -l "$work/report"
 # Every step, each passed: a run that ended early may have failed nothing.
-cat > "$work/expected.txt" <<'STEPS'
+checked=PASS result=PASS
+[[ -z $no_screen ]] || checked='PASS, not tried: Game Mode (no screen)' result=$checked
+second=$checked
+[[ -z $failed_check ]] || second='FAIL: kit-boot-fails.service failed (failed-units.txt)' result='FAIL (2. A: checks)'
+cat > "$work/expected.txt" <<STEPS
 1. firstboot: install        PASS
-2. A: checks                 PASS
+2. A: checks                 $second
 3. A: update                 PASS
-4. B: checks-and-back        PASS
-5. A: checks-and-cut         PASS
+4. B: checks-and-back        $checked
+5. A: checks-and-cut         $checked
 6. A: cut-before-starts      PASS
 7. A: update                 PASS
-8. B: checks-after-cuts      PASS
-RESULT: PASS
+8. B: checks-after-cuts      $checked
+RESULT: $result
 STEPS
 tr -d '\r' < "$log" | sed -n '/^1\. firstboot: /,/^RESULT: /p' > "$work/steps.txt"
 # The drive is there from the start here. On a Mac, udev has to load the drivers
@@ -202,4 +260,16 @@ last=$(find "$work/report" -name '*-8-summary.tar.gz')
 [[ -n $last ]] || { echo "kit-boot: FAIL: the last report did not arrive" >&2; exit 1; }
 tar -xOf "$last" ./8-checks-after-cuts/next-start.txt | grep '^the disk starts A,' \
   || { echo "kit-boot: FAIL: the last report does not say what the disk starts" >&2; exit 1; }
-echo "kit-boot: the kit ran all of its steps"
+# Without a screen the first sign of life in step 2 says so, the summary too, and
+# no session has started. With one, it has, and it was no reason to stop.
+words='no screen: Game Mode was not tried'
+tar -xOf "$last" ./2-checks/journal.txt > "$work/journal-2.txt"
+sessions=$(grep -c 'Started Session .* of User steamos' "$work/journal-2.txt" || :)
+if [[ -n $no_screen ]]; then
+  { tar -xOf "$last" ./summary.txt | grep -qx "$words" && grep -m 1 'alive: step 2-' "$work/report/alive.txt" | grep -q "; $words\$" \
+    && ! grep -q 'sddm\[' "$work/journal-2.txt"; } || { echo "kit-boot: FAIL: it does not say that there is no screen, or Game Mode started" >&2; exit 1; }
+else
+  { grep -q 'sddm\[' "$work/journal-2.txt" && ! tar -xOf "$last" ./summary.txt | grep -q "$words"; } \
+    || { echo "kit-boot: FAIL: Game Mode did not start on a machine with a screen" >&2; exit 1; }
+fi
+echo "kit-boot: the kit ran all of its steps ($sessions sessions in step 2)"

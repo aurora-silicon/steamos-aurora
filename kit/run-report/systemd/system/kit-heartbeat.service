@@ -1,5 +1,7 @@
 [Unit]
 Description=Aurora kit: a sign of life once a minute
+# The first one in a start already says when there is no screen.
+After=kit-screen.service
 [Service]
 # Never a failed unit, which would fail the step.
 ExecStart=-/bin/bash /run/initramfs/kit/heartbeat

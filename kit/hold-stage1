@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Keep a Mac whose Stage 1 waits for a computer from restarting again and again,
+after the kit has ended (kit/README.md). Start this on the computer that started
+the kit, as soon as load has ended.
+
+Each time the Mac's serial device comes back, this talks to its aura once, as
+every proxy tool does when it starts. That turns off the watchdog that would
+restart the Mac after 178 seconds, and nothing in that stage turns it on again.
+It also sets the Mac's own count of failed starts to 0, which would end in
+recoveryOS. Nothing is loaded or started, and the Mac's storage is not touched.
+
+It ends when it is told to (Ctrl-C, SIGTERM), after a request that is running,
+or when another program opens the device: the Mac is that one's then. Stop it
+before you start one, because two programs that talk at once disturb each other.
+
+usage: hold-stage1 PROXYCLIENT [DEVICE]
+  PROXYCLIENT  the proxyclient directory of aura's source, as for load
+  DEVICE       the serial device (AURADEVICE). In quotes, * may stand for what
+               changes, such as aura's version in a name in /dev/serial/by-id.
+               With several Macs on this computer the name has to have the Mac's
+               serial number: ttyACM0 may be another Mac after a restart
+"""
+import glob
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+LIMIT = float(os.environ.get('HOLD_LIMIT', 60))    # seconds, for one request
+NOT_CLEARED = 3
+
+
+def say(line):
+    print(datetime.now().strftime('%H:%M:%S'), line, flush=True)
+
+
+def request(client):
+    """In a process of its own: a proxy client that hangs can be ended."""
+    sys.path.insert(0, client)
+    from aura.hw.pmu import PMU
+    original, cleared = PMU.reset_panic_counter, []
+
+    def clear(pmu):
+        try:
+            if pmu.bus_type != 'spmi':
+                original(pmu)    # which says so if it knows no count there
+                print('the count of failed starts: set to 0, not read back')
+            else:
+                address = pmu.node.info_leg__scrpad[0] + 2
+                before = pmu.spmi.read8(pmu.reg, address)
+                original(pmu)
+                after = pmu.spmi.read8(pmu.reg, address)
+                print(f'the count of failed starts: was {before}, is {after}')
+                if after:
+                    return
+            cleared.append(True)
+        except Exception as error:    # the Mac is held all the same
+            print(f'the count of failed starts: {type(error).__name__}: {error}')
+    PMU.reset_panic_counter = clear
+    from aura.setup import iface, u    # talks to the Mac, and calls clear
+    if not cleared:
+        clear(PMU(u))
+    iface.nop()
+    sys.exit(0 if cleared else NOT_CLEARED)
+
+
+def there(pattern):
+    """The device now: its path, and what is new when it was away."""
+    found = {os.path.realpath(name) for name in glob.glob(pattern)}
+    if len(found) > 1:
+        return 'several', None
+    try:
+        path = found.pop()
+        return path, (path, os.stat(path).st_ino)
+    except (KeyError, FileNotFoundError):
+        return None, None
+
+
+def users(path):
+    """The programs that have it open, as far as this user may see."""
+    found = []
+    for link in glob.iglob('/proc/[0-9]*/fd/*'):
+        try:
+            if os.readlink(link) == path:
+                found.append(link.split('/')[2])
+        except OSError:
+            continue
+    return found
+
+
+def main():
+    if len(sys.argv) not in (2, 3) or sys.argv[1].startswith('-'):
+        sys.exit(__doc__)
+    client = Path(sys.argv[1]).resolve()
+    pattern = sys.argv[2] if len(sys.argv) == 3 else os.environ.get('AURADEVICE')
+    if not pattern:
+        sys.exit('hold-stage1: which serial device? (AURADEVICE)')
+    if not (client / 'aura/setup.py').is_file():
+        sys.exit(f"hold-stage1: {client} is not aura's proxyclient directory")
+    ending = []
+    for number in signal.SIGINT, signal.SIGTERM:
+        signal.signal(number, lambda *_: ending.append(True))
+
+    # A device that is in use now is the kit's, from before the Mac's restart.
+    path, held = there(pattern)
+    if path == 'several':
+        sys.exit(f'hold-stage1: several devices match {pattern}')
+    if held and not users(path):
+        held = None
+    say(f'waiting for {pattern}' + (', which another program has now' if held else ''))
+    failed, last, mine = 0, path, False
+    while not ending:
+        path, now = there(pattern)
+        if path != last and path in ('several', None):
+            say('several devices match: touching none' if path else 'the Mac is gone')
+        last = path
+        if now is None:
+            failed, held, mine = 0, None, False
+        elif now != held:
+            if other := users(path):
+                say(f'another program has {path} (process {other[0]}): the Mac is in its hands')
+                return
+            if not failed:
+                say(f'the Mac is there: {path}')
+            status = None
+            # In a session of its own, Ctrl-C does not reach it.
+            process = subprocess.Popen([sys.executable, '-B', __file__, '--request', client], start_new_session=True, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, 'AURADEVICE': path}, text=True, errors='replace')
+            try:
+                output, _ = process.communicate(timeout=LIMIT)
+                status = process.returncode
+            except subprocess.TimeoutExpired:
+                process.kill()
+                output, _ = process.communicate()
+            for line in output.splitlines()[-8 if status else 0:]:
+                say(f'  {line}')
+            failed = failed + 1 if status else 0
+            if status == 0 or (status == NOT_CLEARED and failed > 2):
+                say('held: it waits without a watchdog' + (', BUT ITS COUNT OF FAILED STARTS IS NOT 0' if status else ''))
+                held, failed, mine = now, 0, True
+            else:
+                say('no answer in time, once more' if status is None else f'that did not work (exit status {status}), once more')
+        elif mine and (other := users(path)):
+            say(f'another program has opened {path} (process {other[0]}): the Mac is in its hands')
+            return
+        time.sleep(1)
+    say('ended')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--request']:
+        request(sys.argv[2])
+    main()

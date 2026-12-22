@@ -1,0 +1,210 @@
+#!/usr/bin/python3
+"""kit/load and kit/hold-stage1 with aura's own proxy client, against a Mac that is
+only a list of what is in its memory: does everything get to where Linux and aura
+look for it, and does the count of failed starts become 0?
+
+tests/test_kit_load.py has a stand-in for the client. Here it is the real one,
+its loader (tools/linux.py) and its heap among it, which refuses sizes the
+stand-in once took. Only the serial line and the Mac behind it are made up: a
+write outside of what the client has allocated fails, and so does anything that
+has to do with the Mac's SSD.
+
+usage: kit-load PROXYCLIENT [KIT_DIR]
+  PROXYCLIENT  of aura's source, of the version kit/README.md names
+  KIT_DIR      a kit from kit/build-kit, to load that one with its real sizes too
+
+Needs the client's Python packages, pyserial and construct.
+"""
+import hashlib
+import re
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(ROOT / 'kit'), str(ROOT / 'tests')]
+RAM, SIZE = 0x10000000000, 16 << 30
+BASE, ARGS, HEAP = RAM + 0x1374000, RAM + 0xf1ac000, RAM + 0x101b0000
+REPORT = 'kit.report=http://192.0.2.1:8099'
+
+
+def inside(client, kit=None, dtb=None):
+    """One start of the kit, or one request of hold-stage1, in a process of its own."""
+    sys.path.insert(0, str(client))
+    import aura.hw.pmu
+    import aura.proxyutils
+    from aura import malloc, proxy
+    import ssd_out
+    aura_bin, kernel, initramfs = ((kit / name).read_bytes() if kit else b'' for name in ('aura.bin', 'vmlinuz', 'initramfs.img'))
+    names = {value: name for name, value in vars(proxy.AuraProxy).items() if name.startswith('P_') and isinstance(value, int)}
+    written, calls, heaps, limit = {}, [], [], [0]
+
+    def text(address):
+        return written[address].rstrip(b'\0').decode()
+
+    def allocated(address, end):
+        at = heaps[-1].offset
+        for blocks, used in heaps[-1].blocks:
+            if at <= address and end <= at + blocks * heaps[-1].block:
+                return used
+            at += blocks * heaps[-1].block
+
+    class Heap(malloc.Heap):
+        def __init__(self, *arguments):
+            super().__init__(*arguments)
+            heaps.append(self)
+
+        def free(self, address):
+            super().free(address)
+            for at in [at for at in written if not allocated(at, at + 1)]:
+                del written[at]
+
+    class Mac(proxy.UartInterface):
+        def __init__(self, *_, **__):
+            self.dev, self.tty_enable, self.handlers, self.enabled_features = types.SimpleNamespace(timeout=3, baudrate=115200), True, {}, proxy.Feature(0)
+
+        def nop(self):
+            pass
+
+        def ttymode(self, dev=None):
+            calls.append('console')
+
+        def writemem(self, address, data, progress=False):
+            end = address + len(data)
+            assert limit[0] and limit[0] <= address and end <= RAM + SIZE, f'{len(data)} bytes to {address:#x}, outside of the memory for them'
+            assert allocated(address, end), f'{len(data)} bytes to {address:#x} are more than was allocated there'
+            written[address] = bytes(data)
+
+        def readmem(self, address, size):
+            if BASE <= address < BASE + len(aura_bin):
+                return aura_bin[address - BASE:][:size]
+            for at, there in written.items():
+                if at <= address and address + size <= at + len(there):
+                    return there[address - at:][:size]
+            raise AssertionError(f'{size} bytes from {address:#x}, which nobody wrote')
+
+        def readstruct(self, address, kind):
+            if address == RAM:
+                return types.SimpleNamespace(apple_sysregs_unlocked=False)
+            assert address == ARGS
+            return types.SimpleNamespace(top_of_kernel_data=RAM + 0xf1b0000, phys_base=BASE, virt_base=0xfffffe0027374000, devtree=0xfffffe00299b8000,
+                                         devtree_size=0x70000, video=types.SimpleNamespace(base=RAM + SIZE))
+
+        def proxyreq(self, request, **_):
+            number, *words = struct.unpack('<7Q', request)
+            name = names[number]
+            calls.append(name)
+            assert not re.search('NVME|SART|PCIE', name), f'{name}: the kit needs nothing of the SSD'
+            value = {'P_GET_BASE': BASE, 'P_GET_CPU_FEATURES': RAM, 'P_GET_BOOTARGS': ARGS, 'P_HEAPBLOCK_ALLOC': HEAP, 'P_IODEV_WHOAMI': 4}.get(name, 0)
+            if name == 'P_READ8' and words[0] == ARGS:
+                value = 3    # the revision of the Mac's boot arguments
+            elif name == 'P_HEAPBLOCK_SET_LIMIT':
+                limit[0] = words[0]
+            elif name == 'P_KBOOT_SET_CHOSEN':
+                assert text(words[0]) == 'bootargs'
+                assert text(words[1]) == f'{(kit / "cmdline").read_text().strip()} {REPORT}', text(words[1])
+                calls.append('arguments')
+            elif name == 'P_KBOOT_SET_INITRD':
+                assert not words[0] % 0x10000 and words[1] == len(initramfs) and written[words[0]] == initramfs
+            elif name == 'P_KBOOT_PREPARE_DT':
+                assert not ssd_out.problems(written[words[0]])
+            elif name == 'P_KBOOT_BOOT':
+                assert not words[0] % (2 << 20) and written[words[0]] == kernel
+            return struct.pack('<QqQ', number, 0, value)
+
+    proxy.UartInterface, aura.proxyutils.Heap = Mac, Heap
+    counts = {(0xe, 0xf802): 7}
+
+    class Bus(aura.hw.pmu.SPMI):
+        def __init__(self):
+            assert callable(super().read8) and callable(super().write8)
+
+        def read8(self, device, register):
+            return counts[device, register]
+
+        def write8(self, device, register, value):
+            assert (device, register) in counts
+            counts[device, register] = value
+
+    def find_pmu(self, u):
+        self.bus_type, self.primary, self.reg, self.spmi = 'spmi', True, 0xe, Bus()
+        self.node = types.SimpleNamespace(info_leg__scrpad=[0xf800])
+
+    aura.hw.pmu.PMU.__init__ = find_pmu
+    if not kit:
+        sys.argv = [str(ROOT / 'kit/hold-stage1'), '--request', str(client)]
+        try:
+            runpy.run_path(sys.argv[0], run_name='__main__')
+        except SystemExit as end:
+            assert not end.code, f'exit status {end.code}'
+        assert set(counts.values()) == {0}, counts
+        assert not [name for name in calls if re.search('KBOOT|CALL|EXIT|REBOOT', name)], ' '.join(calls)
+        return
+    sys.argv = [str(ROOT / 'kit/load'), str(client), str(kit), dtb, REPORT]
+    runpy.run_path(sys.argv[0], run_name='__main__')
+    assert set(counts.values()) == {0}, counts
+    # In this order, whatever comes between.
+    order = ['P_GET_BASE', 'P_WDT_DISABLE', 'arguments', 'P_KBOOT_SET_INITRD', 'P_KBOOT_PREPARE_DT', 'P_KBOOT_BOOT', 'console']
+    rest = iter(calls)
+    missing = [one for one in order if one not in rest]
+    assert not missing, f'no {missing[0]} in its place: {" ".join(calls)}'
+    assert calls[-1] == 'console'
+
+
+def small_kit(kit, size, version):
+    from test_kit_load import device_tree
+    (kit / 'dtbs').mkdir(parents=True)
+    files = {'vmlinuz': b'kernel' * 5000, 'initramfs.img': b'initrd'[:size] * (size // 6) + b'x' * (size % 6), 'cmdline': (ROOT / 'kit/cmdline').read_bytes(),
+             'aura.bin': b'code' * 5 + b'##aura_ver##' + version.encode() + b'\0data', 'dtbs/mac.dtb': device_tree()}
+    # One line, as kit/build-kit writes it.
+    files['cmdline'] = ' '.join(line for line in files['cmdline'].decode().replace(',@AUDIO@', '').splitlines() if not line.startswith('#')).encode()
+    sums = ''
+    for name, data in files.items():
+        (kit / name).write_bytes(data)
+        sums += f'{hashlib.sha256(data).hexdigest()}  {name}\n'
+    (kit / 'SHA256SUMS').write_text(sums)
+
+
+def main():
+    if len(sys.argv) not in (2, 3):
+        sys.exit(__doc__)
+    client = Path(sys.argv[1]).resolve()
+    version = re.search(r'git clone -b v(\S+) https://github.com/aurora-silicon/aura', (ROOT / 'kit/README.md').read_text())[1]
+    failed = 0
+
+    def start(name, *what):
+        nonlocal failed
+        done = subprocess.run([sys.executable, '-B', __file__, '--inside', client, *what], capture_output=True, text=True)
+        print(f'{"FAIL" if done.returncode else "ok  "}  {name}')
+        if done.returncode:
+            failed += 1
+            print('\n'.join(f'        {line}' for line in (done.stdout + done.stderr).splitlines()[-25:]))
+    with tempfile.TemporaryDirectory() as directory:
+        for size in 1, 44, 64, 0x4000 - 1, 0x4000, 0x4000 + 1, 0x4000 * 9 + 100:
+            kit = Path(directory) / str(size)
+            small_kit(kit, size, version)
+            start(f'load: an initramfs of {size} bytes', kit, 'mac.dtb')
+    if len(sys.argv) == 3:
+        kit = Path(sys.argv[2]).resolve()
+        there = re.search(rb'##aura_ver##([!-~]+)\0', (kit / 'aura.bin').read_bytes())[1].decode()
+        if there.removeprefix('v') != version:
+            print(f"FAIL  the kit has aura {there}, but kit/README.md names the client of {version}")
+            failed += 1
+        for dtb in 't8132-j773g.dtb', 't6030-j516s.dtb':
+            start(f'load: the kit itself, {(kit / "initramfs.img").stat().st_size >> 20} MiB, with {dtb}', kit, dtb)
+    start('hold-stage1: the count of failed starts')
+    if failed:
+        sys.exit(f'kit-load: FAIL: {failed}')
+    print(f'kit-load: with the client of {version}, load and hold-stage1 do what they should')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--inside']:
+        inside(Path(sys.argv[2]), *map(Path, sys.argv[3:4]), *sys.argv[4:])
+    else:
+        main()

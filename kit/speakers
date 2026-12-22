@@ -35,17 +35,17 @@ up_to() { # MARK
   return 1
 }
 look() { # WHAT: the speakers' PCMs are closed, and nobody opened one since the last look
-  within 60 settled || stop "$1: $guard does not end"
-  [[ $decided == inactive ]] || stop "$1: $guard failed ($(said "$guard"))"
-  closed || stop "$1: the speakers' PCMs are not closed"
+  within 60 settled || quit "$1: $guard does not end"
+  [[ $decided == inactive ]] || quit "$1: $guard failed ($(said "$guard"))"
+  closed || quit "$1: the speakers' PCMs are not closed"
   closed_to_user
   (( ${#failures[@]} == 0 )) || exit 1
-  recorded || stop "$1: the record of opened sound devices has ended"
+  recorded || quit "$1: the record of opened sound devices has ended"
   if (( ${#opened[@]} )); then
     # Only speakerguardd's self-check may, and only where it reads the speakers'
     # voltage and current. Its own record says so: "derived".
     [[ $step == 2 && $(jq -r .method /var/lib/speakerguardd/selfcheck.json 2> /dev/null) == derived && " ${opened[*]}" =~ ^(\ pcmC[0-9]+D(1p|2c))+$ ]] \
-      || stop "$1: something opened $(printf '%s\n' "${opened[@]}" | sort -u | paste -sd' ')"
+      || quit "$1: something opened $(printf '%s\n' "${opened[@]}" | sort -u | paste -sd' ')"
     note "$1: the self-check opened the speakers' PCM or its sense PCM, ${#opened[@]} times"
   fi
   pass "$1: the speakers' PCMs are closed"
@@ -57,56 +57,56 @@ step_2() {
   within 10 grep -qs established "$out/sound-watch.txt"
   look "before speakerguardd"
   # aurora-speaker-upgrade starts after it.
-  within 120 systemctl is-active --quiet multi-user.target || stop "SteamOS does not get to multi-user.target"
+  within 120 systemctl is-active --quiet multi-user.target || quit "SteamOS does not get to multi-user.target"
 
   rm "/run/systemd/system/$speakerguardd" "/run/systemd/system/$upgrade"
   systemctl daemon-reload
-  [[ $(state "$upgrade" LoadState) == loaded && $(state "$speakerguardd" LoadState) == loaded ]] || stop "there is no speakerguardd to start"
-  systemctl start "$upgrade" || stop "$upgrade failed: $(said "$upgrade")"
-  (( $(state "$upgrade" ExecMainStatus) < 2 )) || stop "$upgrade could not run: $(said "$upgrade")"
+  [[ $(state "$upgrade" LoadState) == loaded && $(state "$speakerguardd" LoadState) == loaded ]] || quit "there is no speakerguardd to start"
+  systemctl start "$upgrade" || quit "$upgrade failed: $(said "$upgrade")"
+  (( $(state "$upgrade" ExecMainStatus) < 2 )) || quit "$upgrade could not run: $(said "$upgrade")"
   # Where it had nothing to do because an earlier start did it, it leaves this to
   # the unit's own start.
   switched=$(aurora-speaker-upgrade status | jq -r .switched)
-  [[ $switched == @(true|false) ]] || stop "$upgrade does not say how it ended"
+  [[ $switched == @(true|false) ]] || quit "$upgrade does not say how it ended"
   if [[ $switched == true ]]; then
     systemctl start "$speakerguardd"
-    within 60 protected || stop "speakerguardd does not get ready: $(said "$speakerguardd")"
+    within 60 protected || quit "speakerguardd does not get ready: $(said "$speakerguardd")"
   elif [[ $(state "$speakerguardd" Result) != @(success|exec-condition) ]]; then
-    stop "speakerguardd does not get ready: $(said "$upgrade")"
+    quit "speakerguardd does not get ready: $(said "$upgrade")"
   else
     refused=$(said "$upgrade")
-    [[ -n $refused ]] || stop "speakerguardd does not run, and there is no reason"
-    within 60 no_graph || stop "speakerguardd refuses this Mac's speakers, and its graph is there"
+    [[ -n $refused ]] || quit "speakerguardd does not run, and there is no reason"
+    within 60 no_graph || quit "speakerguardd refuses this Mac's speakers, and its graph is there"
     look "speakerguardd refuses this Mac's speakers ($refused)"
     return
   fi
   look "speakerguardd runs"
 
   before=$(state "$speakerguardd" InvocationID)
-  [[ -n $before ]] && systemctl kill --kill-whom=main --signal=KILL "$speakerguardd" || stop "speakerguardd could not be killed"
+  [[ -n $before ]] && systemctl kill --kill-whom=main --signal=KILL "$speakerguardd" || quit "speakerguardd could not be killed"
   again() { local now; now=$(state "$speakerguardd" InvocationID); protected && [[ -n $now && $now != "$before" ]]; }
-  within 30 again || stop "speakerguardd killed: it does not come back"
+  within 30 again || quit "speakerguardd killed: it does not come back"
   look "speakerguardd killed, and back"
 
   systemctl stop "$speakerguardd"
-  within 60 no_graph || stop "speakerguardd stopped: its graph stays"
+  within 60 no_graph || quit "speakerguardd stopped: its graph stays"
   look "speakerguardd stopped"
   systemctl start "$speakerguardd"
-  within 60 protected || stop "speakerguardd started again: it does not come back"
+  within 60 protected || quit "speakerguardd started again: it does not come back"
   look "speakerguardd started again"
 
   mkdir -p "${failing%/*}"
   printf '[Service]\nExecStart=\nExecStart=/usr/bin/false\n' > "$failing"
   systemctl daemon-reload
   systemctl restart "$speakerguardd"
-  within 180 no_graph || stop "speakerguardd fails for good: its graph stays"
+  within 180 no_graph || quit "speakerguardd fails for good: its graph stays"
   look "speakerguardd fails for good"
-  no_graph || stop "speakerguardd fails for good: its graph came back"
+  no_graph || quit "speakerguardd fails for good: its graph came back"
   rm "$failing"
   systemctl daemon-reload
   systemctl reset-failed "$speakerguardd"
   systemctl restart "$speakerguardd"
-  within 60 protected || stop "speakerguardd repaired: it does not come back"
+  within 60 protected || quit "speakerguardd repaired: it does not come back"
   look "speakerguardd repaired"
 }
 
@@ -122,8 +122,8 @@ zeros_arrive() { as_user pw-link -l | grep -A 1 "^$name:" | grep -q 'pw-cat:'; }
 leads_nowhere() { # WHAT
   silent
   (( ${#failures[@]} == 0 )) || exit 1
-  no_amplifiers || stop "$1: PipeWire has the amplifiers' node, or does not say"
-  none_runs -f speakerguardd-session || stop "$1: what connects the amplifiers runs"
+  no_amplifiers || quit "$1: PipeWire has the amplifiers' node, or does not say"
+  none_runs -f speakerguardd-session || quit "$1: what connects the amplifiers runs"
 }
 
 step_3() {
@@ -131,14 +131,14 @@ step_3() {
   step=3
   systemctl start user@1000.service
   # Asked of the user's own systemd, for which files in the home folder count too.
-  [[ $(as_user systemctl --user show -P LoadState "$session") == masked ]] || stop "$session is not masked"
+  [[ $(as_user systemctl --user show -P LoadState "$session") == masked ]] || quit "$session is not masked"
   # Right before anything can start PipeWire, which opens what it can.
   closed_to_user
   (( ${#failures[@]} == 0 )) || exit 1
   for unit in "${pipewire[@]}"; do rm "/run/systemd/user/$unit"; done
   as_user systemctl --user daemon-reload
-  as_user systemctl --user start pipewire.service wireplumber.service || stop "PipeWire does not start"
-  within 60 output || stop "PipeWire does not list the speakers' output"
+  as_user systemctl --user start pipewire.service wireplumber.service || quit "PipeWire does not start"
+  within 60 output || quit "PipeWire does not list the speakers' output"
   # The volumes in it are only for the reader.
   { as_user wpctl status; as_user pw-link -l; as_user pw-dump; } > "$out/speakers.txt" 2>&1
   leads_nowhere "PipeWire lists $name"
@@ -146,15 +146,15 @@ step_3() {
 
   head -c 1920000 /dev/zero | as_user timeout 60 pw-cat --playback --raw --target "$name" - &
   player=$!
-  within 10 zeros_arrive || stop "zeros do not get to $name"
+  within 10 zeros_arrive || quit "zeros do not get to $name"
   leads_nowhere "zeros into $name"
   look "zeros into $name"
-  wait "$player" || stop "zeros into $name: pw-cat failed"
+  wait "$player" || quit "zeros into $name: pw-cat failed"
   look "after the zeros"
 
   systemctl stop "$speakerguardd"
-  within 60 no_output || stop "speakerguardd stopped: PipeWire still has its outputs"
+  within 60 no_output || quit "speakerguardd stopped: PipeWire still has its outputs"
   look "speakerguardd stopped, with PipeWire"
-  no_output || stop "speakerguardd stopped: its outputs came back"
+  no_output || quit "speakerguardd stopped: its outputs came back"
   leads_nowhere "speakerguardd stopped, with PipeWire"
 }
