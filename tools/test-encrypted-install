@@ -26,18 +26,17 @@ repo = Path(__file__).resolve().parent.parent
 PASSWORD = 'Correct horse 42'
 SECOND = 'battery Staple 43'
 MARKER = 'home-marker-5f0c'
-passed = []
+passed, failed = [], []
 
 
 def step(text):
     print(f'\n== {text}  [{time.strftime("%H:%M:%S")}]', flush=True)
 
 
-def check(condition, text):
-    print(('ok    ' if condition else 'FAIL  ') + text, flush=True)
-    if not condition:
-        raise SystemExit(f'test-encrypted-install: {text}')
-    passed.append(text)
+def check(good, text):
+    """Goes on after a failure, so one run shows them all."""
+    print(f'{"ok  " if good else "FAIL"}  {text}', flush=True)
+    (passed if good else failed).append(text)
 
 
 def run(*command, **options):
@@ -403,7 +402,9 @@ def choose_password(console, process):
     console.type(PASSWORD + '\r')
     console.wait('I wrote it down', process)
     key = re.search(r'(?:[A-HJ-NP-Z2-9]{4}-){5}[A-HJ-NP-Z2-9]{4}', console.text())
-    check(key, 'the recovery key is on the screen')
+    if not key:
+        raise SystemExit(f'no recovery key on the screen: {console.text()}')
+    check(True, 'the recovery key is on the screen')
     console.type('\r')  # Not yet, the default
     time.sleep(1)
     console.wait(key.group(), process)
@@ -559,4 +560,6 @@ step('No secret on the raw disk')
 found = scan({PASSWORD, SECOND, recovery, bare, bare.lower(), MARKER})
 check(not found, 'no password, recovery key or home file is readable on the disk')
 drop_disk()
+if failed:
+    raise SystemExit(f'\ntest-encrypted-install: {len(failed)} of {len(passed) + len(failed)} checks failed: {"; ".join(failed)}')
 print(f'\ntest-encrypted-install: passed, {len(passed)} checks')
