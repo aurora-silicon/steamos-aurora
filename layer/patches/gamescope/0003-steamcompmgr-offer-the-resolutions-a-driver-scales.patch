@@ -1,6 +1,6 @@
-From ad1894217c25b5afd6b20499da0b4f17acd6fe5d Mon Sep 17 00:00:00 2001
+From dd6be3335b91ee844f59f5ff10b02e06e82dd4ca Mon Sep 17 00:00:00 2001
 From: DjDeveloperr <hey@djdev.me>
-Date: Tue, 22 Dec 2026 06:44:00 -0500
+Date: Tue, 22 Dec 2026 07:22:34 -0500
 Subject: [PATCH] steamcompmgr: offer the resolutions a driver scales to an
  internal panel
 
@@ -18,18 +18,18 @@ one resolution, or none that fits, is handled as before.
 
 A mode the driver refuses is normally chosen again and again, as it is the
 saved one. An internal panel may be the only screen, with no way left to
-choose another mode, so go back to its preferred mode.
+choose another mode, so go back to its preferred mode and log that.
 
 Signed-off-by: DjDeveloperr <hey@djdev.me>
 ---
- src/Backends/DRMBackend.cpp | 26 +++++++++++++++++
+ src/Backends/DRMBackend.cpp | 32 +++++++++++++++++++++
  src/internal_panel_modes.h  | 56 +++++++++++++++++++++++++++++++++++++
  src/steamcompmgr.cpp        | 38 ++++++++++++++-----------
- 3 files changed, 103 insertions(+), 17 deletions(-)
+ 3 files changed, 109 insertions(+), 17 deletions(-)
  create mode 100644 src/internal_panel_modes.h
 
 diff --git a/src/Backends/DRMBackend.cpp b/src/Backends/DRMBackend.cpp
-index 6ce6c03a..72556392 100644
+index 6ce6c03a..473df558 100644
 --- a/src/Backends/DRMBackend.cpp
 +++ b/src/Backends/DRMBackend.cpp
 @@ -40,6 +40,7 @@
@@ -70,18 +70,24 @@ index 6ce6c03a..72556392 100644
  	if (!mode) {
  		mode = find_mode(best->GetModeConnector(), 0, 0, 0);
  	}
-@@ -5554,6 +5571,15 @@ namespace gamescope
+@@ -5554,6 +5571,21 @@ namespace gamescope
  					// Some intense connector hotplugging could be occuring and the
  					// connector could become destroyed before we had a chance to use it
  					// as we hadn't reffed it in a commit yet.
 +					//
 +					// Or the driver refuses the mode. An internal panel may be the only
 +					// screen there is, so go back to its preferred mode, not the saved one.
-+					if ( g_DRM.needs_modeset && drm_get_screen_type( &g_DRM ) == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL )
++					if ( g_DRM.needs_modeset && g_DRM.pConnector && drm_get_screen_type( &g_DRM ) == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL )
 +					{
 +						const drmModeModeInfo &refused = g_DRM.current.mode_id->View<drmModeModeInfo>();
-+						g_DRM.refused_width = refused.hdisplay;
-+						g_DRM.refused_height = refused.vdisplay;
++						const drmModeModeInfo *pPreferred = find_mode( g_DRM.pConnector->GetModeConnector(), 0, 0, 0 );
++						if ( pPreferred && ( refused.hdisplay != pPreferred->hdisplay || refused.vdisplay != pPreferred->vdisplay ) )
++						{
++							g_DRM.refused_width = refused.hdisplay;
++							g_DRM.refused_height = refused.vdisplay;
++							drm_log.errorf( "The driver refused %dx%d@%u on the internal panel (%s). Using the panel's own size, %dx%d, for this session.",
++								refused.hdisplay, refused.vdisplay, refused.vrefresh, strerror( -ret ), pPreferred->hdisplay, pPreferred->vdisplay );
++						}
 +					}
  					this->DirtyState( true, false );
  					this->PollState();
