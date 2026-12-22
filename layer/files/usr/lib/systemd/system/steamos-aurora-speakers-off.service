@@ -20,3 +20,6 @@ ExecStopPost=/usr/lib/steamos-aurora/speakers-off now
 # Longer than everything speakers-off waits for.
 TimeoutStartSec=15min
 TimeoutStopSec=15min
+
+[Install]
+WantedBy=multi-user.target

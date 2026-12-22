@@ -14,8 +14,9 @@
 # Stops when the release changes a SteamOS file the layer is written against
 # (layer/valve-interfaces), when the layer would replace a SteamOS file not in
 # layer/overrides or layer/masked, when a unit or udev rule running Steam
-# Frame or VR code is neither masked nor reviewed (layer/kept), or when an ELF
-# file in it does not run on the release.
+# Frame or VR code is neither masked nor reviewed (layer/kept), when a unit
+# that is meant to start has no link in the layer, or when an ELF file in it
+# does not run on the release.
 import fnmatch
 import hashlib
 import io
@@ -154,6 +155,10 @@ def main():
         absolute = '/' + str(path.relative_to(tree))
         if os.path.lexists(rootfs / absolute.lstrip('/')) and not any(fnmatch.fnmatch(absolute, p) for p in allowed):
             fail(f'the layer would replace SteamOS\'s {absolute} (not in layer/overrides)')
+
+    problems = aurora_layer.check_units(rootfs, tree, [work / name.rpartition('/')[2] for name in versions])
+    if problems:
+        fail('units that would not start as they are meant to:\n  {}'.format('\n  '.join(problems)))
 
     guest = 'usr/share/guestos/fex-mesa'
     problems = aurora_layer.check_trees(rootfs, {'layer': tree}, skip=('usr/share/guestos/',))['layer']

@@ -1,6 +1,6 @@
 # Shared by tools/check-layer and tools/assemble-layer: the [aurora]
-# snapshot layer/sources pins, verified with the pacman keyring, and the ELF
-# check of files against a SteamOS root filesystem.
+# snapshot layer/sources pins, verified with the pacman keyring, the ELF check
+# of files against a SteamOS root filesystem, and the check of units' links.
 import hashlib
 import io
 import re
@@ -158,4 +158,60 @@ def check_trees(rootfs, trees, skip=(), libdirs=LIBDIRS):
                 missing = sorted(required.get(soname, set()) - defined)
                 if missing:
                     problems[name].append(f'{relative}: needs {", ".join(missing)} from {soname}')
+    return problems
+
+
+def unit_setting(path, section, name):
+    """The words of one setting in one section of a unit file."""
+    words, current = [], None
+    for line in path.read_text().replace('\\\n', ' ').splitlines():
+        line = line.strip()
+        if line.startswith('['):
+            current = line
+        elif current == f'[{section}]' and line.partition('=')[0].strip() == name:
+            value = line.partition('=')[2].split()
+            words = words + value if value else []
+    return words
+
+
+def check_units(rootfs, tree, packages):
+    """[problems]: nobody enables the layer's units on the Mac, so each that is
+    meant to start has its link in the tree, and each link a unit. Meant to is
+    what a unit's [Install] section says, or a link in the package it is from
+    (packages: their unpacked trees)."""
+    problems = []
+    rules = [line for path in tree.glob('usr/lib/udev/rules.d/*.rules') if path.is_file()
+             for line in path.read_text().splitlines() if not line.startswith('#')]
+    by_udev = ' '.join(re.findall(r'ENV\{SYSTEMD_(?:USER_)?WANTS\}\+?="([^"]*)"', '\n'.join(rules))).split()
+    for scope in ('usr/lib/systemd/system', 'usr/lib/systemd/user'):
+        units = tree / scope
+        meant, links = {}, {}
+        for kind, install in (('wants', 'WantedBy'), ('requires', 'RequiredBy')):
+            for path in units.glob('*.*'):
+                if path.is_file() and not path.is_symlink():
+                    for other in unit_setting(path, 'Install', install):
+                        meant[f'{other}.{kind}/{path.name}'] = f'the unit has {install}={other}'
+            for package in packages:
+                for link in (package / scope).glob(f'*.{kind}/*'):
+                    if (units / link.name).is_file() and not (units / link.name).is_symlink():
+                        meant.setdefault(f'{link.parent.name}/{link.name}', f'{package.name} has it')
+            links |= {f'{link.parent.name}/{link.name}': link for link in units.glob(f'*.{kind}/*')}
+        for name in sorted(meant.keys() - links.keys()):
+            directory, unit = name.split('/')
+            other, kind = directory.rsplit('.', 1)
+            # Not needed when the other unit asks for this one itself, or a udev rule does.
+            files = [path for path in (units / other, *units.glob(f'{other}.d/*.conf')) if path.is_file()]
+            asked = any(unit in unit_setting(path, 'Unit', kind.capitalize()) for path in files)
+            if not asked and unit not in by_udev:
+                problems.append(f'{scope}/{name} is missing: {meant[name]}')
+        for name, link in sorted(links.items()):
+            unit = units / link.name
+            if link.readlink() != Path('..') / link.name:
+                problems.append(f'{scope}/{name} leads to {link.readlink()}, not ../{link.name}')
+            elif unit.is_symlink():
+                problems.append(f'{scope}/{name}: the layer masks that unit')
+            elif not unit.is_file() and not (rootfs / scope / link.name).is_file():
+                problems.append(f'{scope}/{name}: neither the layer nor SteamOS has that unit')
+            elif unit.is_file() and name not in meant:
+                problems.append(f'{scope}/{name}: say so in the unit\'s [Install] section too')
     return problems
