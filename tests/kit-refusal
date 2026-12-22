@@ -39,6 +39,12 @@ check() {
 blacklist() { sed -i "$1" "$sys/module/kernel/parameters/module_blacklist"; }
 
 good; check accept "only RAM disks and a USB drive"
+# An SSD in a Thunderbolt dock, which may come at any time: no driver, no disk.
+good; docked=$sys/devices/platform/soc/pcie/pci0000:00/0000:00:00.0/0000:01:00.0
+mkdir -p "$docked" "$sys/bus/pci/devices"; echo 0x010802 > "$docked/class"; ln -s "../../../${docked#"$sys/"}" "$sys/bus/pci/devices/0000:01:00.0"
+check accept "a PCI NVMe disk without a driver"
+mkdir -p "$docked/nvme/nvme0" "$sys/bus/pci/drivers/nvme"; ln -s ../../../../../../../bus/pci/drivers/nvme "$docked/driver"; ln -s "../../${docked#"$sys/"}/nvme/nvme0" "$sys/class/nvme/nvme0"
+check "driver nvme" "the same disk with one"
 good; : > "$sys/module/kernel/parameters/module_blacklist"; check "may load nvme_apple" "no module_blacklist at all"
 good; rm "$sys/module/kernel/parameters/module_blacklist"; check "may load nvme_apple" "a kernel that does not say what it refuses"
 for module in nvme_apple mmc_block spi_nor; do
@@ -59,10 +65,15 @@ good; echo ' 259 0 1 nvme0n1' >> "$proc/partitions"; check "kernel lists nvme0n1
 good; rm -r "$sys/block"; check "no $sys/block" "no list of disks"
 good; rm "$proc/partitions"; check "no $proc/partitions" "no list of partitions"
 good; rm "$proc/partitions"; mkdir "$proc/partitions"; check "no $proc/partitions" "a list of partitions that cannot be read"
+# A long list goes through a file in /tmp, which a full disk has no room for.
+good; for number in {1..9999}; do echo " 7 $number 1 loop$number"; done >> "$proc/partitions"; check accept "a long list of partitions"
+trap '' XFSZ; ulimit -Sf 0
+check "partitions could not be looked at" "a long list and no room for it"
+ulimit -Sf unlimited; trap - XFSZ
 
 # The kit's own initramfs, from its first program, on this machine. It must stop
 # before the watchdog, and before it touches a module or makes a disk. It then
-# restarts the machine after 60 seconds, which is this one: real root, as in a
+# restarts the machine after a minute or two, which is this one: real root, as in a
 # privileged container, may do that from any namespace. So what restarts it is
 # /dev/null here, and the kit is killed before (unshare ignores SIGTERM).
 if [[ -n ${1:-} ]]; then

@@ -12,15 +12,16 @@ export PATH=/usr/bin
 source /run/initramfs/kit/lib && mkdir -p "$out" || exit 1
 
 rule=/run/udev/rules.d/72-aurora-kit-silent.rules
-[[ -s $rule && $(< "$rule") == "$(< "$kit/${rule#/}")" ]] || fail "the rule that closes the sound devices is not in place"
+rules=$(cat "$rule")
+[[ -n $rules && $rules == "$(cat "$kit/${rule#/}")" ]] || stop "the rule that closes the sound devices is not in place"
 # The card of a screen that was there from the start gets time to come up.
 for _ in $(seq 10); do compgen -G '/proc/asound/card[0-9]*' > /dev/null && break; sleep 1; done
-udevadm settle --timeout=60 || fail "udev did not come to rest"
+udevadm settle --timeout=60 || stop "udev did not come to rest"
 closed_to_user
 for card in /proc/asound/card[0-9]* /sys/class/sound/card[0-9]*; do
   [[ -e $card ]] || continue
   card=/sys/class/sound/${card##*/}
-  [[ $(udevadm info --query=property --property=ACP_IGNORE --value "$card") == 1 ]] || fail "PipeWire may use ${card##*/}"
+  [[ $(udevadm info --query=property --property=ACP_IGNORE --value "$card") == 1 ]] || stop "PipeWire may use ${card##*/}"
 done
 # For the report, what the layer's WirePlumber rule for a Mac's speakers looks
 # at. All of it is read from /proc, /sys and udev: no sound device is opened.

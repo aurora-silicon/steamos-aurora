@@ -48,12 +48,14 @@ class Receiver(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         """A sign of life (kit/heartbeat)."""
-        found = re.fullmatch(r'/alive/([0-9]-[a-z-]+)/([0-9]{1,9})/([0-9]{1,9})', self.path)
+        found = re.fullmatch(r'/alive/([0-9]-[a-z-]+)/([0-9]{1,9})/([0-9]{1,9})(/no-screen)?', self.path)
         if not found:
             self.send_error(400)
             return
         self.done(204)
         line = f'alive: step {found[1]}, {int(found[2]) // 60} min since the kit started, {found[3]} MB received in this start'
+        if found[4]:
+            line += '; no screen: Game Mode was not tried'
         say(line)
         with open(directory / 'alive.txt', 'a') as stream:
             print(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'), line, file=stream)

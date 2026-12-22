@@ -144,6 +144,8 @@ jobs:
     if: ${{ !cancelled() && needs.image.outputs.uploaded == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    outputs:
+      uploaded: ${{ steps.uploaded.outcome }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -167,6 +169,14 @@ jobs:
             -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder kit/build-kit /work/bundle /work/payload /work/kit
           sudo chown -R "$(id -u):$(id -g)" "$WORK/kit"
           { echo '### Hardware test kit'; echo '```'; ls -l "$WORK/kit"; cat "$WORK/kit/cmdline"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # Before it is looked at: its tests below then run all the same.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: uploaded
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+          compression-level: 0
+          retention-days: 3
       - name: The kit refuses to start on this machine
         run: |
           docker run --rm --privileged --security-opt apparmor=unconfined \
@@ -177,12 +187,6 @@ jobs:
           docker run --rm --privileged --security-opt apparmor=unconfined \
             -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder .github/scripts/kit-content /work/kit /work/pins
           cat "$WORK/kit/SHA256SUMS"; sha256sum "$WORK/kit/SHA256SUMS"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: kit
-          path: /home/runner/steamos-aurora/kit
-          compression-level: 0
-          retention-days: 3
 
   # By itself: the tests of the kit don't wait for it.
   names:
@@ -208,8 +212,15 @@ jobs:
 
   boot:
     needs: kit
+    if: ${{ !cancelled() && needs.kit.outputs.uploaded == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # A Mac without a screen, where every step passes; and one check that
+        # fails, on a machine with one, which must not end the test.
+        run: [no-screen, failed-check]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -228,7 +239,7 @@ jobs:
           sudo chmod 600 /kit-boot.swap
           sudo mkswap /kit-boot.swap > /dev/null
           sudo swapon /kit-boot.swap
-          sudo tests/kit-boot "$WORK/kit" "$WORK/kit-boot" "$WORK/valve"
+          sudo tests/kit-boot --${{ matrix.run }} "$WORK/kit" "$WORK/kit-boot" "$WORK/valve"
       - name: What the slots showed, and the memory they took
         if: always()
         run: |
@@ -260,13 +271,43 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: kit-boot-logs
+          name: kit-boot-logs-${{ matrix.run }}
           path: /home/runner/steamos-aurora/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # With nobody at the Mac the result must arrive over the network, or the Mac
+  # must say why not and restart.
+  network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the machine
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/machine:/out" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed squashfs-tools e2fsprogs curl xz > /dev/null
+            /repo/tests/kit-network-machine /out
+            chown -R "$1" /out' _ "$(id -u):$(id -g)"
+      - name: Networks that come late, go away or are never there
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          tests/kit-network "$RUNNER_TEMP/machine" "$RUNNER_TEMP/network"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-network-logs
+          path: ${{ runner.temp }}/network
           if-no-files-found: ignore
           retention-days: 14
 
   silence:
     needs: kit
+    if: ${{ !cancelled() && needs.kit.outputs.uploaded == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     # More than a hundred virtual machines start, for a minute or two each.
@@ -334,12 +375,29 @@ jobs:
             ${{ runner.temp }}/units
           if-no-files-found: ignore
           retention-days: 14
+      # The version whose client kit/README.md says to use, which the kit has too.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        with:
+          repository: aurora-silicon/aura
+          ref: 0941b16483614897eaa40525ea19d15421e9be48 # v1.0.0b23.1
+          path: aura
+          persist-credentials: false
+      - name: What load sends to a Mac
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
+          sudo apt-get install -y -q python3-serial python3-construct > /dev/null
+          tests/kit-load aura/proxyclient "$WORK/kit"
       - name: Every step of a reinstall, and the slots' GRUB
         if: ${{ !cancelled() && matrix.part == 1 }}
         run: |
           sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio inotify-tools > /dev/null
           python3 -B -m unittest discover -s tests
-          sudo tests/test-kit-safeguards
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          tests/test-kit-safeguards
+          tests/test-gpu-faults
+          tests/uml "$RUNNER_TEMP/uml"
+          tests/kit-unpack "$RUNNER_TEMP/uml" "$RUNNER_TEMP/unpack" "$WORK/kit"
           tests/test-panel
           sudo modprobe uinput || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null; sudo modprobe uinput; }
           sudo timeout 12 kit/panel-keys watch "$RUNNER_TEMP/keys.txt" &

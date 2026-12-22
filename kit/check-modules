@@ -10,10 +10,18 @@
 set -euo pipefail
 fail() { echo "check-modules: $*" >&2; exit 1; }
 (( $# == 2 )) || fail "usage: check-modules MODULES INITRAMFS"
-# Each list has something in it, or it was not read.
+# Each list has something in it, or it was not read. The devices a driver is for
+# are in one list for modules, and in another for what is built in.
 aliases=$(cat "$1/modules.alias")
-storage=$(sed -n 's/^alias of:.*Capple,[^ ]*nvme[^ ]* //p' <<< "$aliases" | sort -u)
+more=$(tr '\0' '\n' < "$1/modules.builtin.modinfo")
+[[ $more == *.alias=* ]] || fail "$1/modules.builtin.modinfo does not say what the built-in drivers are for"
+aliases+=$'\n'$(sed -n 's/^\([^.=]*\)\.alias=\(.*\)/alias \2 \1/p' <<< "$more")
+# nvmem is something else: values the hardware keeps.
+storage=$(sed -n 's/^alias of:.*Capple,[^ ]*nvme\([^m ][^ ]*\)\{0,1\} //p' <<< "$aliases" | sort -u)
 [[ $storage == nvme_apple ]] || fail "this kernel has other drivers for internal storage than kit/cmdline refuses: ${storage//$'\n'/ }"
+# The one for PCI NVMe, built in or not, is kept from starting by its name too.
+pci=$(sed -n 's/^alias pci:.*bc01sc08[^ ]* //p' <<< "$aliases" | sort -u)
+[[ -z $pci || $pci == nvme ]] || fail "this kernel has other drivers for PCI NVMe than kit/cmdline keeps from starting: ${pci//$'\n'/ }"
 built_in=$(cat "$1/modules.builtin")
 [[ $built_in == *.ko* ]] || fail "$1/modules.builtin does not say what is built in"
 ! grep -E '/(nvme-apple|mmc_block|spi-nor)\.ko$' <<< "$built_in" || fail "this kernel has a driver built in that kit/cmdline must refuse"

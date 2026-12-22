@@ -5,8 +5,8 @@ source /run/initramfs/kit/lib
 [[ ! -s $out/result ]] || exit 0
 cp /run/steamos-firstboot/report.txt "$out/firstboot-report.txt"
 if [[ -s $out/no-network.txt ]]; then
-  fail "$(< "$out/no-network.txt")"
+  stop "$(< "$out/no-network.txt")"
 elif ! grep -q '^RESULT: SteamOS installed' "$out/firstboot-report.txt"; then
-  fail "$(grep -m 1 '^FAIL\|FAIL ' "$out/firstboot-report.txt" || echo 'the installer did not finish')"
+  stop "$(grep -m 1 '^FAIL\|FAIL ' "$out/firstboot-report.txt" || echo 'the installer did not finish')"
 fi
 finish_step

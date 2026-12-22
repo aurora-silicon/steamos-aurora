@@ -1,0 +1,7 @@
+#!/bin/bash
+# The machine's journal, start by start, onto the computer outside: what a
+# machine that fails has sent is not enough to see why.
+export PATH=/usr/bin
+mkdir -p /run/kit-network
+mount -t hostfs none /run/kit-network -o "hostfs=$(sed -n 's/.*test\.journal=\([^ ]*\).*/\1/p' /run/initramfs/kit/arguments)" || exit
+exec journalctl -b -f --no-tail -o short-monotonic > "/run/kit-network/journal-$(< /run/initramfs/kit/step).txt"

@@ -1,11 +1,16 @@
 #!/bin/bash
-# In the place of kit/checks: a step that passes, but for the case that is about
-# one that fails. It takes longer than kit/heartbeat waits for its second try.
+# In the place of kit/checks: a step that passes, but for step 2 in the cases that
+# are about one that fails. It takes longer than kit/heartbeat waits for its second try.
 # shellcheck source=../../kit/lib
 source /run/initramfs/kit/lib
 for _ in $(seq 30); do [[ -n $(ip -4 -o addr show scope global) ]] && break; sleep 1; done
 ip -4 -o addr show > "$out/addresses.txt"
 echo "== step $(< "$kit/step") runs"
 sleep 12
-if grep -q 'test\.case=step-fails' "$kit/arguments"; then fail "a check that fails"; fi
+if [[ $(< "$kit/step") == 2 ]]; then
+  case $(sed -n 's/.*test\.case=\([^ ]*\).*/\1/p' "$kit/arguments") in
+    check-fails) fail "a check that fails" ;;
+    step-stops) stop "a check to stop for" ;;
+  esac
+fi
 finish_step

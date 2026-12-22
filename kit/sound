@@ -19,20 +19,24 @@
 # nobody knows whether that clicks. So steps 2 and 3 (speakers) only run with
 # kit.speakers=selfcheck.
 #
+# None of this needs a screen (screen): step 3 has a PipeWire of its own, and
+# without Game Mode nothing starts another one afterwards.
+#
 # usage: sound             step 1, and steps 2 and 3 if they are asked for
 #        sound afterwards  kit-sound.service's ExecStopPost=
 export PATH=/usr/bin
 # Without lib nothing is checked. What cleans up goes on and stops what runs.
 failures=()
-fail() { failures+=("$*"); echo "kit: FAIL $*"; }
+stop() { failures+=("$*"); echo "kit: FAIL $*"; }
 # shellcheck source=lib
-source /run/initramfs/kit/lib && mkdir -p "$out" || { fail "the kit's own functions or its report are not there"; [[ ${1:-} == afterwards ]] || exit 1; }
+source /run/initramfs/kit/lib && mkdir -p "$out" || { stop "the kit's own functions or its report are not there"; [[ ${1:-} == afterwards ]] || exit 1; }
 speakerguardd=speakerguardd-v2.service upgrade=aurora-speaker-upgrade.service
 session="speakerguardd-v2-session.service"
 pipewire=(pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service)
 failing=/run/systemd/system/$speakerguardd.d/90-test.conf
 
-stop() { fail "$*"; exit 1; }
+# Every failure here ends the whole test (checks), and most end this check too.
+quit() { stop "$*"; exit 1; }
 within() { # SECONDS COMMAND...
   local end=$(( SECONDS + $1 ))
   until "${@:2}"; do (( SECONDS < end )) || return 1; sleep 0.2; done
@@ -56,20 +60,20 @@ closed() {
 
 step_1() {
   local unit
-  within 30 card || stop "the Mac has no sound card with speakers"
-  udevadm settle --timeout=60 || stop "udev did not come to rest"
+  within 30 card || quit "the Mac has no sound card with speakers"
+  udevadm settle --timeout=60 || quit "udev did not come to rest"
   { cat /proc/asound/cards /proc/asound/pcm; ls -l /dev/snd; } > "$out/sound-card.txt" 2>&1
   closed_to_user
   (( ${#failures[@]} == 0 )) || exit 1
   for unit in "$speakerguardd" "$upgrade"; do
-    [[ $(state "$unit" LoadState) == masked ]] || stop "$unit is not masked"
+    [[ $(state "$unit" LoadState) == masked ]] || quit "$unit is not masked"
   done
   for unit in "$session" "${pipewire[@]}"; do
-    [[ $(systemctl --global is-enabled "$unit" 2> /dev/null) == masked* ]] || stop "$unit is not masked for every user"
+    [[ $(systemctl --global is-enabled "$unit" 2> /dev/null) == masked* ]] || quit "$unit is not masked for every user"
   done
-  no_pipewire || stop "PipeWire runs before the check of the speakers"
-  no_graph || stop "speakerguardd's graph is there before speakerguardd"
-  closed || stop "the speakers' PCMs are not closed"
+  no_pipewire || quit "PipeWire runs before the check of the speakers"
+  no_graph || quit "speakerguardd's graph is there before speakerguardd"
+  closed || quit "the speakers' PCMs are not closed"
   pass "neither PipeWire nor speakerguardd runs, and the speakers' PCMs are closed"
 }
 
@@ -97,18 +101,18 @@ afterwards() {
   if within 180 nothing_left && sleep 5 && nothing_left; then
     pass "nothing is left of speakerguardd and PipeWire, and the speakers' PCMs are closed"
   else
-    fail "something is left of speakerguardd or PipeWire: $(pgrep -af 'speakerguardd|pipewire|wireplumber' | paste -sd';'), graph: $(ls /run/speakerguardd-graph/pipewire 2>&1 | paste -sd' '), $speakerguardd: $(state "$speakerguardd" ActiveState)"
+    stop "something is left of speakerguardd or PipeWire: $(pgrep -af 'speakerguardd|pipewire|wireplumber' | paste -sd';'), graph: $(ls /run/speakerguardd-graph/pipewire 2>&1 | paste -sd' '), $speakerguardd: $(state "$speakerguardd" ActiveState)"
   fi
-  [[ ${SERVICE_RESULT:-} == success ]] || grep -qs ^FAIL "$out/results.txt" || fail "the check of the speakers was ended: ${SERVICE_RESULT:-}"
+  [[ ${SERVICE_RESULT:-} == success ]] || grep -qs ^FAIL "$out/results.txt" || stop "the check of the speakers was ended: ${SERVICE_RESULT:-}"
   # For Game Mode, which has PipeWire without a sound device in every kit. The
   # look starts the user's systemd, which would keep the masks.
   closed_to_user
-  timeout 60 systemctl stop user@1000.service || fail "the user's systemd does not stop"
+  timeout 60 systemctl stop user@1000.service || stop "the user's systemd does not stop"
   if [[ ${SERVICE_RESULT:-} == success ]] && (( ${#failures[@]} == 0 )); then
     for unit in "${pipewire[@]}"; do rm "/run/systemd/user/$unit"; done
   fi
   # For checks, which has no result of this unless it got here.
-  sed -n 's/^FAIL //p' "$out/results.txt" > "$out/sound-card-failures.txt" || fail "the results could not be read"
+  sed -n 's/^FAIL //p' "$out/results.txt" > "$out/sound-card-failures.txt" || stop "the results could not be read"
   (( ${#failures[@]} == 0 ))
 }
 
@@ -117,11 +121,11 @@ if [[ ${1:-} == afterwards ]]; then
   exit
 fi
 # Only a kit with --audio has this service.
-[[ $(argument audio) == 1 ]] || stop "the kit's arguments could not be read"
+[[ $(argument audio) == 1 ]] || quit "the kit's arguments could not be read"
 step_1
 [[ $(argument speakers) == selfcheck ]] || exit 0
 # shellcheck source=speakers
-source "$kit/speakers" || stop "the kit's check of the speakers is not there"
+source "$kit/speakers" || quit "the kit's check of the speakers is not there"
 step_2
 [[ -n $refused ]] || step_3
 (( ${#failures[@]} == 0 ))

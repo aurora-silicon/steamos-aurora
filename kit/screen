@@ -1,0 +1,49 @@
+#!/bin/bash
+# Is there a screen for Game Mode? kit-screen.service runs this before sddm at
+# every start of SteamOS. Without one, a session that cannot start would begin
+# anew several times a second and fill the journal, so Game Mode is not started
+# (/run/kit-no-screen): it then counts as not tried, and all that needs no screen
+# goes on. In every other case it is started, and has to work.
+#
+# usage: screen            writes screen.txt into the step's report
+#        screen connected  only names the screens that are there now
+#
+# A screen is a connected output of a display controller. The picture the Mac's
+# firmware leaves behind has an output too, always connected, whether anybody
+# sees it or not: its driver (simpledrm) calls it Unknown-1.
+export PATH=/usr/bin
+outputs() { # connected, or nothing for all
+  local output
+  for output in /sys/class/drm/card*-*; do
+    [[ -e $output/status && $output != *-Unknown-* && $output != *-Writeback-* ]] || continue
+    [[ -z ${1:-} || $(< "$output/status") == "$1" ]] && echo "${output##*/}"
+  done
+}
+if [[ ${1:-} == connected ]]; then outputs connected; exit 0; fi
+
+# shellcheck source=lib
+source /run/initramfs/kit/lib
+mkdir -p "$out"
+say() { echo "$*" | tee "$out/screen.txt"; }
+tree=/sys/firmware/devicetree/base
+# The device tree has the display controller switched on when it is there to use.
+controller=
+while read -r node; do
+  node=${node%/compatible}
+  if [[ ! -e $node/status || $(tr -d '\0' < "$node/status") == ok?(ay) ]]; then controller=${node#"$tree"}; fi
+done < <(grep -rlzE --include=compatible 'display-subsystem$' "$tree")
+kind=$(tr -d '\0' < "$tree/chassis-type")
+
+for (( i = 0; i < 30; i++ )); do
+  screens=$(outputs connected)
+  # Its driver may still be on its way.
+  [[ -z $screens && -n $controller ]] || break
+  sleep 1
+done
+if [[ -n $screens ]]; then say "screen: ${screens//$'\n'/ }"
+elif [[ -n $controller && -z $(outputs) ]]; then say "FAIL the display controller is on ($controller), but has no output"
+elif [[ $kind != desktop && $kind != server ]]; then say "FAIL a Mac with a screen of its own (${kind:-its kind is not known}) shows nothing on it"
+else
+  say "no screen: Game Mode was not tried"
+  : > /run/kit-no-screen
+fi

@@ -1,0 +1,26 @@
+#!/bin/bash
+# In the place of mount in the initramfs that tests/kit-boot starts. The kernel
+# there is that of the machine it runs on. Once the kit has mounted /proc, /sys
+# and /dev, they get what they would show on a Mac instead. The kit's later
+# systems have a mount of their own.
+/usr/bin/mount.kit "$@" || exit
+[[ $* == '-t devtmpfs devtmpfs /dev' ]] || exit 0
+set -e
+own() { /usr/bin/mount.kit --bind "$@"; }
+own /kit-boot/cmdline /proc/cmdline
+own /kit-boot/meminfo /proc/meminfo
+own /dev/null /proc/sysrq-trigger
+# The kernel's partitions without this machine's own, kept by kit-boot.
+own /dev/kit-boot-partitions /proc/partitions
+own /kit-boot/module_blacklist /sys/module/kernel/parameters/module_blacklist
+# A machine without other disks, and a device tree as a Mac's. In memory of their
+# own: what is in this initramfs goes away with it.
+for shown in block bus/pci/drivers class/nvme class/mtd class/drm firmware; do
+  if [[ ! -d /sys/$shown || ( $shown == class/drm && ! -d /kit-boot/sys/$shown ) ]]; then continue; fi
+  /usr/bin/mount.kit -t tmpfs tmpfs "/sys/$shown"
+  if [[ -d /kit-boot/sys/$shown ]]; then cp -a "/kit-boot/sys/$shown/." "/sys/$shown/"; fi
+done
+# The console is a terminal, for this start and the next ones.
+mkdir -p /dev/kit-boot-terminals
+own /kit-boot/terminals /dev/kit-boot-terminals
+own "/dev/kit-boot-terminals/$(< /kit-boot/terminal)" /dev/console
