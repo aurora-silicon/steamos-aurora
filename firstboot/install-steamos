@@ -136,6 +136,22 @@ for i in "${!names[@]}"; do
 done
 (( $(blockdev --getsize64 "${dev[rootfs-A]}") >= rootfs_bytes )) || fail "rootfs-A is too small for SteamOS $BUILD_ID"
 
+# Once SteamOS was installed, home holds somebody's games and files, and they
+# were told that these stay: it is never formatted then, whatever is in it. One
+# that is no ext4 may only be damaged, and SteamOS can't use it either. An
+# encrypted one has to open first, and the file system in it counts.
+again= resumed=
+[[ ! -e $esp/aurora/recovery ]] || again=1
+[[ -z $again ]] || ! same "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI" || resumed=1
+keep_home() { # WHY
+  [[ -z $resumed ]] || fail "$1. It was left as it is, and the install does not go on without it"
+  fail "$1. Nothing was changed: installing again would have erased it"
+}
+if [[ -n $again && -z $keys ]] && cryptsetup isLuks "${dev[home]}" 2> /dev/null; then
+  keep_home "home is encrypted, and omarchy/install.conf says encrypt=0"
+fi
+[[ -z $again || -z $keys || -e $keys/unlock ]] || keep_home "home stays closed without the password it has"
+
 mnt=$work/mnt
 containers=()
 cleanup() {
@@ -171,12 +187,15 @@ if [[ -n $keys && -e $keys/unlock ]]; then
     fi
   done
 fi
+if [[ -n $again && $(blkid -p -o value -s TYPE "${dev[home]}" 2> /dev/null) != ext4 ]]; then
+  keep_home "home cannot be read"
+fi
 
 # Up to here nothing of a SteamOS that is already installed has changed, and
 # this Mac starts it. From the first write on, starting the Mac has to resume
 # the install: Aurora's GRUB takes its place on the ESP back from steamcl. That
 # one rename is the whole switch: firstboot goes by which of the two is there.
-if [[ -e $esp/aurora/recovery ]] && ! same "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI"; then
+if [[ -n $again && -z $resumed ]]; then
   put "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI"
   say "installing over the SteamOS on this Mac"
 fi
@@ -200,7 +219,7 @@ for slot in A B; do
   mkfs.vfat -n "EFI-$slot" "${dev[efi-$slot]}" > /dev/null
   mkfs.ext4 -q -F -L "var-$slot" "${dev[var-$slot]}"
 done
-if [[ $(blkid -o value -s LABEL "${dev[home]}" 2> /dev/null) != home ]]; then
+if [[ -z $again && $(blkid -o value -s LABEL "${dev[home]}" 2> /dev/null) != home ]]; then
   mkfs.ext4 -q -F -L home -O casefold -T huge -m 0 "${dev[home]}"
 fi
 
