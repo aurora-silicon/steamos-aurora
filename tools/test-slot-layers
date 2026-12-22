@@ -293,6 +293,10 @@ refused() { # MESSAGE [TIMERS]
     && grep -q "; the other slot stays as it is" "$work/log" && starts A tries=1 || { cat "$work/log"; return 1; }
 mkdir /run/steamos-atomupd
 echo earlier > /run/steamos-atomupd/reboot_for_update
+if [[ -e /slots/mounted ]]; then
+  mkdir /tmp/other
+  /usr/lib/test/mount -t tmpfs "$(realpath /dev/disk/by-partsets/A/rootfs)" /tmp/other
+fi
 if rauc install; then exit 1; fi
 [[ $(< /run/steamos-atomupd/reboot_for_update) == earlier && ! -e /run/rauc/active-timers && ! -e /run/steamos-aurora/update-layer ]]
 RUN
@@ -348,6 +352,9 @@ layer 4 four
 echo two.timer > "$slots/stuck"
 check "  and when a timer doesn't stop, but starts those it stopped" refused "pre-install: two.timer does not stop" "stop one.timer stop two.timer start one.timer "
 rm "$slots/stuck"
+: > "$slots/mounted"
+check "  and when slot A is mounted, and starts all timers" refused "pre-install: slot A is mounted on /tmp/other" "$all_timers"
+rm "$slots/mounted"
 : > "$slots/no-mount"
 check "  and when slot A's starts can't be taken away, and starts all timers" refused "pre-install: its starts can't be taken away" "$all_timers"
 rm "$slots/no-mount"
