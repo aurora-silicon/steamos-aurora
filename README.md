@@ -10,13 +10,14 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/build-layer ROOTFS MESA GAMESCOPE FEX DIR`: rebuild the packages that don't (Mesa for arm64 and for x86 games, FEX, alsa-lib, lsp-plugins) and the patched gamescope inside the release, with its toolchain.
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
-- `tools/check-image BUNDLE`: check an image bundle: its images, scripts, layer signature, and that nothing in it is Valve's.
+- `tools/check-steamos-files list|layer|stage|packages|image ...`: list a release's files by SHA-256, and look for them in what is uploaded, whatever they are called there. `layer/shared-files` and `image/shared-files` name the files that are the same because both come from the same public source.
+- `tools/check-image BUNDLE LIST PACKAGES`: check an image bundle: its images, scripts, layer signature, and that none of SteamOS's files is in it.
 - `tools/test-boot-menu [GRUB_EMU]`: run a slot's GRUB configuration in GRUB's emulator: failed starts, the other slot, recovery.
 - `tools/test-reinstall`: run the first-boot installer over a finished install, with stand-ins for the disk and the network, and stop it at every step.
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
 - `sudo tools/test-partitions [WORK]`: replace `Root` on a loop disk with a table like a Mac's, and cut the power at every step and inside each write of the table.
 - `tools/assemble-payload INSTALLER BUNDLE DIR`: turn the bundle into the installer payload with the installer's own assembler.
-- `tools/check-payload PAYLOAD_DIR BUNDLE INSTALLER`: check a payload against its bundle and the installer's catalog generator.
+- `tools/check-payload PAYLOAD_DIR BUNDLE INSTALLER LIST`: check a payload against its bundle, SteamOS's files and the installer's catalog generator.
 - `tools/macos-developer-build INSTALLER PAYLOAD_DIR DIR`: on macOS, build an ad-hoc developer installer that trusts a throwaway test key and installs the local payload.
 
 `layer/` is the hardware layer: the packages and paths it takes (`packages`), the SteamOS files it may replace (`overrides`), the SteamOS scripts it is written against (`valve-interfaces`), the rebuilt sources (`sources`) and its own files (`files/`). `firstboot/` is the first-boot installer.

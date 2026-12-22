@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check an installer payload from tools/assemble-payload against the image
 bundle it was made from: the archive is whole and holds the bundle's
-filesystems and ESP byte for byte, and the metadata asks the installer for
-SteamOS's layout with room for both slots. Then the installer's own generator
-must accept it for a catalog.
+filesystems and ESP byte for byte, and otherwise only the installer's Recovery
+app and volume icon. No file in it is one of SteamOS's, going by LIST, the
+SHA-256 of those from tools/check-steamos-files; tools/check-image looks inside
+the filesystems. The metadata asks the installer for SteamOS's layout with room
+for both slots. Then the installer's own generator must accept it for a catalog.
 
-usage: check-payload PAYLOAD_DIR BUNDLE INSTALLER_CHECKOUT
+usage: check-payload PAYLOAD_DIR BUNDLE INSTALLER_CHECKOUT LIST
 """
-import hashlib
 import json
 import re
 import subprocess
@@ -16,18 +17,17 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-if len(sys.argv) != 4:
-    sys.exit('usage: check-payload PAYLOAD_DIR BUNDLE INSTALLER_CHECKOUT')
-payload_dir, bundle, installer = (Path(a).resolve() for a in sys.argv[1:])
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'lib'))
+from steamos_files import Shared, Steamos, check, digest, tree  # noqa: E402
+
+if len(sys.argv) != 5:
+    sys.exit('usage: check-payload PAYLOAD_DIR BUNDLE INSTALLER_CHECKOUT LIST')
+payload_dir, bundle, installer, listed = (Path(a).resolve() for a in sys.argv[1:])
 METADATA = 'installer-data-steamos-gamemode.json'
 
 
 def fail(message):
     sys.exit(f'check-payload: {message}')
-
-
-def digest(stream):
-    return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 image = json.loads((bundle / 'image.json').read_text())
@@ -39,6 +39,9 @@ for name, record in delivery['artifacts'].items():
     with path.open('rb') as stream:
         if path.stat().st_size != record['bytes'] or digest(stream) != record['sha256']:
             fail(f'{name} is not the one delivery.json records')
+beside = {path.relative_to(payload_dir).as_posix() for path in payload_dir.rglob('*')}
+if extra := sorted(beside - {'delivery.json', *delivery['artifacts']}):
+    fail(f'{extra} lies beside the payload')
 
 entry, = json.loads((payload_dir / METADATA).read_text())['os_list']
 if entry['installation_profile'] != 'steamos-gamemode' or entry['layout_kind'] != 'steamos-ab-v1':
@@ -56,6 +59,7 @@ payload = payload_dir / entry['package']
 expected = {f'{name}.img': bundle / f'{name}.img' for name in ('boot', 'root')}
 expected |= {f'esp/{path.relative_to(bundle / "esp").as_posix()}': path
              for path in (bundle / 'esp').rglob('*') if path.is_file()}
+contents = []
 with zipfile.ZipFile(payload) as archive:
     missing = sorted(set(expected) - set(archive.namelist()))
     if missing:
@@ -63,12 +67,14 @@ with zipfile.ZipFile(payload) as archive:
     for name in archive.namelist():
         with archive.open(name) as stream:
             observed = digest(stream)
+        contents.append((name, observed))
         if name in expected:
             with expected[name].open('rb') as stream:
                 if digest(stream) != observed:
                     fail(f"the payload's {name} is not the bundle's")
-        elif not name.startswith('esp/') and name != 'aurora-volume.icns':
+        elif not name.startswith('esp/aurora/recovery/') and name != 'aurora-volume.icns':
             fail(f'the payload holds {name}')
+check('the payload', [*contents, *tree(payload_dir, 'beside/')], Steamos(listed), Shared())
 
 # An unsigned catalog, with inputs that name no release: only the generator's
 # checks of the payload, the metadata and the Macs matter here.

@@ -2,15 +2,20 @@
 # Check a first-boot image bundle from tools/build-image: its images are the
 # ones image.json records, Boot holds this repository's first-boot installer,
 # the release and Valve's CA as they are here and a layer the image's own key
-# verifies, and nothing in it is Valve's software. Needs no root.
+# verifies, and no file in it is one of SteamOS's. Needs no root.
 #
-# usage: check-image BUNDLE
+# usage: check-image BUNDLE LIST PACKAGES
+#   LIST      the SHA-256 of SteamOS's files, from tools/check-steamos-files
+#   PACKAGES  the same of the packages in the image, which build-image writes
+#             beside BUNDLE as package-files
 set -euo pipefail
 trap 'echo "check-image failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-(( $# == 1 )) || { echo "usage: check-image BUNDLE" >&2; exit 2; }
+(( $# == 3 )) || { echo "usage: check-image BUNDLE LIST PACKAGES" >&2; exit 2; }
 bundle=$(realpath "$1")
+list=$(realpath "$2")
+packages=$(realpath "$3")
 fail() { echo "check-image: $*" >&2; exit 1; }
 field() { jq -er "$1" "$bundle/image.json"; }
 work=$(mktemp -d)
@@ -68,7 +73,10 @@ done
 [[ $(od -An -tx2 -j $(( $(od -An -tu4 -j60 -N4 "$bundle/esp/EFI/BOOT/BOOTAA64.EFI") + 4 )) -N2 \
   "$bundle/esp/EFI/BOOT/BOOTAA64.EFI" | tr -d ' ') == aa64 ]] || fail "BOOTAA64.EFI is not for arm64"
 
-# Nothing of Valve's: the Mac downloads SteamOS itself. And no private key.
+# None of SteamOS's files, whatever they are called: the Mac downloads SteamOS
+# itself. Nothing with the name of one either, in case it is another release's
+# or a changed copy, and no private key.
+"$root/tools/check-steamos-files" image "$list" "$bundle" "$packages"
 { unsquashfs -ls "$steam/system.sqfs"; zstd -dc "$archive" | tar -t; find "$work/boot" "$bundle/esp" -type f; } > "$work/files"
 if grep -E '(\.raucb|\.caibx|\.cacnk|/steamcl\.efi|/steamos-atomupd|/steam\.tar\.zst|/bootstraplinux[^/]*|/private-keys-v1\.d/.+)$' "$work/files"; then
   fail "the image holds the files above"
