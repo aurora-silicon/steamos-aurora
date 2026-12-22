@@ -150,6 +150,7 @@ check() { # CASE EXIT TEXT [MORE]: how the run ends, what it says, and what must
   case $case in
     raw-speakers) echo hw:AppleJ314,1 ;;
     raw-letter) echo hw:AppleJ773g,1 ;;
+    raw-capital) echo hw:AppleJ775D,1 ;;
     raw-k-board) echo hw:CARD=AppleK123a,DEV=2 ;;
   esac > "$MAC/raw"
   [[ -s $MAC/raw ]] || rm "$MAC/raw"
@@ -189,6 +190,7 @@ check offline 1 "the check could not run (exit 2)" &
 check not-masked 1 "is not masked" '! grep -q "aurora-speaker-upgrade" <(grep -v systemctl calls)' &
 check raw-speakers 1 "speakers before their protection was started" &
 check raw-letter 1 "speakers before their protection was started" &
+check raw-capital 1 "speakers before their protection was started" &
 check raw-k-board 1 "speakers before their protection was started" &
 check other-default 1 "the null output is not the default" &
 check comes-up-loud 1 "not muted" &
@@ -210,4 +212,4 @@ wait
 sort "$work/results" | grep -E '^ok'; grep -vE '^ok' "$work/results"
 passed=$(grep -c '^ok' "$work/results")
 [[ -z $(pgrep -f "$bin/speakers") ]] || { echo "FAIL  something of it still runs"; exit 1; }
-(( passed == 30 )) && echo "test-speakers: all 30 cases passed" || { echo "test-speakers: $passed of 30 cases passed"; exit 1; }
+(( passed == 31 )) && echo "test-speakers: all 31 cases passed" || { echo "test-speakers: $passed of 31 cases passed"; exit 1; }

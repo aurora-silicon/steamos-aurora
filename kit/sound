@@ -38,7 +38,7 @@ for id in $(sinks); do
   # started yet (run/systemd/system): PipeWire must have no output for them. The
   # path is WirePlumber's, or speakerguardd's.
   path=$(jq -r --argjson id "$id" '.[] | select(.id == $id) | .info.props["api.alsa.path"] // ""' "$out/sound-card.json")
-  [[ ! $path =~ ^hw:(CARD=)?Apple[JK][0-9]+[a-z]?,(DEV=)?[12]$ ]] || fail "PipeWire has an output for the Mac's speakers ($path)"
+  [[ ! $path =~ ^hw:(CARD=)?Apple[JK][0-9]+[A-Za-z]?,(DEV=)?[12]$ ]] || fail "PipeWire has an output for the Mac's speakers ($path)"
 done
 pass "$count outputs, all checked"
 

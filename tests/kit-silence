@@ -82,6 +82,7 @@ case=speakers
 check $case "WirePlumber's path of a speaker fails" holds wrong 'speakers \(hw:AppleJ314,1\)'
 check $case "speakerguardd's path of a speaker fails" holds wrong 'speakers \(hw:CARD=AppleJ314,DEV=2\)'
 check $case "a name with a letter fails" holds wrong 'speakers \(hw:AppleJ773g,1\)'
+check $case "a name with a capital letter fails" holds wrong 'speakers \(hw:AppleJ775D,1\)'
 check $case "a K board's name fails" holds wrong 'speakers \(hw:CARD=AppleK123a,DEV=2\)'
 check $case "the session does not start" absent session
 case=open

@@ -46,7 +46,7 @@
 # - sound: its check that PipeWire has no output for the speakers stays, before
 #   this runs. With the two units masked it holds, and shows that the layer hides
 #   the speakers. speakerguardd writes the path in another form, so match
-#   ^hw:(CARD=)?Apple[JK][0-9]+[a-z]?,(DEV=)?[12]$
+#   ^hw:(CARD=)?Apple[JK][0-9]+[A-Za-z]?,(DEV=)?[12]$
 # - sound: after its checks and before it closes the sound devices,
 #     if (( ${#failures[@]} == 0 )) && [[ -e /usr/lib/steamos-aurora/speakers-off ]]; then
 #       bash "$kit/speakers" > "$out/speakers.txt" 2>&1 || fail "speakers: $(grep -m 1 ^FAIL "$out/speakers.txt")"
@@ -133,7 +133,7 @@ outputs() { as_user pw-dump 2> /dev/null | jq -r '.[] | select(.info.props["medi
 speakers() {
   as_user pw-dump 2> /dev/null | jq -r '.[] | .info.props // {}
     | select(((."media.class" // "" | startswith("Audio/Sink")) and (."node.name" // "" | startswith("sgv2.")))
-        or (."api.alsa.path" // "" | test("^hw:(CARD=)?Apple[JK][0-9]+[a-z]?,(DEV=)?[12]$"))) | ."node.name" // "without a name"'
+        or (."api.alsa.path" // "" | test("^hw:(CARD=)?Apple[JK][0-9]+[A-Za-z]?,(DEV=)?[12]$"))) | ."node.name" // "without a name"'
 }
 no_speakers() { # and PipeWire answers
   local found

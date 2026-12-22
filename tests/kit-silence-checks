@@ -33,7 +33,7 @@ if [[ ${1:-} == cards ]]; then
     # Outputs with the paths a Mac's speakers have, as WirePlumber and as
     # speakerguardd writes them, for each kind of name a Mac's card has.
     until as_user pw-cli info 0 > /dev/null 2>&1; do sleep 0.2; done
-    for path in hw:AppleJ314,1 hw:CARD=AppleJ314,DEV=2 hw:AppleJ773g,1 hw:CARD=AppleK123a,DEV=2; do
+    for path in hw:AppleJ314,1 hw:CARD=AppleJ314,DEV=2 hw:AppleJ773g,1 hw:AppleJ775D,1 hw:CARD=AppleK123a,DEV=2; do
       as_user pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=\"$path\" media.class=Audio/Sink
         audio.position=[FL FR] api.alsa.path=\"$path\" object.linger=true }"
     done
