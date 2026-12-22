@@ -23,9 +23,10 @@ RUN pacman -S --noconfirm --needed go && . /sources \
  && tar -xzf /desync.tar.gz && cd "$DESYNC_ROOT" \
  && CGO_ENABLED=0 GOFLAGS=-mod=readonly go build -trimpath -o /desync ./cmd/desync
 
-# build-layer's own tools: Mesa's shader compilers, which run on the host.
+# build-layer's own tools: what Mesa's shader compilers, which run on the
+# host, are built with, and ccache for pull requests.
 FROM base
 COPY --from=desync /desync /usr/local/bin/desync
 RUN pacman -S --noconfirm --needed base-devel meson ninja python-mako python-yaml python-packaging \
-      clang llvm libclc spirv-llvm-translator spirv-tools glslang libdrm libelf expat zlib zstd \
+      clang llvm libclc spirv-llvm-translator spirv-tools glslang libdrm libelf expat zlib zstd ccache \
  && rm -rf /var/cache/pacman/pkg/*
