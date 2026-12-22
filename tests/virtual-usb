@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Plug a USB drive into this machine that is only a file on it. The kernel has
+both ends of the cable: usbip's virtual device port, with the mass storage
+gadget on it, and its virtual host port, where usb-storage finds a drive as on
+any other. It is a high-speed drive with sectors of 512 bytes, and does at most
+50 MB/s.
+
+usage: virtual-usb FILE SERIAL   prints the drive, /dev/sdX
+
+Needs root, and a machine that restarts or goes away afterwards: this does not
+unplug the drive.
+"""
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DEVICE = Path('/sys/devices/platform/usbip-vudc.0/usbip_sockfd')
+HOST = Path('/sys/devices/platform/vhci_hcd.0/attach')
+HIGH_SPEED = 3
+
+
+def drive(serial):
+    """The disk below the USB device with this serial number."""
+    for disk in Path('/sys/block').glob('sd*'):
+        for parent in disk.resolve().parents:
+            if (parent / 'serial').is_file() and re.search(r'/usb\d+/', f'{parent}/'):
+                if (parent / 'serial').read_text().strip() == serial:
+                    return disk.name
+                break
+    return None
+
+
+def main():
+    if len(sys.argv) != 3 or not Path(sys.argv[1]).is_file():
+        sys.exit(__doc__)
+    backing, serial = Path(sys.argv[1]).resolve(), sys.argv[2]
+    if drive(serial):
+        sys.exit(f'virtual-usb: there is a drive {serial} already')
+    subprocess.run(['modprobe', '-a', 'usbip-vudc', 'vhci-hcd', 'usb-storage'], check=True)
+    subprocess.run(['modprobe', 'g_mass_storage', f'file={backing}', f'iSerialNumber={serial}', 'iManufacturer=Aurora',
+                    'iProduct=Test'], check=True)
+    # Each end takes its socket over, and keeps it when this program ends.
+    device, host = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    DEVICE.write_text(f'{device.fileno()}\n')
+    HOST.write_text(f'0 {host.fileno()} 0 {HIGH_SPEED}\n')
+    for _ in range(300):
+        name = drive(serial)
+        if name and int(Path(f'/sys/block/{name}/size').read_text()):
+            print(f'/dev/{name}')
+            return
+        time.sleep(0.1)
+    sys.exit('virtual-usb: the kernel found no drive; see dmesg')
+
+
+main()
