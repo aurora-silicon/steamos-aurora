@@ -4,12 +4,15 @@
 # no longer true.
 
 # Arch Linux ARM's and Asahi ALARM's packages that name a licence in a way that
-# matches no text. The texts of every version of the GPL and LGPL are in spdx/.
+# matches no text, or lack the text of one they name. The texts of every version
+# of the GPL and LGPL are in spdx/.
 asahi-alarm-keyring  names its licence as GPL, without a version
 e2fsprogs            names its licences as GPL, LGPL and MIT, without versions and without the MIT parts' text
 grep                 names its licence as GPL3, which is GPL-3.0 in spdx/
+iana-etc             says that its contents are not eligible for copyright, and names no licence
 iw                   names its licence as GPL, without a version
 libassuan            has no text of FSFULLR, the licence of its build scripts
+libgpg-error         has no text of BSD-3-Clause, the other choice beside the LGPL for some files, nor of FSFULLR
 libidn2              names its licences as GPL2 and LGPL3, which are GPL-2.0 and LGPL-3.0 in spdx/
 libmnl               names its licence as LGPL2.1, which is LGPL-2.1 in spdx/
 libnfnetlink         names its licence as GPL, without a version
@@ -24,10 +27,10 @@ v4l-utils            names its licence as LGPL, without a version
 
 # Packages with their own licence, but not those of the Rust crates compiled
 # into them. alarm-aurora has to add them to its packages.
-aurora-bless         its package has no texts of the Rust crates compiled into it
-aurora-nvram         its package has no texts of the Rust crates compiled into it
-aurora-stub-tools    its package has no texts of the Rust crates compiled into it
-bankstown            its package has no texts of the Rust crates compiled into it
-python-cryptography  its package has no texts of the Rust crates compiled into it
-speakerguardd-v2     its package has no texts of the Rust crates compiled into it
-triforce-lv2         its package has no texts of the Rust crates compiled into it
+aurora-bless         its package has no texts of the Rust crates compiled into it, those of Rust's own library included
+aurora-nvram         its package has no texts of the Rust crates compiled into it, those of Rust's own library included
+aurora-stub-tools    its package has no texts of the Rust crates compiled into it, those of Rust's own library included
+bankstown            its package has no texts of the Rust crates compiled into it, those of Rust's own library included
+python-cryptography  its package has no texts of the Rust crates compiled into it, those of Rust's own library included
+speakerguardd-v2     its package has no texts of the Rust crates compiled into it, those of Rust's own library included
+triforce-lv2         its package has no texts of the Rust crates compiled into it, those of Rust's own library included

@@ -18,7 +18,8 @@ from unittest import mock
 
 repo = Path(__file__).resolve().parent.parent
 MIT = ('Copyright Somebody\nPermission is hereby granted, free of charge, to any person obtaining a copy\n'
-       'of this software to deal in it without restriction.\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY.\n')
+       'of this software to deal in it without restriction.\nThe above copyright notice and this permission notice\n'
+       'shall be included in all copies.\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY.\n')
 GPL = 'GNU GENERAL PUBLIC LICENSE\n  Version 2, June 1991\n' + 'its terms ' * 9 + '\nEND OF TERMS AND CONDITIONS\n'
 
 
@@ -85,6 +86,7 @@ class SourceLicenses(unittest.TestCase):
             with self.subTest(stub):
                 write(self.source / 'src/module/COPYING', stub)
                 self.collect(finds='/src/project/src/module is in the build, without a licence text')
+                self.collect(finds=f'src/module/COPYING is not taken as a licence text: {len(stub.split())} of at least 20')
 
     def test_the_project_itself(self):
         # The text of something it took from another project is not its own.
@@ -108,8 +110,51 @@ class SourceLicenses(unittest.TestCase):
         write(self.work / 'texts/note', 'This copyright does *not* cover user programs that use kernel\n services by normal system calls '
               '- this is merely considered normal use of the kernel.\n')
         self.assertIn('SPDX-License-Identifier: (GPL-2.0-or-later WITH Linux-syscall-note) OR MIT', self.collect()['NOTICES'])
-        (self.source / 'src/module/LICENSES/MIT').unlink()
-        self.collect(finds='no full text of MIT')
+        # The Boost licence and SGI's have most of MIT's sentences.
+        for other in (MIT.replace('any person', 'any person or organization'),
+                      MIT.replace('and this permission notice', 'including the dates of first publication')):
+            with self.subTest(other):
+                write(self.source / 'src/module/LICENSES/MIT', other)
+                self.collect(finds='no full text of MIT')
+        write(self.source / 'src/module/LICENSES/MIT', '/*\n * ' + MIT.replace('\n', '\n * ').replace('"AS IS"', "``AS IS''") + '\n */\n')
+        self.collect()
+
+    def test_the_texts_of_this_repository(self):
+        """Each is recognised as the licence it is, and as no other: SGI's has most of MIT's sentences."""
+        sys.path.insert(0, str(repo / 'lib'))
+        self.addCleanup(sys.path.remove, str(repo / 'lib'))
+        texts = importlib.import_module('licence_texts')
+        paths = [*(repo / 'image/licenses/mesa').iterdir(), *(repo / 'layer/licenses/fex').iterdir(),
+                 *(repo / 'layer/licenses/alsa-lib').iterdir()]
+        for path in paths:
+            with self.subTest(path):
+                found = set(texts.FULL) - set(texts.without_full_text(texts.FULL, [path]))
+                self.assertEqual(found, texts.identifiers(f'{texts.TAG} {path.name.removesuffix(".txt")}', path))
+        self.assertGreater(len(paths), 5)
+
+    def test_every_word_of_a_tag(self):
+        """A tag is understood up to its end, or the build stops."""
+        def tag(line):
+            write(self.source / 'src/main.c', f' * SPDX-License-Identifier: {line}\nint main;\n')
+
+        for line in ('MIT', 'MIT */', 'MIT -->', 'MIT\\n", fp);', "MIT')", 'MIT",', '(MIT)', '( MIT OR (MIT) ) */', 'MIT\n * Copyright A',
+                     'MIT */ /* SPDX-License-Identifier: MIT */', 'MIT\n * SPDX-License-Identifier: MIT'):
+            with self.subTest(line):
+                tag(line)
+                self.collect()
+        for line in ('MIT and GPL-2.0-only', '( GPL-2.0-only )', 'MIT/GPL-2.0', 'MIT\tOR\tGPL-2.0+ */', '(MIT)OR(GPL-2.0)',
+                     'MIT */ /* SPDX-License-Identifier: GPL-2.0 */', 'MIT\n * SPDX-License-Identifier: GPL-2.0'):
+            with self.subTest(line):
+                tag(line)
+                self.collect(finds='no full text of GPL-2.0, which src/main.c names')
+        tag('mit or gpl-2.0-only')
+        self.collect(finds='no full text of gpl-2.0, which src/main.c names')
+        for line in ('', ' */', 'MIT, GPL-2.0-only', 'MIT GPL-2.0-only', 'MIT & GPL-2.0-only', 'MIT AND', '(MIT', 'MIT OR\n * GPL-2.0-only',
+                     'MIT\n * OR GPL-2.0-only', 'MIT\n//   and GPL-2.0-only', '(GPL-2.0-only\n * OR MIT)',
+                     'MIT " "AND GPL-2.0-only"', '\n * GPL-2.0-only'):
+            with self.subTest(line):
+                tag(line)
+                self.collect(finds='src/main.c: cannot tell which licences this line names: * SPDX')
 
     def test_a_licence_nobody_knows(self):
         write(self.source / 'src/other.c', '// SPDX-License-Identifier: Example-1.0\n')
@@ -281,9 +326,9 @@ class ImageLicences(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
         self.repository, self.sysroot = self.work / 'repository', self.work / 'sysroot'
-        for name in ('tools/image-licences', 'lib/licences.py'):
+        for name in ('tools/image-licences', 'lib/licences.py', 'lib/licence_texts.py'):
             write(self.repository / name, (repo / name).read_text())
-        write(self.repository / 'layer/licenses/linux-aurora/GPL-2.0', 'GPL 2\n')
+        write(self.repository / 'layer/licenses/linux-aurora/GPL-2.0', GPL)
         write(self.repository / 'layer/licenses/linux-aurora/apfs/MIT', MIT)
         write(self.repository / 'image/licenses/aura/CRATES', 'one-crate 1.0.0\n' + MIT)
         write(self.repository / 'image/licenses/incomplete', '# comment\nold  says GPL\n')
@@ -305,7 +350,7 @@ class ImageLicences(unittest.TestCase):
         self.signers = {}
         self.package('aura', '1-1', 'MIT', 'aurora', {'usr/lib/aura.bin': crate, 'usr/share/licenses/aura/LICENSE': MIT})
         self.package('linux-aurora', '7-1', 'GPL2', 'aurora', {'usr/lib/vmlinuz': 'kernel'})
-        self.package('uboot-aurora', '1-1', 'GPL-2.0-or-later', 'aurora', {'usr/share/licenses/uboot-aurora/LICENSE': 'GPL\n'})
+        self.package('uboot-aurora', '1-1', 'GPL-2.0-or-later', 'aurora', {'usr/share/licenses/uboot-aurora/LICENSE': GPL})
         self.package('grub', '2:1-1', 'GPL-3.0-or-later', 'asahi-alarm', {'usr/bin/grub': 'grub'})
         self.package('new', '1:2-1.1', 'GPL-3.0-or-later WITH Some-exception', 'archlinuxarm', {'usr/bin/new': 'new'})
         self.package('old', '1-1', 'GPL', 'archlinuxarm', {'usr/bin/old': 'old'})
@@ -395,6 +440,17 @@ class ImageLicences(unittest.TestCase):
             with self.subTest(finds):
                 self.image(finds=finds)
 
+    def test_a_text_of_another_licence(self):
+        """A package's own texts have to be those of the licences it names."""
+        own = self.sysroot / 'usr/share/licenses/aura/LICENSE'
+        for other in (text('an overview of its licences'), GPL):
+            with self.subTest(other):
+                write(own, other)
+                write(self.repository / 'image/licenses/aura/CRATES', 'one-crate 1.0.0\n' + GPL)
+                self.image(finds='aura has no licence text of MIT')
+        write(self.repository / 'image/licenses/aura/MIT', MIT)
+        self.image()
+
     def test_no_source(self):
         self.web[f'https://raw.githubusercontent.com/asahi-alarm/PKGBUILDs/{"b" * 40}/grub/PKGBUILD'] = 'pkgname=grub\npkgrel=3\n'
         self.image(finds='no public source for grub')
@@ -410,7 +466,7 @@ class ImageLicences(unittest.TestCase):
     def test_modules(self):
         shutil.rmtree(self.sysroot / 'usr/share/licenses/desync')
         for path in ('build/desync/LICENSE', 'build/go/pkg/mod/example.org/a@v1/LICENSE.txt', 'usr/share/licenses/go/LICENSE'):
-            write(self.sysroot / path, f'{path}\n')
+            write(self.sysroot / path, text(path))
         write(self.sysroot / 'build/go/pkg/mod/example.org/a@v1/a.go', 'package a\n')
         write(self.work / 'modules', 'example.org/a v1 /build/go/pkg/mod/example.org/a@v1\nexample.org/desync  /build/desync\n')
         self.run_tool('modules', self.sysroot, self.work / 'modules')
@@ -418,6 +474,9 @@ class ImageLicences(unittest.TestCase):
         self.assertEqual({path.relative_to(texts).as_posix() for path in texts.rglob('*') if path.is_file()},
                          {'LICENSE', 'MODULES', 'go/LICENSE', 'example.org/a@v1/LICENSE.txt'})
         self.assertTrue((texts / 'MODULES').read_text().endswith('\n\nexample.org/a v1\n'))
+        shutil.rmtree(texts)
+        write(self.sysroot / 'build/go/pkg/mod/example.org/a@v1/a.go', '// SPDX-License-Identifier: MIT\npackage a\n')
+        self.run_tool('modules', self.sysroot, self.work / 'modules', finds='example.org/a v1 is compiled into desync, without the full text of MIT')
         (self.sysroot / 'build/go/pkg/mod/example.org/a@v1/LICENSE.txt').unlink()
         self.run_tool('modules', self.sysroot, self.work / 'modules', finds='example.org/a v1 is compiled into desync')
 

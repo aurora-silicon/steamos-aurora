@@ -15,7 +15,8 @@ usage: image-licences modules SYSROOT LIST
 
 "image" stops when a package's licence or a Rust crate in it has no text here,
 in layer/licenses or in image/licenses, and when its PKGBUILD is not public.
-image/licenses/incomplete names the exceptions.
+image/licenses/incomplete names the exceptions. "modules" stops when a module
+has no text, or a source file in it names a licence whose text it lacks.
 """
 import hashlib
 import io
@@ -31,6 +32,7 @@ from pathlib import Path
 repo = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo / 'lib'))
 import licences  # noqa: E402
+from licence_texts import FULL, identifiers, is_text, without_full_text  # noqa: E402
 from licences import fail  # noqa: E402
 
 TEXTS = Path('usr/share/licenses')
@@ -49,9 +51,15 @@ def modules(sysroot, listed):
     for line in listed.read_text().splitlines():
         path, version, directory = line.split(' ')
         texts = [text for text in sorted((sysroot / directory.lstrip('/')).iterdir())
-                 if text.is_file() and MODULE_TEXT.match(text.name)]
+                 if MODULE_TEXT.match(text.name) and is_text(text)]
         if not texts:
             fail(f'{path} {version} is compiled into desync, without a licence text')
+        named = {name for file in (sysroot / directory.lstrip('/')).rglob('*.go')
+                 if not file.name.endswith('_test.go') and 'testdata' not in file.parts
+                 for name in identifiers(file.read_text(errors='replace'), file)}
+        missing = without_full_text(named, texts)
+        if missing:
+            fail(f'{path} {version} is compiled into desync, without the full text of {", ".join(missing)}')
         # desync itself is the module without a version.
         directory = target / f'{path}@{version}' if version else target
         directory.mkdir(parents=True, exist_ok=True)
@@ -88,7 +96,7 @@ class Package:
                 shutil.copytree(source, sysroot / TEXTS / self.name, dirs_exist_ok=True)
         own = [path for path in self.files if path.is_relative_to(sysroot / TEXTS)]
         added = (sysroot / TEXTS / self.name).rglob('*')
-        return sorted({path for path in [*own, *added] if path.is_file() and path.stat().st_size})
+        return sorted({path for path in [*own, *added] if is_text(path)})
 
     def missing(self, sysroot, texts):
         """The licences and crates that have no text. A package without files needs none."""
@@ -97,7 +105,10 @@ class Package:
         names = dict.fromkeys(re.findall(r'[\w.+-]+', ' '.join(self.licence))) or {'its licence': None}
         unknown = [name for name in names if name not in ('AND', 'OR', 'WITH') and not any(
             (sysroot / TEXTS / directory / f'{name}.txt').is_file() for directory in ('spdx', 'spdx/exceptions'))]
-        return ([] if texts else unknown) + licences.without_text(self.files, texts)
+        if texts:
+            # Its own texts have to be those, as far as it can be told.
+            unknown = without_full_text([name for name in unknown if name in FULL], texts)
+        return unknown + licences.without_text(self.files, texts)
 
     def archive(self, cache):
         """What pacman unpacked it from. GitHub's releases have no colon in a file's name."""

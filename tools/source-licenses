@@ -3,7 +3,8 @@
 from the files ninja read, those of the project and of everything it brings
 along, whether as a submodule, a wrap or a copied file. Stops when something
 it brings along has neither a licence text nor a notice, and when a file names
-a licence by its SPDX identifier whose full text is not among the texts.
+a licence by its SPDX identifier whose full text is not among the texts, or in
+a way that lib/licence_texts.py does not understand.
 
 usage: source-licenses SYSROOT SOURCE TEXTS OUT [BUILD...] < FILES
   SYSROOT  the root the build ran in
@@ -84,7 +85,7 @@ def main():
         said[owner] += len(texts_here)
         taken.update(texts_here)
         text = path.read_text(errors='replace')
-        for name in identifiers(text):
+        for name in identifiers(text, path):
             named[name].append(path.relative_to(root).as_posix())
         for notice in notices(text):
             said[owner] += 1
