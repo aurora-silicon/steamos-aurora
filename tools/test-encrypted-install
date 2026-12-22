@@ -34,6 +34,7 @@ repo = Path(__file__).resolve().parent.parent
 PASSWORD = 'Correct horse 42'
 SECOND = 'battery Staple 43'
 MARKER = 'home-marker-5f0c'
+KEYMAP = 'latin-1'  # dumpkeys' table of accents is not UTF-8
 WHICH = 'usr/share/steamos-aurora/which-layer'
 passed, failed = [], []
 
@@ -283,9 +284,14 @@ def first_boot(answer=None, name='firstboot', installs=True):
     return typed, report
 
 
+def dumpkeys(run_in=run):
+    """The console's keymap, by this system's dumpkeys or another's."""
+    return run_in('dumpkeys', '-C', '/dev/tty0', capture_output=True, encoding=KEYMAP).stdout
+
+
 def console_keys():
     """What the console's keys type. Not Shift+Tab, whose name SteamOS's kbd does not know."""
-    return [line for line in output('dumpkeys', '-C', '/dev/tty0').splitlines()
+    return [line for line in dumpkeys().splitlines()
             if not re.search(r'keycode +15 =|^string F246 ', line)]
 
 
@@ -329,7 +335,7 @@ class Slot:
         # KEYMAP instead of the saved one is a file its loadkeys refuses.
         self.has_layout = keymap is None
         if keymap:
-            (initramfs / 'usr/lib/steamos-aurora/unlock.keymap').write_text(keymap)
+            (initramfs / 'usr/lib/steamos-aurora/unlock.keymap').write_text(keymap, encoding=KEYMAP)
         self.run = new_run()
         self.initrd = System(initramfs, self.run, cmdline)
         self.initrd.start_udevd()
@@ -355,7 +361,7 @@ class Slot:
         console, log = Console(9), work / 'unlock.log'
         shell('exec 3<> "$1"; stty sane < "$1"; printf "\\033c" > "$1"', console.tty)
         # A new start has the kernel's keymap.
-        run('loadkeys', '-q', '-C', '/dev/tty0', input=kernel_keymap + '\n')
+        run('loadkeys', '-q', '-C', '/dev/tty0', input=kernel_keymap, encoding=KEYMAP)
         us = console_keys()
         agent = subprocess.Popen(self.initrd.command(
             'systemd-tty-ask-password-agent', '--watch', f'--console={console.tty}'), start_new_session=True)
@@ -491,7 +497,7 @@ def choose_password(console, process):
 
 
 work.mkdir(parents=True, exist_ok=True)
-kernel_keymap = output('dumpkeys', '-C', '/dev/tty0')
+kernel_keymap = dumpkeys()
 run('modprobe', 'dm-crypt')
 run('modprobe', 'btrfs')
 subprocess.run(['systemctl', 'stop', 'systemd-udevd-control.socket', 'systemd-udevd-kernel.socket',
@@ -532,7 +538,7 @@ print(report)
 # writes them as disk-password did before it left out Backtab.
 layout = console_keys()
 system = System(firstboot_root, work / 'run')
-as_dumped = system('dumpkeys', '-C', '/dev/tty0', capture_output=True).stdout
+as_dumped = dumpkeys(system)
 system.close()
 check('Backtab' in as_dumped and any(re.match(r'keycode +16 = \+?a\b', line) for line in layout),
       "the console has the Mac's Belgian keys, and the first boot's kbd a name for Shift+Tab")
@@ -576,14 +582,14 @@ run('dd', f'if={slot.links}/self/rootfs', f'of={slot.links}/other/rootfs', 'bs=1
 shutil.copy(root / 'var/lib/steamos-atomupd/rootfs.caibx', slot.run / 'bundle/rootfs.img.caibx')
 one = which_layer()
 keymap = root / 'var/lib/steamos-aurora/unlock.keymap'
-saved = keymap.read_text()
-keymap.write_text(as_dumped)
+saved = keymap.read_bytes()
+keymap.write_text(as_dumped, encoding=KEYMAP)
 answer = system('env', 'RAUC_BUNDLE_MOUNT_POINT=/run/bundle', '/usr/lib/rauc/post-install.sh', capture_output=True, check=False)
 print(answer.stderr)
 check(answer.returncode != 0 and 'loadkeys refuses the keyboard layout' in answer.stderr
       and not (slot.run / 'steamos-atomupd/reboot_for_update').exists(),
       "a keyboard layout the new slot's loadkeys refuses leaves the update unfinished")
-keymap.write_text(saved)
+keymap.write_bytes(saved)
 give_second_layer()
 system('env', 'RAUC_BUNDLE_MOUNT_POINT=/run/bundle', '/usr/lib/rauc/post-install.sh')
 check(output('blkid', '-p', '-o', 'value', '-s', 'TYPE', device('var-B')) == 'crypto_LUKS', 'var-B is still encrypted')
