@@ -1,0 +1,42 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Give iwd the Wi-Fi networks macOS saved. aurora-wifisync reads them from the
+# Mac's NVRAM, where macOS keeps them for its own recovery system, and writes
+# them as NetworkManager profiles; this turns those into iwd's network files.
+# It prints only how many there are: the output goes to the first-boot report.
+#
+# usage: macos-wifi PROFILES IWD_DIR
+set -euo pipefail
+(( $# == 2 )) || { echo "usage: macos-wifi PROFILES IWD_DIR" >&2; exit 1; }
+profiles=$1 iwd=$2
+umask 077
+export LC_ALL=C
+shopt -s nullglob
+mkdir -p "$iwd"
+count=0
+for profile in "$profiles"/aurora-macos-*.nmconnection; do
+  # aurora-wifisync names the profile by the network name's bytes in hex. iwd
+  # names its file by the name itself, or "=" and the same hex if that has
+  # more than letters, digits, spaces, "-" and "_".
+  hex=${profile##*/aurora-macos-}
+  hex=${hex%.nmconnection}
+  [[ $hex =~ ^([0-9a-f]{2}){1,32}$ ]] || continue
+  name="=$hex"
+  if [[ $hex != *00* ]]; then
+    printf -v ssid '%b' "$(sed 's/../\\x&/g' <<< "$hex")"
+    [[ $ssid =~ ^[A-Za-z0-9\ _-]+$ ]] && name=$ssid
+  fi
+  key=$(sed -n '/^psk=/{s///p;q}' "$profile")
+  if [[ $key =~ ^[0-9a-f]{64}$ ]]; then
+    printf '[Security]\nPreSharedKey=%s\n' "$key" > "$iwd/$name.psk"
+  elif [[ -n $key ]]; then
+    # Both write a passphrase's spaces and backslashes as \s and \\.
+    printf '[Security]\nPassphrase=%s\n' "$key" > "$iwd/$name.psk"
+  elif ! grep -q '^\[wifi-security\]' "$profile"; then
+    : > "$iwd/$name.open"
+  else
+    continue
+  fi
+  count=$(( count + 1 ))
+done
+echo "$count"

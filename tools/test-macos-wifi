@@ -1,0 +1,40 @@
+#!/bin/bash
+# Test firstboot/macos-wifi: the iwd network files it makes from the
+# NetworkManager profiles aurora-wifisync writes.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+fail() { echo "macos-wifi: $*" >&2; exit 1; }
+mkdir "$work/nm"
+profile() {  # NAME_BYTES [KEY]
+  local hex
+  hex=$(printf '%b' "$1" | od -An -v -tx1 | tr -d ' \n')
+  printf '[connection]\nid=x\ntype=wifi\nautoconnect-priority=-10\n\n[wifi]\nmode=infrastructure\nssid=x\n\n' \
+    > "$work/nm/aurora-macos-$hex.nmconnection"
+  (( $# == 1 )) || printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$2" >> "$work/nm/aurora-macos-$hex.nmconnection"
+}
+key=$(printf '0f%.0s' {1..32})
+profile 'Home Net_5-G' 'correct\shorse\\battery'
+profile 'Café' 'hunter22;#x'
+profile '=odd' 'p@ss=word'
+profile 'Raw' "$key"
+profile 'Cafe free'
+profile 'nul\x00' 'password'
+# Not aurora-wifisync's, a name it never writes, and a network without its key.
+printf '[wifi-security]\npsk=mine\n' > "$work/nm/Home.nmconnection"
+printf '[wifi-security]\npsk=bad\n' > "$work/nm/aurora-macos-..zz.nmconnection"
+printf '[wifi-security]\nkey-mgmt=wpa-psk\n' > "$work/nm/aurora-macos-6e6f.nmconnection"
+
+[[ $("$root/firstboot/macos-wifi" "$work/nm" "$work/iwd" 2>&1) == 6 ]] || fail "wrong count, or more output than a count"
+is() { [[ $(cat "$work/iwd/$1") == "$2" ]] || fail "$1 is wrong"; }
+is 'Home Net_5-G.psk' $'[Security]\nPassphrase=correct\\shorse\\\\battery'
+is '=436166c3a9.psk' $'[Security]\nPassphrase=hunter22;#x'
+is '=3d6f6464.psk' $'[Security]\nPassphrase=p@ss=word'
+is 'Raw.psk' $'[Security]\nPreSharedKey='"$key"
+is 'Cafe free.open' ''
+is '=6e756c00.psk' $'[Security]\nPassphrase=password'
+[[ $(find "$work/iwd" -type f | wc -l) == 6 ]] || fail "unexpected files"
+[[ -z $(find "$work/iwd" -type f ! -perm 600) ]] || fail "a network file others can read"
+[[ $("$root/firstboot/macos-wifi" "$work/none" "$work/iwd2") == 0 ]] || fail "no profiles is not 0 networks"
+echo "macos-wifi: passed"

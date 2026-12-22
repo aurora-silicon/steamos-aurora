@@ -133,7 +133,7 @@ if (( failures == 0 )) && starts_steamos && ! /usr/lib/steamos-aurora/recovery; 
   kept=1
 elif (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdline; then
   echo
-  if /usr/lib/steamos-aurora/keyboard "$espdir" && /usr/lib/steamos-aurora/network \
+  if /usr/lib/steamos-aurora/keyboard "$espdir" && /usr/lib/steamos-aurora/network "$espdir" \
     && /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk"; then
     installed=1
   elif starts_steamos; then

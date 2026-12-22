@@ -179,6 +179,13 @@ cp -a "$mnt/rootfs/var/." "$mnt/var/"
 # The computer's name and time zone macOS had, in SteamOS's /etc overlay on var.
 "$lib/mac-settings" "$esp/omarchy/install.conf" "$mnt/rootfs" "$mnt/var/lib/overlays/etc/upper" \
   | while read -r line; do say "$line"; done
+# Wi-Fi networks and Bluetooth devices from macOS, only if the owner chose
+# that: the layer's units read them from the Mac's NVRAM while this file exists.
+if grep -qx 'macos_wireless=1' "$esp/omarchy/install.conf"; then
+  mkdir -p "$mnt/var/lib/steamos-aurora"
+  : > "$mnt/var/lib/steamos-aurora/macos-wireless"
+  say "SteamOS will use macOS's Wi-Fi networks and Bluetooth devices"
+fi
 # The index of what is in slot A: the seed SteamOS's updater starts from.
 mkdir -p "$mnt/var/lib/steamos-atomupd"
 cp "$bundle/bundle/rootfs.img.caibx" "$mnt/var/lib/steamos-atomupd/rootfs.caibx"
