@@ -217,6 +217,8 @@ def image(sysroot, cache, listed, esp, desync, revision):
         'commit or checksum. Those at gitlab.archlinux.org are Arch Linux\'s, for packages that\n'
         'Arch Linux ARM built. Its own PKGBUILDs for these builds were not found; its present\n'
         f'changes are at https://github.com/{licences.ALARM}.\n\n'
+        'The source of many of them also has files under other licences than the package names,\n'
+        'whose texts are not all here. They are in the source.\n\n'
         + licences.entries([*parts.values(), ('desync', 'BSD-3-Clause AND others, in desync/', [desync])])
         + f'\nThe installer (firstboot/) and the scripts that build the image (tools/build-image):\n{here}\n')
     esp_texts(sysroot, packages, texts, parts, esp, here)

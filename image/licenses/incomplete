@@ -34,3 +34,21 @@ bankstown            its package has no texts of the Rust crates compiled into i
 python-cryptography  its package has no texts of the Rust crates compiled into it, those of Rust's own library included
 speakerguardd-v2     its package has no texts of the Rust crates compiled into it, those of Rust's own library included
 triforce-lv2         its package has no texts of the Rust crates compiled into it, those of Rust's own library included
+
+# Not lines, because the build cannot tell: the source of these 86 packages of
+# Arch Linux ARM's also has files under other licences, mostly BSD, MIT and ISC,
+# which the package doesn't name or have the text of. How many of the files are
+# compiled into it was not looked at. Found by reading the sources of all 213
+# packages that have one, tests and examples left out. SOURCES says it in
+# general. The packages that Aurora and Asahi ALARM built have those texts here.
+#   audit, bash, binutils, bluez, btrfs-progs, cairo, coreutils, dbus, dialog,
+#   diffutils, dtc, e2fsprogs, ell, fftw, file, findutils, flac, freetype2,
+#   gawk, gcc, gettext, glib2, glibc, gnupg, gnutls, grep, iproute2, iw, iwd,
+#   lame, libarchive, libbpf, libdrm, libebur128, libedit, libffi, libglvnd,
+#   libidn2, libimobiledevice, libjpeg-turbo, libnghttp2, libnl, libnsl,
+#   libpcap, libplist, libpsl, libsasl, libsecret, libsndfile, libssh2,
+#   libtiff, libxcrypt, libxml2, limine, linux-api-headers, llvm, lmdb, lv2,
+#   lvm2, lz4, mesa, mkinitcpio-busybox, mpg123, ncurses, nettle, nss,
+#   openldap, openssl, openssl-3, p11-kit, pam, pcre2, pixman, python, sed,
+#   shadow, spandsp, spirv-tools, sqlite, systemd, tpm2-tss, tzdata, upower,
+#   util-linux, v4l-utils, zstd.

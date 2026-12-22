@@ -18,11 +18,14 @@ usr/share/licenses/*  usr/share/doc/*/COPYING*  a public licence's text
 usr/share/licenses/*  usr/share/doc/*/LICENSE*  a public licence's text
 usr/share/licenses/*  usr/share/automake-*/COPYING  a public licence's text
 usr/share/licenses/*  usr/lib/firmware/GPL-*  a public licence's text
+usr/share/licenses/*  usr/share/guestos/*/usr/share/licenses/*  a public licence's text
 bundle/esp/aurora/licenses/*  usr/share/licenses/*  a public licence's text
 bundle/esp/aurora/licenses/*  usr/share/doc/*/COPYING*  a public licence's text
 bundle/esp/aurora/licenses/*  usr/share/doc/*/LICENSE*  a public licence's text
 bundle/esp/aurora/licenses/*  usr/share/automake-*/COPYING  a public licence's text
 bundle/esp/aurora/licenses/*  usr/lib/firmware/GPL-*  a public licence's text
+bundle/esp/aurora/licenses/*  usr/share/guestos/*/usr/share/licenses/*  a public licence's text
+bundle/esp/aurora/licenses/*  usr/share/libtool/COPYING.LIB  a public licence's text
 
 etc/ca-certificates/extracted/cadir/*.pem  etc/ca-certificates/extracted/cadir/*.pem  Mozilla's certificates, which update-ca-trust unpacks from ca-certificates-mozilla
 var/lib/pacman/local/*  usr/lib/holo/pacmandb/local/*  pacman's records of packages both have in the same version
