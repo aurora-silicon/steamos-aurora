@@ -6,7 +6,7 @@ name: Build
 # Everything here is signed with a throwaway key, so no installed Mac accepts it.
 on:
   push:
-    branches: [ci-dev/kit]
+    branches: [ci-dev/kit-usb]
 permissions:
   contents: read
   actions: read
@@ -23,57 +23,135 @@ env:
   # head until it merges).
   INSTALLER_COMMIT: 5b2e638a82e273b152b80b51a3b9efdef09dc69a
 jobs:
-  kit:
+  # First only the drive: is it what the kit takes for a USB drive, and does it
+  # keep what is written to it?
+  drive:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-          fetch-depth: 0
-      # The kit run 51092031133 built and tested, with another load. Its image
-      # and lifecycle test are run 51088319334's.
-      - name: Nothing else of the kit has changed since
+      - name: Plug a virtual USB drive in
         run: |
-          git diff --stat dab79c705722 HEAD
-          [[ -z $(git diff --name-only dab79c705722 HEAD | grep -vE '^(kit/(load|ssd_out\.py|README\.md|build-kit)|tests/test_kit_load\.py|\.github/.*)$') ]]
-      - name: The loader's tests
-        run: python3 -B -m unittest discover -s tests    # kit/ is compared with the kit below
+          uname -r
+          sudo truncate -s 8G /usb.img
+          disk=$(sudo tests/virtual-usb /usb.img AURORA-CI-1)
+          echo "DISK=$disk" >> "$GITHUB_ENV"
+          readlink -f "/sys/block/${disk##*/}"
+          udevadm settle
+          udevadm info -q property "$disk" | grep -E '^(DEVPATH|ID_BUS|ID_USB_SERIAL|ID_USB_SERIAL_SHORT|ID_MODEL|ID_PATH)='
+          lsblk -o NAME,SIZE,TRAN,VENDOR,MODEL,SERIAL,LOG-SEC,PHY-SEC,DISC-GRAN
+      - name: It keeps what is written, and shows new partitions
+        run: |
+          head -c 1G /dev/urandom > "$RUNNER_TEMP/random"
+          printf 'label: gpt\nstart=1MiB, size=2GiB\nsize=2GiB\n' | sudo sfdisk -q "$DISK"
+          sudo blockdev --rereadpt "$DISK"
+          time sudo dd if="$RUNNER_TEMP/random" of="${DISK}2" bs=4M oflag=direct conv=fsync status=none
+          echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+          time sudo cmp -n "$(( 1 << 30 ))" "$RUNNER_TEMP/random" "${DISK}2"
+          sudo mkfs.ext4 -q "${DISK}1"
+          sudo mount "${DISK}1" /mnt
+          if sudo blockdev --rereadpt "$DISK"; then echo "a mounted partition is not in use"; exit 1; fi
+          sudo umount /mnt
+          sudo blockdev --rereadpt "$DISK"
+          lsblk -f "$DISK"
+      - if: always()
+        run: sudo dmesg | grep -iE 'usb|vudc|vhci|gadget|scsi|sd[a-z]' | tail -n 60
+
+  # The kit of run 51099456286, on a USB drive.
+  usb:
+    needs: drive
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # With this branch's rule and check: all steps pass.
+          - kit: rule
+            files: kit/start kit/checks
+          # As it was built, without either: the update has to fail.
+          - kit: as-built
+            files: ''
+          # The check alone: it has to find that the rule is missing.
+          - kit: check-only
+            files: kit/checks
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: .github/scripts/free-disk
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: kit
-          path: /home/runner/steamos-aurora/tested
-          run-id: 51092031133
-          github-token: ${{ github.token }}
-      - name: Its load, and what belongs to it
-        run: |
-          cp -r "$WORK/tested" "$WORK/kit"
-          cp kit/{load,ssd_out.py,README.md} "$WORK/kit/"
-      - name: Only these three differ from the kit that was tested
-        run: |
-          cd "$WORK"
-          list() { ( cd "$1" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum ); }
-          list tested > tested.sums
-          list kit > kit.sums
-          echo "$(wc -l < tested.sums) files in the kit of run 51092031133, $(wc -l < kit.sums) in this one"
-          echo "$(comm -12 <(sort tested.sums) <(sort kit.sums) | wc -l) are byte for byte the same. The others, before (<) and now (>):"
-          { diff tested.sums kit.sums || :; } | grep '^[<>]' | tee differ
-          [[ $(awk '{print $1, $3}' differ | sort) == $(printf '%s\n' '< README.md' '< load' '> README.md' '> load' '> ssd_out.py' | sort) ]]
-          cd kit
-          sha256sum --strict -c --quiet SHA256SUMS
-          echo '80cf491aa1e53afe5508c5c3aea2d2e07a886ff76d118f1b9f11bc85570d2fbd  SHA256SUMS' | sha256sum --strict -c
-      - name: Build the builder container
-        run: .github/scripts/builder builder
-      - name: What is in the kit
-        run: |
-          git show ec2aed082d162badaaf23de6a42adf6e0995d967:layer/sources > "$WORK/pins"
-          docker run --rm --privileged --security-opt apparmor=unconfined \
-            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder .github/scripts/kit-content /work/kit /work/pins
-          cat "$WORK/kit/SHA256SUMS"; sha256sum "$WORK/kit/SHA256SUMS"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: kit
           path: /home/runner/steamos-aurora/kit
-          compression-level: 0
-          retention-days: 3
+          run-id: 51099456286
+          github-token: ${{ github.token }}
+      - name: The kit, with ${{ matrix.files || 'nothing changed' }}
+        env:
+          FILES: ${{ matrix.files }}
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          ( cd "$WORK/kit" && sha256sum --strict -c --quiet SHA256SUMS )
+          mkdir "$WORK/files"
+          zstd -dcf "$WORK/kit/initramfs.img" | sudo bsdtar -C "$WORK/files" -xf -
+          for file in kit/start kit/checks; do
+            if sudo cmp -s "$WORK/files/$file" "$file"; then echo "$file is the same: nothing to test"; exit 1; fi
+          done
+          if [[ -n $FILES ]]; then
+            # shellcheck disable=SC2086
+            sudo cp --parents $FILES "$WORK/files/"
+            ( cd "$WORK/files" && sudo find . -mindepth 1 -print0 | sort -z \
+              | sudo bsdtar --null --uid 0 --gid 0 --no-recursion --format newc -cf - -T - ) | zstd -q -T0 -1 > "$WORK/initramfs.img"
+            mv "$WORK/initramfs.img" "$WORK/kit/initramfs.img"
+          fi
+          sudo rm -r "${WORK:?}/files"
+      - name: The kit on the USB drive
+        id: boot
+        continue-on-error: true
+        run: |
+          sudo modprobe zram
+          sudo truncate -s 64G /usb.img
+          disk=$(sudo tests/virtual-usb /usb.img AURORA-CI-1)
+          lsblk -o NAME,SIZE,TRAN,SERIAL,LOG-SEC "$disk"
+          sudo tests/kit-boot "$WORK/kit" "$WORK/kit-boot" "$WORK/valve" AURORA-CI-1
+      - name: What the report says of the drive
+        if: always()
+        run: |
+          mkdir "$WORK/last"
+          last=$(sudo find "$WORK/kit-boot/report" -name '*.tar.gz' | sort | tail -n 1)
+          [[ -z $last ]] || sudo tar -C "$WORK/last" -xf "$last"
+          for file in "$WORK"/last/*/{usb-disk,rauc,starts}.txt; do
+            if sudo test -e "$file"; then echo "== ${file#"$WORK/last/"}"; sudo tail -n 60 "$file"; fi
+          done
+          sudo du -h /usb.img; df -h /
+      - name: As it should be
+        env:
+          KIT: ${{ matrix.kit }}
+          BOOT: ${{ steps.boot.outcome }}
+        run: |
+          steps=$WORK/kit-boot/steps.txt
+          sudo cat "$steps"
+          case $KIT in
+            rule) [[ $BOOT == success ]] ;;
+            as-built) sudo grep -E '^2\. A: checks +PASS$' "$steps"; sudo grep -E '^3\. A: update +FAIL' "$steps" ;;
+            check-only) sudo grep -E "^2\. A: checks +FAIL: udev does not know sd[a-z]1 as the system's$" "$steps"
+              sudo grep -E "Steam's rule for USB drives started for sd" "$steps" ;;
+          esac
+      # Logs only: Valve's files stay on the runner.
+      - name: Collect the logs
+        if: always()
+        run: |
+          mkdir -p "$WORK/logs"
+          sudo cp -r "$WORK"/kit-boot/{*.log,*.txt,report} "$WORK/logs/" || :
+          sudo dmesg > "$WORK/logs/host-dmesg.txt"
+          sudo chown -R "$(id -u)" "$WORK/logs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-usb-logs-${{ matrix.kit }}
+          path: /home/runner/steamos-aurora/logs
+          if-no-files-found: ignore
+          retention-days: 14
