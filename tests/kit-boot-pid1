@@ -4,7 +4,8 @@
 # which systemd leaves out in a container: /run/initramfs becomes the root and
 # its shutdown program PID 1.
 #
-# usage: kit-boot-pid1 first INITRD | kit-boot-pid1 next
+# usage: kit-boot-pid1 first INITRD [DRIVE] | kit-boot-pid1 next
+#   DRIVE  the USB drive the kit may see, sdX
 set -euo pipefail
 unset KIT_BOOT_PID1
 stage=$1
@@ -32,11 +33,15 @@ if [[ $stage == first ]]; then
   mount -t sysfs sysfs "$tree/sys"
   mount -t cgroup2 cgroup2 "$tree/sys/fs/cgroup"
   mount --bind "$tree/kit/cmdline-blacklist" "$tree/sys/module/kernel/parameters/module_blacklist"
-  # A machine without disks, and a device tree as a Mac's.
+  # A machine without other disks, and a device tree as a Mac's.
   for hidden in block bus/pci/drivers class/nvme class/mtd; do
     if [[ -d $tree/sys/$hidden ]]; then mount -t tmpfs tmpfs "$tree/sys/$hidden"; fi
   done
   for name in loop{0..15} zram{0..3}; do ln -s "../devices/virtual/block/$name" "$tree/sys/block/$name"; done
+  if [[ -n ${3:-} ]]; then
+    drive=$(realpath "/sys/block/$3")
+    ln -s "..${drive#/sys}" "$tree/sys/block/$3"
+  fi
   mount -t tmpfs tmpfs "$tree/sys/firmware"
   mkdir -p "$tree/sys/firmware/devicetree/base/chosen"
   printf 'aurora,test\0' > "$tree/sys/firmware/devicetree/base/compatible"

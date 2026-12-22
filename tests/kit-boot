@@ -2,17 +2,19 @@
 # Start the hardware kit without a Mac: its own initramfs from its first
 # program on, as PID 1 of a PID namespace on this machine's kernel, up to its
 # summary, which must have every step passed. This covers the kit itself: the
-# test disk in RAM, the installer's own system on it, the update, every handover
-# between the systems, the report. It cannot cover what the kit is for: Aurora's
-# kernel, the Mac's drivers and Game Mode.
+# test disk in RAM or on USB, the installer's own system on it, the update,
+# every handover between the systems, the report. It cannot cover what the kit
+# is for: Aurora's kernel, the Mac's drivers and Game Mode.
 #
 # The kit is told that the machine has the memory of a 24 GB Mac, or it would
 # leave the update out. What the two slots really take shows in memory.log.
 #
-# usage: kit-boot KIT_DIR WORK CACHE
+# usage: kit-boot KIT_DIR WORK CACHE [DRIVE]
 #   KIT_DIR  kit/build-kit's output
 #   WORK     new directory: console.log, memory.log and the report
 #   CACHE    Valve's files, for tools/valve-mirror
+#   DRIVE    the serial number of an empty USB drive (tests/virtual-usb), which
+#            the kit then uses as its test disk: kit.disk=usb
 #
 # Needs root on an arm64 machine with docker that nobody else uses. The kit's
 # guard would refuse this machine, whose disks are not on USB, so the kit gets a
@@ -22,10 +24,17 @@ set -euo pipefail
 trap 'echo "kit-boot failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-(( $# == 3 )) || { echo "usage: kit-boot KIT_DIR WORK CACHE" >&2; exit 2; }
-kit=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3")
+(( $# == 3 || $# == 4 )) || { echo "usage: kit-boot KIT_DIR WORK CACHE [DRIVE]" >&2; exit 2; }
+kit=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3") serial=${4:-} drive=
 [[ $(uname -m) == aarch64 && $(id -u) == 0 ]] || { echo "kit-boot: needs root on arm64" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
+if [[ -n $serial ]]; then
+  udevadm settle
+  for device in /sys/block/sd*; do
+    [[ $(udevadm info -q property "$device" | sed -n 's/^ID_USB_SERIAL_SHORT=//p') != "$serial" ]] || drive=${device##*/}
+  done
+  [[ -n $drive ]] || { echo "kit-boot: no USB drive $serial" >&2; exit 2; }
+fi
 mkdir -p "$work"/{initrd,report} "$cache"
 # This machine's own udev, and its login on the terminal the installer takes:
 # started anew each time that is taken away, it would hang the installer up.
@@ -89,7 +98,7 @@ Type=oneshot
 ExecStart=/usr/bin/mount --make-rshared /
 UNIT
 ln -s ../kit-boot-mounts.service "$files/run/systemd/system/sysinit.target.wants/"
-echo "$(< "$kit/cmdline") kit.mirror=http://$gateway:$port kit.report=http://$gateway:8099 kit.wait=60" > "$files/cmdline"
+echo "$(< "$kit/cmdline") kit.mirror=http://$gateway:$port kit.report=http://$gateway:8099 kit.wait=60${serial:+ kit.disk=usb:$serial}" > "$files/cmdline"
 sed -n 's/.*module_blacklist=\([^ ]*\).*/\1/p' "$files/cmdline" > "$files/cmdline-blacklist"
 # The kit's first program needs a watchdog to open; a file does.
 [[ -e /dev/watchdog ]] || touch /dev/watchdog
@@ -97,7 +106,7 @@ sed -n 's/.*module_blacklist=\([^ ]*\).*/\1/p' "$files/cmdline" > "$files/cmdlin
 # The kernel's list of partitions without this machine's disks, which may be
 # NVMe as a Mac's: in /dev, which every start of the kit shares. Written over in
 # its place, and only when it changes, since the kit has the file itself.
-partitions() { grep -E '^(major|$)|(loop|zram|nbd|ram)[0-9]' /proc/partitions; }
+partitions() { grep -E "^(major|$)|(loop|zram|nbd|ram)[0-9]${drive:+| ${drive}[0-9]*$}" /proc/partitions; }
 partitions > /dev/kit-boot-partitions
 while sleep 0.2; do
   listed=$(partitions; echo .)
@@ -128,7 +137,7 @@ while :; do
   enter=(unshare --pid --fork --kill-child
     nsenter --mount="/proc/$holder/ns/mnt" --net="/proc/$netns/ns/net" --cgroup="/proc/$holder/ns/cgroup"
     --uts="/proc/$holder/ns/uts" --ipc="/proc/$holder/ns/ipc"
-    bash -c "$pid1" kit-boot-pid1 "$stage" "$work/initrd")
+    bash -c "$pid1" kit-boot-pid1 "$stage" "$work/initrd" "$drive")
   # A program that hangs the terminal up sends SIGHUP to unshare, which would
   # take the whole PID namespace with it.
   ( echo "$BASHPID" > /sys/fs/cgroup/kit-boot/cgroup.procs
