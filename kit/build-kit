@@ -1,0 +1,104 @@
+#!/bin/bash
+# Build the hardware test kit: one kernel, one initramfs and the kernel
+# arguments, which test a first-boot image on a real Mac from RAM. kit/README.md
+# says how it is started and what it does.
+#
+# usage: build-kit BUNDLE OUTPUT_DIR [--audio]
+#   BUNDLE   tools/build-image's bundle
+#   --audio  leave the Mac's sound drivers in, to check PipeWire with its card.
+#            Without it the kernel refuses them, and nothing can make a sound.
+#
+# Runs in the CI's builder container on arm64, without root, as build-image does.
+# OUTPUT_DIR gets vmlinuz, initramfs.img, cmdline and SHA256SUMS. The kit holds
+# no SteamOS: the first boot downloads that from Valve, or from kit.mirror=.
+set -euo pipefail
+trap 'echo "build-kit failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+(( $# == 2 || $# == 3 )) || { echo "usage: build-kit BUNDLE OUTPUT_DIR [--audio]" >&2; exit 2; }
+bundle=$(realpath "$1") out=$(realpath -m "$2") audio=${3:-}
+[[ -z $audio || $audio == --audio ]] || { echo "build-kit: unknown option $audio" >&2; exit 2; }
+if [[ ${KIT_IN_NAMESPACE:-0} != 1 ]]; then
+  [[ $(uname -m) == aarch64 ]] || { echo "build-kit runs on aarch64" >&2; exit 2; }
+  [[ -f $bundle/image.json && -f $bundle/boot.img ]] || { echo "$bundle is not an image bundle" >&2; exit 2; }
+  [[ ! -e $out ]] || { echo "$out exists; use a new output directory" >&2; exit 2; }
+  mkdir -p "$out"
+  export KIT_IN_NAMESPACE=1
+  exec unshare --map-auto --map-root-user --mount --pid --fork --kill-child "$0" "$@"
+fi
+
+work=$out/work
+mkdir -p "$work"/{files,layer}
+from_boot() { debugfs -R "dump $1 $2" "$bundle/boot.img" 2> /dev/null; [[ -s $2 ]] || { echo "build-kit: Boot has no $1" >&2; exit 1; }; }
+
+# The kernel is Boot's, and the layer in the image must carry the same one:
+# the kit starts SteamOS on the kernel already running.
+from_boot /vmlinuz-linux-aurora "$out/vmlinuz"
+from_boot /steamos/system.sqfs "$work/system.sqfs"
+from_boot /steamos/layer/layer.json "$work/layer/layer.json"
+archive=$(jq -r .archive "$work/layer/layer.json")
+from_boot "/steamos/layer/$archive" "$work/layer/$archive"
+unsquashfs -q -n -d "$work/system" "$work/system.sqfs" > /dev/null
+kernel=$(ls "$work/system/usr/lib/modules")
+mkdir "$work/layer/files"
+zstd -dc "$work/layer/$archive" | tar -x -C "$work/layer/files" --wildcards '*/modules/*/vmlinuz' '*usr/share/steamos-aurora/grub.d/*'
+layer_kernel=$(basename "$(dirname "$(find "$work/layer/files" -name vmlinuz)")")
+[[ $layer_kernel == "$kernel" ]] || {
+  echo "build-kit: the image starts Linux $kernel and its layer has $layer_kernel; build both from the same packages" >&2; exit 1; }
+
+# The kernel arguments: the slot's own, which the kernel reads only once, then
+# the kit's.
+sound=()
+[[ -n $audio ]] || sound=(snd_soc_macaudio snd_soc_apple_mca snd_soc_aop snd_soc_t8152_aop_audio snd_usb_audio)
+arguments() {
+  local GRUB_CMDLINE_LINUX='' GRUB_CMDLINE_LINUX_DEFAULT='' snippet
+  while read -r snippet; do source "$snippet"; done < <(find "$work/layer/files" -path '*/grub.d/*.cfg' | sort)
+  echo "$GRUB_CMDLINE_LINUX $GRUB_CMDLINE_LINUX_DEFAULT"
+  grep -v '^#' "$root/kit/cmdline" | sed "s/,@AUDIO@/$(IFS=,; echo "${sound[*]:+,${sound[*]}}")/"
+  [[ -z $audio ]] || echo kit.audio=1
+}
+arguments | tr -s ' \n' ' ' | sed 's/^ //; s/ $//' > "$out/cmdline"
+echo >> "$out/cmdline"
+(( $(wc -c < "$out/cmdline") < 1500 )) || { echo "build-kit: the kernel arguments are too long to add to" >&2; exit 1; }
+
+# The initramfs: the kit's first program with the few modules and tools it
+# needs, made by the first-boot system's own mkinitcpio; then the kit and the
+# image as a second archive, which the kernel unpacks after it.
+system=$work/system
+install -Dm755 "$root/kit/init" "$system/usr/lib/aurora-kit/init"
+cat > "$system/usr/lib/initcpio/install/aurora-kit" <<'HOOK'
+#!/bin/bash
+build() {
+  local binary
+  map add_module loop zram squashfs overlay ext4 vfat btrfs nls_cp437? nls_iso8859-1? nls_ascii?
+  for binary in bash mount umount mountpoint mkdir cp cat ln sleep sed uname readlink tail chroot modprobe switch_root; do
+    add_binary "$(command -v "$binary")"
+  done
+  add_symlink /usr/bin/sh bash
+  add_file /usr/lib/aurora-kit/init /init 755
+}
+HOOK
+printf 'MODULES=()\nBINARIES=()\nFILES=()\nHOOKS=(aurora-kit)\nCOMPRESSION=zstd\n' > "$system/etc/aurora-kit.conf"
+mount --rbind /dev "$system/dev"
+mount -t proc proc "$system/proc"
+mount --rbind /sys "$system/sys"
+mount -t tmpfs tmpfs "$system/run"
+mount -t tmpfs tmpfs "$system/tmp"
+chroot "$system" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 mkinitcpio -k "$kernel" -c /etc/aurora-kit.conf -g /tmp/kit.img
+cp "$system/tmp/kit.img" "$out/initramfs.img"
+umount -R -l "$system"/{tmp,run,sys,proc,dev}
+! lsinitcpio "$out/initramfs.img" | grep -E 'nvme|mmc_block|spi-nor|/snd' || { echo "build-kit: a driver the kit must not have is in it" >&2; exit 1; }
+
+kit=$work/files/kit
+mkdir -p "$kit/bundle"
+cp -r "$root"/kit/{start,test-disk,boot-disk,lay-out-disk,storage-guard,slot-checks,slot-update,after-firstboot,checks,games,lib,install.conf,run} "$kit/"
+cp "$root/tests/check-removal" "$kit/"
+cp "$root/releases/$(jq -r .steamos_release "$bundle/image.json")" "$kit/release"
+echo "$(git -C "$root" rev-parse --short=12 HEAD 2> /dev/null || echo unknown) with image $(jq -r .image_version "$bundle/image.json")" > "$kit/version"
+cp -r --sparse=always "$bundle"/{image.json,boot.img,root.img,esp} "$kit/bundle/"
+( cd "$work/files" && find kit -print0 | sort -z | bsdtar --null --uid 0 --gid 0 --no-recursion --format newc -cf - -T - ) \
+  | zstd -q -T0 -6 >> "$out/initramfs.img"
+chmod -R u+w "$work"
+rm -rf --one-file-system -- "${work:?}"
+( cd "$out" && sha256sum vmlinuz initramfs.img cmdline > SHA256SUMS )
+echo "Kit for Linux $kernel in $out: initramfs $(( $(stat -c %s "$out/initramfs.img") / 1048576 )) MiB"

@@ -1,0 +1,112 @@
+#!/bin/bash
+# The kit's checks of the installed SteamOS, run in it as root once it starts.
+# What must hold gets a line in the step's result when it does not; everything
+# else that helps to read a failure is only kept.
+export PATH=/usr/bin
+# shellcheck source=lib
+source /run/initramfs/kit/lib
+cd "$out" || exit 1
+
+# The sound first: every output at 0 and muted, before anything can play.
+user=$(id -nu 1000)
+as_user() { runuser -u "$user" -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
+sinks() { as_user pw-dump 2> /dev/null | jq -r '.[] | select(.info.props["media.class"] == "Audio/Sink") | .id'; }
+mute() { local id; for id in $(sinks); do as_user wpctl set-volume "$id" 0; as_user wpctl set-mute "$id" 1; done; }
+for _ in $(seq 60); do as_user wpctl status > /dev/null 2>&1 && break; sleep 1; done
+mute
+
+session() {
+  # Game Mode: gamescope on the screen and Steam's client in it.
+  for _ in $(seq 180); do
+    pgrep -x gamescope > /dev/null && pgrep -x steam > /dev/null && break
+    pgrep -f gamescope-wl > /dev/null && pgrep -x steam > /dev/null && break
+    sleep 1
+  done
+  mute
+  sleep "$(( $(argument settle) + 60 ))"
+  as_user systemctl --user --no-pager status > user-units.txt 2>&1
+  as_user systemctl --user --failed --no-legend > user-failed.txt 2>&1
+  as_user journalctl --user -b --no-pager > user-journal.txt 2>&1
+  if as_user systemctl --user is-active --quiet gamescope-session.service; then pass "Game Mode runs"; else fail "Game Mode's gamescope-session is not running"; fi
+  pgrep -x steam > /dev/null && pass "Steam runs" || fail "Steam is not running"
+  coredumpctl --no-pager --no-legend list > coredumps.txt 2>&1
+  if grep -qE 'gamescope|steam|Xwayland|FEX' coredumps.txt; then fail "a program of Game Mode crashed (coredumps.txt)"; fi
+  # What is on the screen, for the report.
+  as_user env GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 gamescopectl screenshot "/run/user/1000/kit.png" > /dev/null 2>&1; sleep 3
+  cp /run/user/1000/kit.png screen.png 2> /dev/null
+}
+
+graphics() {
+  ls -l /dev/dri > graphics.txt 2>&1
+  for tool in 'vulkaninfo --summary' 'glxinfo -B'; do echo "== $tool"; as_user $tool; done >> graphics.txt 2>&1
+  if ! compgen -G '/dev/dri/renderD*' > /dev/null; then fail "no GPU driver (no render node)"; fi
+  dmesg | grep -iE 'asahi|agx|drm|dcp' > graphics-kernel.txt
+  if grep -qiE 'gpu.*(fault|timeout|hang|crash|panic)|\*\*\* .*gpu' graphics-kernel.txt; then fail "the kernel reports a GPU fault (graphics-kernel.txt)"; fi
+}
+
+sound() {
+  # A Mac's own speakers have no protection in this layer yet: PipeWire must
+  # have no output for them. Every other output stays at 0 and muted.
+  { cat /proc/asound/cards /proc/asound/pcm; as_user wpctl status; as_user pw-dump; } > sound.txt 2>&1
+  local id state path
+  for id in $(sinks); do
+    state=$(as_user wpctl get-volume "$id")
+    path=$(as_user pw-dump "$id" | jq -r '.[0].info.props["api.alsa.path"] // ""')
+    [[ $state == "Volume: 0.00 [MUTED]" ]] || fail "sound output $id is not muted ($state)"
+    [[ ! $path =~ ^hw:AppleJ[0-9]+,[12]$ ]] || fail "PipeWire has an output for the Mac's speakers ($path)"
+  done
+  if as_user systemctl --user is-active --quiet pipewire.service wireplumber.service; then pass "PipeWire and WirePlumber run"; else fail "PipeWire or WirePlumber is not running"; fi
+  if [[ $(argument audio) == 1 ]]; then
+    grep -q AppleJ /proc/asound/cards && pass "the Mac's sound card is there" || fail "the Mac has no sound card"
+  elif grep -q AppleJ /proc/asound/cards; then
+    fail "the Mac's sound card is there, though the kit leaves it out"
+  fi
+}
+
+slot_checks() {
+  bash /run/initramfs/kit/slot-checks "$out"
+  local checks=$out/$slot/checks.txt line
+  for line in "slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "keyboard: the Mac's keys" "frame mounts: masked" \
+    "steam client: loads" "fex: runs x86_64" "steam launcher: x86 runtime through FEX" "steam fex app: aurora fex" \
+    "steam default tool: proton experimental arm64" "steam proton: aurora fex dlls"; do
+    grep -qxF -- "$line" "$checks" && pass "$line" || fail "slot $slot lacks '$line'"
+  done
+}
+
+rauc_url() {
+  # From where the first boot got SteamOS: Valve, or the mirror it was given.
+  local release mirror
+  release=$(bash -c 'source /run/initramfs/kit/release && echo "$BUNDLE_URL"')
+  mirror=$(argument mirror)
+  if [[ -n $mirror ]]; then echo "$mirror/${release#https://*/}"; else echo "$release"; fi
+}
+
+case $task in
+  checks)
+    slot_checks
+    session
+    graphics
+    sound
+    # Time for a person at the Mac: Steam's sign-in and the games in the runbook.
+    hold=$(( $(argument hold) + 0 ))
+    if (( hold )); then
+      echo "kit: holding for $hold minutes, or until /run/kit-continue exists"
+      for (( i = 0; i < hold * 6; i++ )); do [[ -e /run/kit-continue ]] && break; sleep 10; done
+      bash /run/initramfs/kit/games > games.txt 2>&1 || fail "$(tail -n 1 games.txt)"
+      mute
+    fi ;;
+  update)
+    bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
+    grep -qx 'rauc exit 0' rauc.txt || fail "the update failed (rauc.txt, rauc-journal.txt)"
+    [[ $(tail -n 1 bootconf.txt) != "$slot" ]] || fail "after the update, SteamOS still starts slot $slot" ;;
+  checks-and-back)
+    slot_checks
+    session
+    graphics
+    sound
+    other=A
+    [[ $slot == A ]] && other=B
+    steamos-bootconf --image "$other" set-mode reboot || fail "slot $other could not be asked for" ;;
+  *) fail "no task $task" ;;
+esac
+finish_step

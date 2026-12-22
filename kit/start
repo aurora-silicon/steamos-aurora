@@ -1,0 +1,119 @@
+#!/bin/bash
+# What the Mac's restart is to the kit: PID 1 between two starts from the test
+# disk. kit/init enters it once, and systemd every time a system started here
+# restarts (as /run/initramfs/shutdown). It judges the start that ended, then
+# starts what the disk now says, or ends the test and restarts the Mac itself.
+export PATH=/usr/bin
+exec < /dev/console > /dev/console 2>&1
+set -uo pipefail
+mount --make-rprivate /
+report=/report
+argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
+
+exec {watchdog}> /dev/watchdog
+( while echo >&"$watchdog"; do sleep 5; done ) &
+feeder=$!
+release() { kill "$feeder"; wait "$feeder" 2> /dev/null; exec {watchdog}>&-; }
+
+# What the last system left mounted, its kernel arguments first.
+while mountpoint -q /proc/cmdline; do umount /proc/cmdline; done
+[[ -d /oldroot ]] && umount -R -l /oldroot 2> /dev/null
+swapoff -a 2> /dev/null
+
+# Each start of the plan: what the disk must start, and its task there
+# (kit/checks). With too little memory for a second slot, the test ends after
+# the first; a USB drive has room for both.
+step=$(cat /kit/step 2> /dev/null || echo 0)
+if [[ ! -e /kit/plan ]]; then
+  printf '%s\n' 'firstboot install' 'A checks' > /kit/plan
+  if [[ $(argument stages) != install ]] && { [[ $(< /kit/disk) == usb* ]] || (( $(< /kit/memory) >= 22 * 1024 ** 3 )); }; then
+    printf '%s\n' 'A update' 'B checks-and-back' 'A checks' >> /kit/plan
+  fi
+fi
+mapfile -t plan < /kit/plan
+
+finish() {
+  local result=$1 number=0 line out wait=$(( $(argument wait) + 0 ))
+  dmesg > "$report/dmesg.txt"
+  tail -n +1 /sys/block/zram*/mm_stat > "$report/ram-disk.txt" 2> /dev/null
+  {
+    echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
+    echo "Mac: $(tr '\0' ' ' < /sys/firmware/devicetree/base/compatible 2> /dev/null)"
+    echo "Test disk: $(< /kit/disk), $(( $(< /kit/memory) / 1024 ** 3 )) GiB of RAM"
+    for line in "${plan[@]}"; do
+      number=$(( number + 1 ))
+      out=$report/$number-${line#* }/result
+      printf '%-28s %s\n' "$number. ${line/ /: }" "$(cat "$out" 2> /dev/null || echo 'not run')"
+    done
+    echo "RESULT: $result"
+  } > "$report/summary.txt"
+  # A USB drive labelled KITREPORT gets the report.
+  modprobe -a usb_storage uas 2> /dev/null
+  sleep 5
+  for device in /sys/class/block/sd*; do
+    [[ $(readlink -f "$device") =~ /usb[0-9]+/ ]] || continue
+    [[ $(blkid -p -o value -s LABEL "/dev/${device##*/}" 2> /dev/null) == KITREPORT ]] || continue
+    mkdir -p /mnt/usb
+    if mount "/dev/${device##*/}" /mnt/usb; then
+      tar -C "$report" -czf "/mnt/usb/aurora-kit-$(date -u +%Y%m%dT%H%M%SZ).tar.gz" . && echo "The report is on the KITREPORT drive."
+      umount /mnt/usb
+    fi
+  done
+  chvt 1 2> /dev/null
+  printf '\n\n'
+  cat "$report/summary.txt"
+  printf '\nThe Mac restarts into its own system in %d minutes.\n' "$(( (wait ? wait : 600) / 60 ))"
+  sleep "$(( wait ? wait : 600 ))"
+  sync
+  echo b > /proc/sysrq-trigger
+  sleep infinity
+}
+
+# The start that ended: its task leaves a result, or it did not get to one.
+if (( step > 0 )); then
+  read -r _ task <<< "${plan[step - 1]}"
+  out=$report/$step-$task
+  mkdir -p "$out"
+  [[ -s $out/result ]] || echo "FAIL: $(cat "$report/deadline" 2> /dev/null || echo 'the system ended before its checks did')" > "$out/result"
+  [[ $(< "$out/result") == PASS* ]] || finish "FAIL (${plan[step - 1]})"
+fi
+(( step < ${#plan[@]} )) || finish "PASS"
+/kit/storage-guard /sys /proc || finish "STOPPED: this Mac's own storage could be reached"
+
+read -r expected task <<< "${plan[step]}"
+echo "$(( step + 1 ))" > /kit/step
+out=$report/$(( step + 1 ))-$task
+mkdir -p "$out"
+rm -rf /next
+disk=$(/kit/test-disk attach) || { echo "FAIL: the test disk did not come back" > "$out/result"; finish "FAIL (${plan[step]})"; }
+sfdisk -J "$disk" > "$out/disk.json"
+found=$(/kit/boot-disk unpack "$disk" /next | tail -n 1)
+if [[ $found != "$expected" ]]; then
+  echo "FAIL: the disk starts '$found', not $expected" > "$out/result"
+  finish "FAIL (${plan[step]})"
+fi
+if [[ $(< /next/kernel) != "$(uname -r)" ]]; then
+  echo "FAIL: $found has the kernel $(< /next/kernel), but the kit runs $(uname -r)" > "$out/result"
+  finish "FAIL (${plan[step]})"
+fi
+
+# The test disk's ESP in the device tree, where m1n1 names the real one.
+chosen=/sys/firmware/devicetree/base/chosen
+if ! mountpoint -q "$chosen"; then
+  mkdir -p /chosen
+  mount -t tmpfs tmpfs /chosen
+  cp -r "$chosen/." /chosen/
+  for name in asahi aurora; do printf '%s\0' "$(< /kit/esp-uuid)" > "/chosen/$name,efi-system-partition"; done
+  mount --move /chosen "$chosen"
+fi
+
+# What the kit adds to the system it starts, all of it in /run: the test disk
+# holds only what an installation does.
+mkdir -p /next/run/udev/rules.d /next/run/systemd/system
+cp -a /kit/run/. /next/run/
+printf '%s %s\n' "$expected" "$task" > /next/run/kit-task
+# The watchdog in systemd's hands, and any drivers' options the kit sets.
+sed -i 's/$/ systemd.watchdog_sec=60 systemd.reboot_watchdog_sec=5min/' /next/cmdline
+echo "Starting $found from the test disk ($task)"
+release
+exec /kit/boot-disk enter /next /:/run/initramfs

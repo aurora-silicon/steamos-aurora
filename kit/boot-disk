@@ -1,0 +1,105 @@
+#!/bin/bash
+# Start what a disk would start on a Mac, on the kernel already running. The
+# steps of the Mac's firmware and boot loaders are read from the disk: the ESP
+# starts Aurora's GRUB, which starts the first boot from Boot, or SteamOS's
+# steamcl, which picks a slot and starts that slot's GRUB. Then the initramfs
+# that names takes over as PID 1, with the kernel arguments it would have had.
+#
+# usage: boot-disk unpack DISK DIR   what the disk starts, into the new
+#                                    directory DIR: name (firstboot, A or B),
+#                                    cmdline, kernel (the version its modules
+#                                    are for) and root/ (its initramfs). Prints
+#                                    the name.
+#        boot-disk enter DIR [SOURCE:TARGET]...
+#                                    become that system, as PID 1 in a mount
+#                                    namespace of its own. DIR/run, if there is
+#                                    one, goes into its /run, and each SOURCE is
+#                                    bound at TARGET there.
+#
+# Runs in the first-boot system (tools/build-image), without udev.
+set -euo pipefail
+fail() { echo "boot-disk: $*" >&2; exit 1; }
+usage() { fail "usage: boot-disk unpack DISK DIR | boot-disk enter DIR [SOURCE:TARGET]..."; }
+
+unpack() {
+  local disk=$1 dir=$2 table esp boot rootfs loader name node uuids config grub
+  [[ -b $disk && ! -e $dir ]] || usage
+  mkdir -p "$dir"/{esp,boot,rootfs}
+  trap 'umount "$dir/rootfs" "$dir/boot" "$dir/esp" 2> /dev/null || :' EXIT
+  table=$(sfdisk -J "$disk")
+  named() { jq -r --arg n "$1" '.partitiontable.partitions[] | select(.name == $n) | .node' <<< "$table"; }
+  esp=$(jq -r '.partitiontable.partitions[] | select(.type == "C12A7328-F81F-11D2-BA4B-00A0C93EC93B") | .node' <<< "$table")
+  [[ -b $esp ]] || fail "$disk has no single EFI system partition"
+  mount -t vfat -o ro "$esp" "$dir/esp"
+  loader=$dir/esp/EFI/BOOT/BOOTAA64.EFI
+  [[ -s $loader ]] || fail "the ESP starts nothing: no EFI/BOOT/BOOTAA64.EFI"
+  name=firstboot
+  rootfs=$(named rootfs-A)
+  if [[ -b $rootfs ]] && mount -t btrfs -o ro "$rootfs" "$dir/rootfs" 2> /dev/null; then
+    if cmp -s "$loader" "$dir/rootfs/usr/lib/steamos-efi/aarch64-efi/steamcl.efi"; then
+      # steamcl starts the slot asked for last whose configuration is valid;
+      # SteamOS's own tool answers which one that is.
+      name=$("$dir/rootfs/usr/lib/steamos-efi/steamos-bootconf" --conf-dir "$dir/esp/SteamOS/conf" selected-image)
+      [[ $name == A || $name == B ]] || fail "SteamOS's boot configuration selects '$name'"
+    fi
+    umount "$dir/rootfs"
+  fi
+  if [[ $name == firstboot ]]; then
+    # Aurora's GRUB finds Boot by the UUID its configuration names.
+    uuids=$(grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' "$dir/esp/EFI/BOOT/grub.cfg")
+    boot=
+    while read -r node; do
+      if grep -qxF "$(blkid -p -o value -s UUID "$node")" <<< "$uuids"; then boot=$node; break; fi
+    done < <(jq -r '.partitiontable.partitions[].node' <<< "$table")
+    [[ -b $boot ]] || fail "the ESP's GRUB names a Boot that is not on $disk"
+    mount -t ext4 -o ro "$boot" "$dir/boot"
+    config=$dir/boot/grub/grub.cfg
+  else
+    # The slot's GRUB is on its efi partition.
+    boot=$(named "efi-$name")
+    [[ -b $boot ]] || fail "$disk has no efi-$name partition"
+    mount -t vfat -o ro "$boot" "$dir/boot"
+    config=$dir/boot/EFI/steamos/grub.cfg
+    [[ -s ${config%/*}/grubaa64.efi ]] || fail "slot $name has no GRUB"
+  fi
+  # Both configurations have one entry: "linux /KERNEL ARGUMENTS", "initrd /FILE".
+  [[ $(grep -c '^linux ' "$config") == 1 && $(grep -c '^initrd ' "$config") == 1 ]] || fail "$name's grub.cfg is not one Linux entry"
+  grub=$(sed -n 's/^linux \([^ ]*\) .*/\1/p' "$config")
+  [[ -s $dir/boot$grub ]] || fail "$name has no kernel $grub"
+  sed -n 's/^linux [^ ]* //p' "$config" > "$dir/cmdline"
+  mkdir "$dir/root"
+  ( cd "$dir/root" && lsinitcpio -x "$dir/boot$(sed -n 's/^initrd //p' "$config")" )
+  [[ -x $dir/root/init ]] || fail "$name's initramfs has no init"
+  ls "$dir/root/usr/lib/modules" > "$dir/kernel"
+  echo "$name" > "$dir/name"
+  echo "$name"
+}
+
+enter() {
+  local dir=$1 bind new=/newroot
+  shift
+  (( $$ == 1 )) || fail "enter must run as PID 1"
+  # What reads its arguments from here: systemd, the initramfs's units, and
+  # modprobe for the modules' options. The variable covers systemd in a
+  # container, which looks elsewhere.
+  mount --bind "$dir/cmdline" /proc/cmdline
+  SYSTEMD_PROC_CMDLINE=$(< "$dir/cmdline")
+  export SYSTEMD_PROC_CMDLINE
+  mkdir -p "$new"
+  mount -t tmpfs -o mode=755 tmpfs "$new"
+  cp -a "$dir/root/." "$new/"
+  mkdir -p "$new/run"
+  mount -t tmpfs -o mode=755,nosuid,nodev tmpfs "$new/run"
+  if [[ -d $dir/run ]]; then cp -a "$dir/run/." "$new/run/"; fi
+  for bind in "$@"; do
+    mkdir -p "$new${bind#*:}"
+    mount --bind "${bind%%:*}" "$new${bind#*:}"
+  done
+  exec switch_root "$new" /init
+}
+
+case ${1:-} in
+  unpack) (( $# == 3 )) || usage; unpack "$2" "$3" ;;
+  enter) (( $# >= 2 )) || usage; shift; enter "$@" ;;
+  *) usage ;;
+esac

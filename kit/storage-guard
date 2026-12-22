@@ -1,0 +1,54 @@
+#!/bin/bash
+# Refuse to go on unless this kernel cannot reach the Mac's internal storage.
+# The kit's first program runs it before any driver is loaded, and it runs
+# again before every start from the test disk and in the installed SteamOS.
+#
+# usage: storage-guard SYS PROC      (/sys and /proc; a test gives its own)
+#
+# Exit status 0 when all of this holds; otherwise 1, with a line for each
+# thing that does not:
+# - the kernel itself refuses the drivers of internal storage: Apple's NVMe,
+#   PCI NVMe, SD cards, and the flash chip with the Mac's boot settings. That
+#   is kit/cmdline, which nothing can undo while the kernel runs;
+# - none of them is loaded or built in and active;
+# - every disk is a RAM disk, a loop device or on USB.
+set -uo pipefail
+(( $# == 2 )) || { echo "usage: storage-guard SYS PROC" >&2; exit 2; }
+sys=$1 proc=$2 refused=0
+refuse() { echo "storage-guard: REFUSED: $*"; refused=1; }
+
+# What the kernel was started with. module_blacklist is read back from the
+# kernel: the last one on the command line counts.
+blocked=
+[[ -r $sys/module/kernel/parameters/module_blacklist ]] && blocked=$(< "$sys/module/kernel/parameters/module_blacklist")
+for module in nvme_apple mmc_block spi_nor; do
+  [[ ,$blocked, == *,$module,* ]] || refuse "the kernel may load $module (module_blacklist=$blocked)"
+  [[ ! -e $sys/module/$module ]] || refuse "$module is already in the kernel"
+done
+for driver in platform/drivers/nvme-apple pci/drivers/nvme spi/drivers/spi-nor; do
+  [[ ! -e $sys/bus/$driver ]] || refuse "the driver ${driver##*/} is active"
+done
+for device in "$sys"/class/nvme/* "$sys"/class/mtd/*; do
+  [[ ! -e $device ]] || refuse "there is a device ${device##*/}"
+done
+
+[[ -d $sys/block ]] || refuse "no $sys/block to look at"
+for device in "$sys"/block/*; do
+  [[ -e $device || -L $device ]] || continue
+  name=${device##*/}
+  case $name in
+    loop[0-9]*|zram[0-9]*|ram[0-9]*|nbd[0-9]*) continue ;;
+  esac
+  [[ $(readlink -f "$device") =~ /usb[0-9]+/ ]] && continue
+  refuse "the disk $name is not a RAM disk, a loop device or on USB"
+done
+# What the kernel listed as partitions must agree.
+[[ -r $proc/partitions ]] || refuse "no $proc/partitions to look at"
+while read -r _ _ _ name; do
+  case $name in
+    nvme*|mmcblk*|mtdblock*) refuse "the kernel lists $name" ;;
+  esac
+done < <(tail -n +3 "$proc/partitions" 2> /dev/null)
+
+(( refused )) && exit 1
+echo "storage-guard: no internal storage can be reached"

@@ -1,0 +1,84 @@
+#!/bin/bash
+# The kit's test disk: made once, then attached again for every start, so the
+# kernel reads its partition table from the disk as after a restart.
+#
+# usage: test-disk create   make it, or take up the one on the USB drive
+#        test-disk attach   (again); prints the disk
+set -euo pipefail
+export PATH=/usr/bin
+fail() { echo "test-disk: $*" >&2; exit 1; }
+state=/kit/disk
+argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
+
+# A USB drive by its serial number. Only a whole disk on USB is ever looked at.
+usb_disk() {
+  local serial=$1 device path found=
+  for device in /sys/block/sd*; do
+    path=$(readlink -f "$device")
+    [[ $path =~ /usb[0-9]+/ ]] || continue
+    while [[ $path == */usb* && ! -e $path/serial ]]; do path=${path%/*}; done
+    [[ -e $path/serial && $(< "$path/serial") == "$serial" ]] || continue
+    [[ -z $found ]] || fail "two USB drives have the serial number $serial"
+    found=/dev/${device##*/}
+  done
+  [[ -n $found ]] || fail "no USB drive with the serial number $serial"
+  echo "$found"
+}
+
+case ${1:-} in
+  create)
+    cat /proc/cmdline > /kit/arguments
+    wanted=$(argument disk)
+    if [[ -n $wanted ]]; then
+      [[ $wanted == usb:?* ]] || fail "kit.disk=$wanted: only usb:SERIAL"
+      # USB comes up through udev, as in any start.
+      mkdir -p /run/udev
+      /usr/lib/systemd/systemd-udevd --daemon
+      udevadm trigger --type=subsystems; udevadm trigger --type=devices; udevadm settle --timeout=60 || :
+      /kit/storage-guard /sys /proc
+      for _ in $(seq 30); do disk=$(usb_disk "${wanted#usb:}" 2> /dev/null) && break; sleep 1; done
+      disk=$(usb_disk "${wanted#usb:}")
+      udevadm control --exit
+      echo "usb ${wanted#usb:}" > "$state"
+    else
+      # In RAM, compressed, and never more than 60% of it: a full disk fails
+      # the test rather than the Mac. A loop device on it has the partitions.
+      # Not zram0, which SteamOS may set up as its swap.
+      zram=zram$(< /sys/class/zram-control/hot_add)
+      [[ $zram != zram0 ]] || zram=zram$(< /sys/class/zram-control/hot_add)
+      echo zstd > "/sys/block/$zram/comp_algorithm"
+      echo "$(( $(jq .root_bytes /bundle/image.json) + 4 * 1073741824 ))" > "/sys/block/$zram/disksize"
+      echo "$(( $(< /kit/memory) * 6 / 10 ))" > "/sys/block/$zram/mem_limit"
+      echo "ram $zram" > "$state"
+      disk=$("$0" attach)
+    fi
+    if /kit/lay-out-disk --ours "$disk"; then
+      echo "test-disk: going on with the installation on $disk"
+    else
+      /kit/lay-out-disk /bundle "$disk" /kit/install.conf > /kit/esp-uuid || fail "$disk was not laid out"
+      esp=$(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[1].node')
+      mkdir -p /mnt/esp
+      mount -t vfat "$esp" /mnt/esp
+      mirror=$(argument mirror)
+      if [[ -n $mirror ]]; then mkdir -p /mnt/esp/aurora; echo "$mirror" > /mnt/esp/aurora/steamos-mirror; fi
+      if [[ -s /kit/firmware.cpio ]]; then mkdir -p /mnt/esp/vendorfw; cp /kit/firmware.cpio /mnt/esp/vendorfw/; fi
+      umount /mnt/esp
+      sfdisk -J "$disk" > /report/disk-before.json
+    fi
+    sfdisk -J "$disk" | jq -r '.partitiontable.partitions[1].uuid | ascii_downcase' > /kit/esp-uuid
+    ;;
+  attach)
+    read -r kind name < "$state"
+    if [[ $kind == ram ]]; then
+      loops() { losetup -n -O NAME -j "/dev/$name"; }
+      while read -r loop; do losetup -d "$loop"; done < <(loops)
+      for _ in $(seq 60); do [[ -n $(loops) ]] || break; sleep 0.5; done
+      [[ -z $(loops) ]] || fail "the test disk is still in use"
+      losetup --find --show --partscan --sector-size 4096 --direct-io=on "/dev/$name"
+    else
+      disk=$(usb_disk "$name")
+      blockdev --rereadpt "$disk"
+      echo "$disk"
+    fi ;;
+  *) fail "usage: test-disk create | attach" ;;
+esac

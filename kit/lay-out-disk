@@ -5,16 +5,24 @@
 # MiB one, as macOS's container ends. The other system's partition gets random
 # data, for a test to show nothing wrote to it.
 #
-# usage: lay-out-disk BUNDLE DISK INSTALL_CONF
+# usage: lay-out-disk BUNDLE DISK INSTALL_CONF   prints the ESP's partition
+#                                                UUID, which m1n1 puts in the
+#                                                device tree
+#        lay-out-disk --ours DISK                exit status 0 if this laid DISK
+#                                                out before
 #   BUNDLE        tools/build-image's bundle
 #   DISK          a block device without any partition or signature on it
 #   INSTALL_CONF  what the installer writes as omarchy/install.conf on the ESP
 #
-# Prints the ESP's partition UUID, which m1n1 puts in the device tree. Needs
-# root. Refuses a disk that holds anything: it never replaces a system.
+# Needs root. Refuses a disk that holds anything: it never replaces a system.
 set -euo pipefail
 
 fail() { echo "lay-out-disk: $*" >&2; exit 1; }
+other_name="Aurora test: another system"
+if [[ ${1:-} == --ours ]]; then
+  [[ $(sfdisk -J "$2" 2> /dev/null | jq -r '.partitiontable.partitions[0].name') == "$other_name" ]]
+  exit
+fi
 (( $# == 3 )) || fail "usage: lay-out-disk BUNDLE DISK INSTALL_CONF"
 bundle=$(realpath "$1") disk=$(realpath "$2") conf=$(realpath "$3")
 [[ -b $disk ]] || fail "$disk is not a block device"
@@ -35,12 +43,14 @@ esp_uuid=$(cat /proc/sys/kernel/random/uuid)
 linux_type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 flock "$disk" sfdisk -q "$disk" <<EOT
 label: gpt
-start=$(sectors $mib), size=$(sectors $other_bytes), type=7C3457EF-0000-11AA-AA11-00306543ECAC, name="Another system"
+start=$(sectors $mib), size=$(sectors $other_bytes), type=7C3457EF-0000-11AA-AA11-00306543ECAC, name="$other_name"
 start=$(sectors $esp_start), size=$(sectors "$efi_bytes"), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$esp_uuid
 start=$(sectors $boot_start), size=$(sectors "$boot_bytes"), type=$linux_type
 start=$(sectors $root_start), size=$(sectors "$root_bytes"), type=$linux_type
 EOT
-udevadm settle
+# Without udev, the kernel makes the partitions' nodes on its own.
+udev() { [[ ! -S /run/udev/control ]] || udevadm "$@"; }
+udev settle
 parts=()
 while read -r node; do parts+=("$node"); done < <(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[].node')
 (( ${#parts[@]} == 4 )) || fail "$disk did not get its four partitions"
@@ -49,8 +59,8 @@ while read -r node; do parts+=("$node"); done < <(sfdisk -J "$disk" | jq -r '.pa
 head -c "$other_bytes" /dev/urandom > "${parts[0]}"
 volume=$(image .efi_volume_id)
 mkfs.vfat -F 32 -S "$sector" -i "$volume" "${parts[1]}" > /dev/null
-dd if="$bundle/boot.img" of="${parts[2]}" bs=4M conv=sparse,fsync status=none
-dd if="$bundle/root.img" of="${parts[3]}" bs=4M conv=sparse,fsync status=none
+dd if="$bundle/boot.img" of="${parts[2]}" bs=4M conv=fsync status=none
+dd if="$bundle/root.img" of="${parts[3]}" bs=4M conv=fsync status=none
 mnt=$(mktemp -d)
 mount -t vfat "${parts[1]}" "$mnt"
 cp -r "$bundle"/esp/. "$mnt/"
@@ -58,5 +68,5 @@ mkdir -p "$mnt/omarchy"
 cp "$conf" "$mnt/omarchy/install.conf"
 umount "$mnt"
 rmdir "$mnt"
-udevadm trigger --settle "${parts[@]}"
+udev trigger --settle "${parts[@]}"
 echo "$esp_uuid"

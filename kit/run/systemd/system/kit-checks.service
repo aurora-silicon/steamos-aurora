@@ -1,0 +1,9 @@
+[Unit]
+Description=Aurora kit: checks of the installed SteamOS
+ConditionPathExists=/run/initramfs/kit/checks
+[Service]
+# Counts as started at once: graphical.target waits for what it wants.
+Type=exec
+ExecStart=/bin/bash /run/initramfs/kit/checks
+StandardOutput=journal+console
+StandardError=journal+console

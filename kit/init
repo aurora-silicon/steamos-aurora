@@ -1,0 +1,60 @@
+#!/bin/bash
+# The kit's first program: /init of its initramfs, PID 1. It stops unless the
+# Mac's internal storage is out of reach, starts the watchdog, makes the test
+# disk (in RAM, or on a USB drive the command line names) as the Aurora
+# installer leaves a Mac's, and hands over to kit/start in the first-boot
+# image's own system, from RAM.
+export PATH=/usr/bin
+mountpoint -q /proc || mount -t proc proc /proc
+mountpoint -q /sys || mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+mkdir -p /run /k
+exec < /dev/console > /dev/console 2>&1
+set -uo pipefail
+
+# Out of this, the Mac restarts, into its own system: nothing of it changed.
+stop() {
+  echo
+  echo "AURORA KIT: STOPPED: $*"
+  echo "Nothing was started or written. The Mac restarts in 60 seconds."
+  sleep 60
+  echo b > /proc/sysrq-trigger
+  sleep infinity
+}
+echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
+/kit/storage-guard /sys /proc || stop "this Mac's own storage could be reached"
+
+# From here a hang restarts the Mac: the watchdog runs until the next program
+# takes it over, and that one keeps it fed.
+exec {watchdog}> /dev/watchdog || stop "there is no watchdog"
+( while echo >&"$watchdog"; do sleep 5; done ) &
+feeder=$!
+
+fatal() { kill "$feeder"; stop "$*"; }
+modprobe -a loop zram squashfs overlay ext4 vfat btrfs nls_cp437 nls_iso8859-1 nls_ascii 2> /dev/null
+
+# The first-boot system out of the image's Boot, in a file system of its own:
+# this initramfs is emptied once the test disk is written.
+memory=$(( $(sed -n 's/^MemTotal: *\([0-9]*\) kB/\1/p' /proc/meminfo) * 1024 ))
+mount -t tmpfs -o size=90%,mode=755 tmpfs /k
+mkdir /k/{system,rw,work,kit,root,boot}
+mount -t ext4 -o ro,loop /kit/bundle/boot.img /k/boot || fatal "the kit's Boot image does not mount"
+cp /k/boot/steamos/system.sqfs /k/system.sqfs
+umount /k/boot
+mount -t squashfs -o ro,loop /k/system.sqfs /k/system || fatal "the first-boot system does not mount"
+mount -t overlay -o lowerdir=/k/system,upperdir=/k/rw,workdir=/k/work overlay /k/root || fatal "no overlay"
+new=/k/root
+mkdir -p "$new"/{kit,bundle,oldroot,report}
+for file in /kit/*; do [[ $file == /kit/bundle ]] || cp -r "$file" "$new/kit/"; done
+ln -s kit/start "$new/shutdown"
+echo "$memory" > "$new/kit/memory"
+mount --bind /kit/bundle "$new/bundle"
+for fs in dev proc sys run; do mount --rbind "/$fs" "$new/$fs"; done
+chroot "$new" /kit/test-disk create || fatal "the test disk could not be made"
+for fs in run sys proc dev; do umount -R -l "${new:?}/$fs"; done
+umount "$new/bundle"
+kill "$feeder"
+wait "$feeder" 2> /dev/null
+exec {watchdog}>&-
+# Closed without the letter that would stop it, the watchdog runs on.
+exec switch_root "$new" /kit/start

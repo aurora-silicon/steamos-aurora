@@ -1,0 +1,32 @@
+# shellcheck shell=bash
+# Sourced by what the kit runs inside a system it started: the step's report
+# directory (out), and how a step ends.
+kit=/run/initramfs/kit
+report=/run/initramfs/report
+read -r slot task < /run/kit-task
+out=$report/$(< "$kit/step")-$task
+failures=()
+fail() { failures+=("$*"); echo "kit: FAIL $*"; }
+pass() { echo "kit: ok $*"; }
+argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" "$kit/arguments"; }
+
+finish_step() {
+  "$kit/storage-guard" /sys /proc > "$out/storage-guard.txt" || fail "$(tail -n 1 "$out/storage-guard.txt")"
+  journalctl -b --no-pager > "$out/journal.txt" 2>&1
+  dmesg > "$out/dmesg.txt"
+  { cat /proc/meminfo; echo; tail -n +1 /sys/block/zram*/mm_stat; } > "$out/memory.txt" 2> /dev/null
+  if (( ${#failures[@]} )); then
+    printf 'FAIL: %s' "${failures[0]}" > "$out/result"
+    printf '\n      %s' "${failures[@]:1}" >> "$out/result"
+  else
+    echo PASS > "$out/result"
+  fi
+  # The report so far, to the computer that waits for it (kit/receive-report).
+  local url
+  url=$(argument report)
+  if [[ -n $url ]]; then
+    tar -C "$report" -cz . | curl -sSf --max-time 120 -T - "${url%/}/$(< "$kit/step")-$task.tar.gz" || echo "kit: the report could not be sent"
+  fi
+  sync
+  systemctl --no-block reboot
+}

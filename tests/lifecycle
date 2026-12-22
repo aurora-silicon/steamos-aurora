@@ -28,7 +28,7 @@ bundle=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3")
 [[ $(uname -m) == aarch64 && $(id -u) == 0 ]] || { echo "lifecycle: needs root on arm64" >&2; exit 2; }
 [[ -f $bundle/image.json && -f $bundle/boot.img ]] || { echo "$bundle is not an image bundle" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
-mkdir -p "$work"/{esp,var,test} "$cache"
+mkdir -p "$work"/{esp,test} "$cache"
 source "$root/releases/$(jq -r .steamos_release "$bundle/image.json")"
 say() { echo "== $(date -u +%T) $*"; }
 fail() { echo "lifecycle: FAIL $*" >&2; exit 1; }
@@ -38,7 +38,7 @@ loop='' stop=''
 cleanup() {
   docker rm -f lifecycle > /dev/null 2>&1 || :
   [[ -z ${MIRROR_PID:-} ]] || kill "$MIRROR_PID" 2> /dev/null || :
-  umount "$work/esp" "$work/var" 2> /dev/null || :
+  umount "$work/esp" 2> /dev/null || :
   [[ -z $loop ]] || detach || :
   systemctl start "${units[@]}" || :
 }
@@ -58,7 +58,6 @@ detach() {
   find /dev/disk -type l -lname "*/${loop#/dev/}*" -delete
   loop=
 }
-part() { sfdisk -J "$loop" | jq -er --arg n "$1" '.partitiontable.partitions[] | select(.name == $n) | .node'; }
 on_esp() { mount -t vfat "$esp" "$work/esp"; "$@"; umount "$work/esp"; }
 
 run=(docker run --name lifecycle --rm --privileged --cgroupns private
@@ -83,11 +82,9 @@ mirror=http://$gateway:$port
 
 say "the disk, as the Aurora installer leaves a Mac's"
 truncate -s "$(( $(jq .root_bytes "$bundle/image.json") + 4 * 1073741824 ))" "$work/disk.img"
-printf 'format=1\nencrypt=0\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\nkeymap=%s\nhostname=aurora-test\n' \
-  '2:26,31,,b4 16:61,41,e6,c6 41:40,23,2022,178' > "$work/install.conf"
 systemctl stop "${units[@]}"
 attach
-esp_uuid=$(first_boot /repo/tests/lay-out-disk /bundle "$loop" /work/install.conf | tail -n 1)
+esp_uuid=$(first_boot /repo/kit/lay-out-disk /bundle "$loop" /repo/kit/install.conf | tail -n 1)
 sfdisk -J "$loop" > "$work/before.json"
 other=$(sha256sum < "${loop}p1")
 on_esp bash -c 'mkdir -p "$1/aurora" && echo "$2" > "$1/aurora/steamos-mirror"' _ "$work/esp" "$mirror"
@@ -147,12 +144,12 @@ report() { cat "$work/esp/aurora/steamos-firstboot-report.txt"; }
 on_esp report | tee "$work/firstboot-report.txt"
 grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt" || fail "the install did not finish"
 
-# The checks run in SteamOS as a unit in slot A's /etc overlay; the update
-# carries it to slot B, as it does the user's own.
-mount "$(part var-A)" "$work/var"
-etc=$work/var/lib/overlays/etc/upper
-mkdir -p "$etc/systemd/system/multi-user.target.wants" "$etc/systemd/resolved.conf.d"
-cat > "$etc/systemd/system/lifecycle.service" <<'UNIT'
+# What the test adds to the SteamOS it starts, all of it in /run: the disk
+# holds only what an installation does. The commands run as a unit; and since
+# the container's network has no DHCP, the machine's DNS servers are named.
+units_dir=$work/run/systemd/system
+mkdir -p "$units_dir/multi-user.target.wants" "$work/run/systemd/resolved.conf.d"
+cat > "$units_dir/lifecycle.service" <<'UNIT'
 [Unit]
 Description=steamos-aurora lifecycle test
 Wants=network-online.target
@@ -162,12 +159,10 @@ Type=oneshot
 ExecStart=/bin/bash /run/test/run
 StandardOutput=journal+console
 UNIT
-ln -s ../lifecycle.service "$etc/systemd/system/multi-user.target.wants/"
-# The container's network has no DHCP to name a DNS server.
+ln -s ../lifecycle.service "$units_dir/multi-user.target.wants/"
 printf '[Resolve]\nDNS=%s\n' "$(awk '$1 == "nameserver" {printf "%s ", $2}' /run/systemd/resolve/resolv.conf)" \
-  > "$etc/systemd/resolved.conf.d/lifecycle.conf"
-umount "$work/var"
-cp "$root/tests/slot-checks" "$root/tests/slot-update" "$work/test/"
+  > "$work/run/systemd/resolved.conf.d/lifecycle.conf"
+cp "$root/kit/slot-checks" "$root/kit/slot-update" "$work/test/"
 
 # start_slot SLOT NAME: one start of the Mac into the slot its boot
 # configuration selects, which must be SLOT. SteamOS runs the commands on
@@ -175,12 +170,13 @@ cp "$root/tests/slot-checks" "$root/tests/slot-update" "$work/test/"
 start_slot() {
   local slot=$1 name=$2 selected
   { echo 'cd /run/test'; cat; echo "touch $name.done; sync; systemctl poweroff"; } > "$work/test/run"
-  selected=$(first_boot /repo/tests/boot-slot unpack "$esp" "/work/start-$name" | tail -n 1)
+  selected=$(first_boot /repo/kit/boot-disk unpack "$loop" "/work/start-$name" | tail -n 1)
   [[ $selected == "$slot" ]] || fail "$name: the boot configuration selects slot '$selected', not $slot"
+  cp -r "$work/run" "$work/start-$name/run"
   timeout -k 30 40m "${run[@]}" -t first-boot \
-    /repo/tests/boot-slot enter "/work/start-$name" /work/test > "$work/steamos-$name.log" 2>&1 || :
+    /repo/kit/boot-disk enter "/work/start-$name" /work/test:/run/test > "$work/steamos-$name.log" 2>&1 || :
   docker rm -f lifecycle > /dev/null 2>&1 || :
-  rm -r -- "${work:?}/start-$name/root"
+  rm -r -- "${work:?}/start-$name"
   detach
   attach
 }

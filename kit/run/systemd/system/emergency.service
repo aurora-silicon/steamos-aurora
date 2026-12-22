@@ -1,0 +1,6 @@
+[Unit]
+Description=Aurora kit: end a start that failed early
+DefaultDependencies=no
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "the system stopped in emergency mode" > /run/initramfs/report/deadline; journalctl -b --no-pager > /run/initramfs/report/emergency-journal.txt; systemctl --force reboot'
