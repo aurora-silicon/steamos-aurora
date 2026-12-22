@@ -36,6 +36,7 @@ trap 'kill $(jobs -p) 2> /dev/null || :; wait; rm -rf -- "${memory:?}"' EXIT
 # Each case, and the failure it must end with first. "-" is none: Game Mode starts.
 cases=(
   "ok -"
+  "no-screen -"         # and so no Game Mode after it
   "sense -"             # the speakers report voltage and current
   "step-1 -"            # without kit.speakers=selfcheck
   "later -"             # an installation that has its speakers already
@@ -77,6 +78,7 @@ cases=(
   "stopped-step-3 the check of the speakers was ended: signal"
   "killed-step-2 the check of the speakers was ended: signal"
   "killed-upgrade the check of the speakers was ended: signal"
+  "started-meanwhile the check of the speakers was ended: signal"    # speakerguardd, right after it was stopped
   "killed-failing the check of the speakers was ended: signal"
   "killed-step-3 the check of the speakers was ended: signal"
   "killed-twice ."      # what cleans up after it too: only PipeWire is certain
@@ -85,42 +87,46 @@ cases=(
 
 # A safeguard, a case that must fail without it, and what takes it out: a file
 # of the kit and a sed script without spaces (\x20), or "rm". Some stand behind another
-# one, which then has to go as well.
+# one, which then has to go as well. After "=>" is what has to be wrong then: any
+# other failure says nothing about this safeguard.
+passes="the check passed"
 safeguards=(
-  "devices-for-root ok run/udev/rules.d/72-aurora-kit-silent.rules rm"
-  "devices-for-root-unnoticed ok run/udev/rules.d/72-aurora-kit-silent.rules rm sound s/^..closed_to_user// speakers s/^..closed_to_user//;/^..silent/,/exit.1/d"
-  "helper-masked ok run/systemd/user/speakerguardd-v2-session.service rm"
-  "helper-mask-seen unmasked-etc sound s/==.masked\*/==\x20*/ speakers /session.is.not.masked/d"
-  "helper-mask-seen-by-the-user unmasked-home speakers /session.is.not.masked/d"
-  "speakerguardd-masked ok run/systemd/system/speakerguardd-v2.service rm"
-  "speakerguardd-mask-seen unmasked-speakerguardd sound s/LoadState).==.masked/LoadState)/"
-  "pipewire-masked ok audio/systemd/user/pipewire.service rm"
-  "pcm-closed sense-keeps speakers /^..closed.||/d"
-  "pcm-closed-first open-before sound /^..closed.||/d speakers /^..closed.||/d"
-  "opens-recorded check-opens speakers s/opened+=.*/;;/"
-  "opens-of-the-check-only check-opens speakers s/==.derived/!=\x20nothing/"
-  "opens-of-the-speakers-only sense-jack speakers s/D(1p|2c)/D.*/"
-  "opens-of-pcm-0 jack-step-2 speakers s/pcm\*)/pcm*D[^0]*)/"
-  "opens-of-pcm-0-with-pipewire jack-step-3 speakers s/pcm\*)/pcm*D[^0]*)/"
-  "pcm-0-closed jack-held sound s/pcm\*p/pcm1p/"
-  "devices-for-root-until-pipewire access-step-2 speakers /^..closed_to_user/,/exit.1/d"
-  "opens-in-step-2-only open-step-3 speakers s/^..step=3//"
-  "record-proved watch-ends speakers /^..recorded.||/d"
-  "record-proved-first watch-missing speakers /^..recorded.||/d"
-  "amplifiers-not-there linked speakers /^..no_amplifiers/d"
-  "helper-not-running helper-runs speakers /none_runs.*session/d"
-  "output-gone output-stays speakers /no_output.||/d"
-  "ready-in-time never-ready speakers s/!=.@(success|exec-condition)/==\x20nothing/"
-  "refusal-has-a-reason refused-silently speakers /there.is.no.reason/d"
-  "network-needed no-network speakers /could.not.run/d"
-  "afterwards ok audio/systemd/system/kit-sound.service /^ExecStopPost/d"
-  "afterwards-pipewire-first killed-twice sound /First.what.could.play/,/KILL.user@1000/d"
-  "afterwards-pipewire-killed pipewire-stuck sound s/||.systemctl.kill.*user@1000.service//"
-  "afterwards-stops killed-step-2 sound /timeout.100.systemctl/d"
-  "afterwards-masks ok sound s/^..for.unit.in.\"\$speakerguardd\".\"\$upgrade\";.do.ln.*//"
-  "afterwards-repairs killed-failing sound /rm.-f.--.\"\${failing/d"
-  "afterwards-looks graph-stays sound s/if.within.180.nothing_left.*then$/if\x20true;\x20then/"
-  "game-mode-waits check-opens audio/systemd/system/kit-sound-gate.service.d/60-aurora-kit-sound.conf rm"
+  "devices-for-root ok run/udev/rules.d/72-aurora-kit-silent.rules rm => it must pass: FAIL the session's user can open /dev/snd/"
+  "devices-for-root-unnoticed ok run/udev/rules.d/72-aurora-kit-silent.rules rm sound s/^..closed_to_user// speakers s/^..closed_to_user//;/^..silent/,/exit.1/d => ^opened: .*pcmC0D1p"
+  "helper-masked ok run/systemd/user/speakerguardd-v2-session.service rm => it must pass: FAIL speakerguardd-v2-session.service is not masked"
+  "helper-mask-seen unmasked-etc sound s/==.masked\*/==\x20*/ speakers /session.is.not.masked/d => helper none \(helper ran\)"
+  "helper-mask-seen-by-the-user unmasked-home speakers /session.is.not.masked/d => helper none \(helper ran\)"
+  "speakerguardd-masked ok run/systemd/system/speakerguardd-v2.service rm => it must pass: FAIL speakerguardd-v2.service is not masked"
+  "speakerguardd-mask-seen unmasked-speakerguardd sound s/LoadState).==.masked/LoadState)/ => (\"FAIL speakerguardd's graph is there before|$passes)"
+  "pipewire-masked ok audio/systemd/user/pipewire.service rm => it must pass: FAIL pipewire.service is not masked"
+  "pcm-closed sense-keeps speakers /^..closed.||/d => \"FAIL something plays on card0/pcm1p"
+  "pcm-closed-first open-before sound /^..closed.||/d speakers /^..closed.||/d => \"FAIL something plays on card0/pcm1p"
+  "opens-recorded check-opens speakers s/opened+=.*/;;/ => $passes"
+  "opens-of-the-check-only check-opens speakers s/==.derived/!=\x20nothing/ => $passes"
+  "opens-of-the-speakers-only sense-jack speakers s/D(1p|2c)/D.*/ => $passes"
+  "opens-of-pcm-0 jack-step-2 speakers s/pcm\*)/pcm*D[^0]*)/ => $passes"
+  "opens-of-pcm-0-with-pipewire jack-step-3 speakers s/pcm\*)/pcm*D[^0]*)/ => $passes"
+  "pcm-0-closed jack-held sound s/pcm\*p/pcm1p/ => \"FAIL something plays on card0/pcm0p"
+  "devices-for-root-until-pipewire access-step-2 speakers /^..closed_to_user/,/exit.1/d => ^opened: .*pcmC0D1p"
+  "opens-in-step-2-only open-step-3 speakers s/^..step=3// => $passes"
+  "record-proved watch-ends speakers /^..recorded.||/d => $passes"
+  "record-proved-first watch-missing speakers /^..recorded.||/d => $passes"
+  "amplifiers-not-there linked speakers /^..no_amplifiers/d => $passes"
+  "helper-not-running helper-runs speakers /none_runs.*session/d => \"FAIL something is left of speakerguardd"
+  "output-gone output-stays speakers /no_output.||/d => $passes"
+  "ready-in-time never-ready speakers s/!=.@(success|exec-condition)/==\x20nothing/ => $passes"
+  "refusal-has-a-reason refused-silently speakers /there.is.no.reason/d => \"FAIL PipeWire does not list the speakers' output"
+  "network-needed no-network speakers /could.not.run/d => $passes"
+  "afterwards ok audio/systemd/system/kit-sound.service /^ExecStopPost/d => masked inactive \(speakerguardd-v2.service loaded"
+  "afterwards-pipewire-first killed-twice sound /First.what.could.play/,/stop.user@1000/d => not so: pipewire.service masked"
+  "afterwards-pipewire-before-speakerguardd killed-step-3 sound /timeout.150/d => not so: ended-first user@1000"
+  "afterwards-stops killed-step-2 sound /timeout.100.systemctl/d => \(speakerguardd-v2.service masked active"
+  "afterwards-stops-again started-meanwhile sound /^..systemctl.daemon-reload/,/timeout.100/{/timeout.100/d} => \(speakerguardd-v2.service masked active"
+  "afterwards-masks ok sound s/^..for.unit.in.\"\$speakerguardd\".\"\$upgrade\";.do.ln.*// => masked inactive \(speakerguardd-v2.service loaded"
+  "afterwards-repairs killed-failing sound /rm.-f.--.\"\${failing/d => not so: drop-in none"
+  "afterwards-looks graph-stays sound s/if.within.180.nothing_left.*then$/if\x20true;\x20then/ => what was left is not in the report"
+  "check-runs ok audio/systemd/system/kit-sound-gate.service.d/60-aurora-kit-sound.conf rm => not so: checked 1 time"
+  "game-mode-waits check-opens audio/systemd/system/kit-sound-gate.service.d/60-aurora-kit-sound.conf s/^Requires/Wants/ => not so: session none \(session started"
 )
 
 run() { # NAME CASE: one machine, with the kit in WORK/NAME/kit
@@ -150,6 +156,8 @@ wrong() { # CASE DIR
     fact 'drop-in none'
     [[ $case == @(graph-stays|unmasked-speakerguardd) ]] || fact 'graph none'
   fi
+  # What could play has ended before speakerguardd does.
+  [[ $case != @(stopped|killed)-step-3 ]] || fact 'ended-first user@1000.*'
   # Nobody but the self-check of a Mac with those reports opened a PCM.
   case $case in
     sense | open-step-3) allowed='^pcmC0D(1p|2c)$' ;;
@@ -161,7 +169,8 @@ wrong() { # CASE DIR
   first=$(grep -m 1 '^FAIL' "$results" 2> /dev/null) || first=
   if [[ $expected == - ]]; then
     [[ -z $first ]] || echo "it must pass: $first"
-    fact 'check success'; fact 'session started'; fact 'silent yes'; fact 'checked 1 time'
+    fact 'check success'; fact 'checked 1 time'
+    if [[ $case == no-screen ]]; then fact 'session none'; fact 'pipewire none'; else fact 'session started'; fact 'silent yes'; fi
     fact 'pipewire.service (static|disabled|enabled|linked|indirect)'
     [[ -e $dir/1-checks/sound-card-failures.txt && ! -s $dir/1-checks/sound-card-failures.txt ]] || echo "no empty list of failures"
     case $case in
@@ -176,7 +185,8 @@ wrong() { # CASE DIR
     fi
   else
     if [[ $case != killed-twice ]]; then
-      grep -qE -- "$expected" <<< "$first" || echo "the first failure is \"$first\""
+      if [[ -z $first ]]; then echo "the check passed and must not: no '$expected'"
+      else grep -qE -- "$expected" <<< "$first" || echo "the first failure is \"$first\""; fi
       grep -qE -- "$expected" "$dir/1-checks/sound-card-failures.txt" 2> /dev/null || echo "the failure is not in the list"
     fi
     ! grep -qx 'check success' "$dir/facts" || echo "the check succeeded"
@@ -205,11 +215,11 @@ should=$(( (all + parts - ${part%/*}) / parts ))
 for number in "${!list[@]}"; do
   (( number % parts == ${part%/*} - 1 )) || continue
   read -r name case change <<< "${list[number]}"
-  names+=("$name $case")
+  names+=("$name $case ${change#* => }")
   mkdir -m 777 "$work/$name"
   kit=$work/$name/kit
   cp -r "$root/kit" "$kit"
-  read -ra change <<< "$change"
+  read -ra change <<< "${change% => *}"
   for (( i = 0; i < ${#change[@]}; i += 2 )); do
     file=${kit:?}/${change[i]:?}
     if [[ ${change[i + 1]} == rm ]]; then unlink "$file"; continue; fi
@@ -227,7 +237,7 @@ done
 wait
 
 for line in "${names[@]}"; do
-  read -r name case <<< "$line"
+  read -r name case reason <<< "$line"
   dir=$work/$name
   if [[ ! -e $dir/done || -e $dir/out-of-time ]]; then
     echo "none  $name: no result, the machine $([[ -e $dir/out-of-time ]] && echo "ran out of time" || echo "ended too early")"
@@ -237,12 +247,12 @@ for line in "${names[@]}"; do
   problems=$(wrong "$case" "$dir")
   if [[ $what == cases && -z $problems ]]; then
     echo "ok    $name"
-  elif [[ $what == safeguards && -n $problems ]]; then
-    echo "ok    without $name: $case fails ($(head -n 1 <<< "$problems"))"
+  elif [[ $what == safeguards ]] && reason=$(grep -m 1 -E -- "$reason" <<< "$problems"); then
+    echo "ok    without $name: $case: $reason"
   else
     failed=$(( failed + 1 ))
     echo "FAIL  $name${problems:+: ${problems//$'\n'/$'\n'        }}"
-    [[ $what == cases ]] || echo "        $case does not show that this safeguard is gone"
+    [[ $what == cases ]] || echo "        so $case does not show that this safeguard is gone"
   fi
 done
 echo "test-speakers $what, part $part of $all: $ran ran of $should that should have, $failed failed"

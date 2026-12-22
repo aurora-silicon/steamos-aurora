@@ -85,7 +85,9 @@ afterwards() {
   local unit units=("$upgrade" "$speakerguardd" speakerguardd-v2-switchtest.service speakerguardd-v2-selfcheck.service)
   # First what could play. Whatever fails after this, there is no PipeWire.
   for unit in "${pipewire[@]}"; do ln -sfn /dev/null "/run/systemd/user/$unit"; done
-  timeout 60 systemctl stop user@1000.service || systemctl kill --signal=KILL user@1000.service
+  # speakerguardd runs until that has ended. systemd kills what is still there
+  # after two minutes (user@.service).
+  timeout 150 systemctl stop user@1000.service
   # The Mac restarts: systemd stops the rest.
   [[ $(systemctl is-system-running) != stopping ]] || exit 0
 

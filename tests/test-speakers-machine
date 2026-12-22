@@ -273,6 +273,21 @@ ExecStart=$this session"
       <<< 'context.objects = [ { factory = adapter args = { factory.name = support.null-audio-sink node.name = sgv2.voicing.left media.class = Audio/Sink } } ]' ;;
     no-zeros) stand_in /usr/bin/pw-cat <<< 'exit 1' ;;
     watch-missing) rm /usr/bin/inotifywait ;;
+    no-screen) printf '#!/bin/bash\n: > /run/kit-no-screen\n' > "$kit/screen" ;;
+    # As when a login or an upgrade starts it again.
+    started-meanwhile)
+      mv /usr/bin/systemctl /usr/lib/systemd/systemctl
+      stand_in /usr/bin/systemctl <<'SH'
+real=/usr/lib/systemd/systemctl
+"$real" "$@"; status=$?
+if [[ $* == "stop aurora-speaker-upgrade.service speakerguardd-v2.service "* && ! -e /run/started-meanwhile ]]; then
+  : > /run/started-meanwhile
+  # The layer's speakers-off may hold it back at first.
+  for _ in {1..30}; do "$real" start speakerguardd-v2.service; ! "$real" is-active speakerguardd-v2.service || break; sleep 1; done
+fi
+exit "$status"
+SH
+      ;;
     time-limit) unit /run/systemd/system/kit-sound.service.d/90-test.conf <<< $'[Service]\nTimeoutStartSec=20' ;;
     pipewire-stuck) unit /usr/lib/systemd/user/pipewire.service.d/90-test.conf <<< $'[Service]\nKillSignal=SIGCONT\nSendSIGKILL=no\nTimeoutStopSec=infinity' ;;
   esac
@@ -302,7 +317,7 @@ case $1 in
     case $case in
       # The user opens PCM 0, and it is root's again before the check looks.
       jack-step-*)
-        after "$([[ $case == jack-step-2 ]] && echo 'speakerguardd runs' || echo 'PipeWire lists').*closed"
+        after "$([[ $case == jack-step-2 ]] && echo '^ok speakerguardd runs' || echo 'PipeWire lists').*closed"
         setfacl -m u:steamos:rw /dev/snd/pcmC0D0p
         as_user bash -c 'exec 5<> /dev/snd/pcmC0D0p; sleep 0.05'
         setfacl -b /dev/snd/pcmC0D0p ;;
@@ -314,9 +329,9 @@ case $1 in
         for _ in 1 2 3; do udevadm control --reload; udevadm trigger --settle --action=add --subsystem-match=sound; done ;;
       helper-runs) after 'PipeWire lists.*closed'; as_user /usr/lib/speakerguardd-v2/speakerguardd-session ;;
       graph-stays) after 'speakerguardd killed'; while :; do mkdir -p $graph/pipewire; cp /usr/share/test/graph.conf $graph/pipewire/90-sgv2.conf; sleep 0.1; done ;;
-      watch-ends) after 'speakerguardd runs'; pkill -KILL -P "$(systemctl show -P MainPID kit-sound.service)" inotifywait ;;
+      watch-ends) after '^ok speakerguardd runs'; pkill -KILL -P "$(systemctl show -P MainPID kit-sound.service)" inotifywait ;;
       stopped-step-3) after 'zeros into'; systemctl stop kit-sound.service ;;
-      killed-step-2) after 'speakerguardd runs'; kill_it ;;
+      killed-step-2 | started-meanwhile) after '^ok speakerguardd runs'; kill_it ;;
       killed-upgrade) until pgrep -f speakerguardd-selfcheck > /dev/null; do sleep 0.1; done; kill_it ;;
       killed-failing) until [[ -e /run/systemd/system/speakerguardd-v2.service.d/90-test.conf ]]; do sleep 0.05; done; kill_it ;;
       killed-step-3 | killed-twice) after 'zeros into'; kill_it ;;&
@@ -333,6 +348,7 @@ case $1 in
       for unit in speakerguardd-v2.service aurora-speaker-upgrade.service; do echo "$unit $(systemctl show -P LoadState "$unit") $(systemctl show -P ActiveState "$unit")"; done
       for unit in speakerguardd-v2-session.service pipewire.service pipewire.socket wireplumber.service; do echo "$unit $(systemctl --global is-enabled "$unit")"; done
       echo "check $(systemctl show -P Result kit-sound.service)"
+      echo "ended-first $(journalctl -b _PID=1 -o cat | sed '1,/^kit-sound.service: Main process exited/d' | grep -m 1 -E '^(user@1000|speakerguardd-v2).service: (Deactivated|Failed)')"
       echo "session $(cat /tmp/session 2> /dev/null || echo none)"
       echo "helper $(cat /tmp/session-helper 2> /dev/null || echo none)"
       echo "graph $(compgen -G "$graph/pipewire/*" || echo none)"
@@ -353,8 +369,8 @@ case $1 in
       systemctl restart sddm.service
       sleep 1
       echo "silent ${failures[*]:-yes}" >> "$report/facts"
-      echo "checked $(journalctl -b -u kit-sound.service -o cat | grep -c '^kit: ok neither') time" >> "$report/facts"
     fi
+    echo "checked $(journalctl -b -u kit-sound.service -o cat | grep -c '^kit: ok neither') time" >> "$report/facts"
     cp /run/opened "$report/opened"
     journalctl -b --no-pager > "$report/journal"
     : > "$report/done"
