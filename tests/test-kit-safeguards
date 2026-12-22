@@ -197,7 +197,8 @@ step=$(< /kit/step) plan=(- firstboot A A B A A A B)
 mkdir "$3"; uname -r > "$3/kernel"; echo quiet > "$3/cmdline"; echo "${plan[step]}"
 DISK
   "${3:-:}"
-  inside bash /kit/start
+  # With the signals that systemd blocks and ignores, and one of its arguments.
+  inside env --block-signal=HUP,INT,USR1,USR2,TERM,WINCH,PWR --ignore-signal=PIPE bash /kit/start reboot
   if [[ -e report/started ]]; then cat report/started; else sed 's/^RESULT: /RESULT /' report/summary.txt; fi
   cat dev/console
 }
@@ -209,6 +210,18 @@ nothing_seen() {
 }
 broke_off() { rm report/2-checks/*; }
 watchdog_taken() { rm dev/watchdog; mkdir dev/watchdog; }
+# As systemd leaves the kit's system, whose /dev is another file system.
+read_only() {
+  stand_in mount <<< '[[ $* != *remount* && $* != *tmpfs* && $* != --move* ]] || exec /realbin/mount "$@"'
+  mount --bind dev dev
+  mount -o remount,bind,ro .
+}
+stays_read_only() {
+  read_only
+  mount -o remount,bind,rw .
+  stand_in mount <<< '[[ $* != *remount* ]] || exit 32; [[ $* != *tmpfs* && $* != --move* ]] || exec /realbin/mount "$@"'
+  mount -o remount,bind,ro .
+}
 other_slot() { sed -i 's/"\${plan\[step\]}"/B/' kit/boot-disk; }
 no_guard() { in_kit storage-guard <<< 'exit 1'; }
 init() { # WHAT IS BROKEN
@@ -337,6 +350,8 @@ cases=(
   "  the disk starts another slot|^3\. A: update *FAIL: the disk starts 'B', not A||start 2 8 other_slot"
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached$||start 2 8 no_guard"
   '  the watchdog does not open|^RESULT STOPPED: the watchdog could not be opened$||start 2 8 watchdog_taken'
+  "after systemd set the kit's system read-only, all is well|^RESULT step 3 starts$||start 2 8 read_only"
+  "  it stays so|^RESULT STOPPED: the kit's own files stayed read-only after the last start$||start 2 8 stays_read_only"
   'after a step whose checks failed, all is well|^RESULT step 3 starts$|fails="2"|start 2 8'
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached .failed before: 2\. A: checks.$|fails=2|start 2 8 no_guard"
   'after a cut-off update, all is well|^RESULT step 6 starts$||start 5 8'

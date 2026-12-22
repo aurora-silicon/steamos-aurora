@@ -16,7 +16,8 @@ case $1 in
   enter)
     system=$(< "$2/name")
     mount --bind "$2/cmdline" /proc/cmdline
-    export SYSTEMD_PROC_CMDLINE=
+    SYSTEMD_PROC_CMDLINE=$(< "$2/cmdline")
+    export SYSTEMD_PROC_CMDLINE
     mkdir -p /new /changes
     mount -t tmpfs tmpfs /changes
     mkdir /changes/{files,work}
