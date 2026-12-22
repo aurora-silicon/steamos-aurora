@@ -1,10 +1,11 @@
 #!/bin/bash
 # Test an encrypted SteamOS's key handling with real LUKS2 containers, in
 # files, without root: the containers the first boot makes, the first boot's
-# questions, the initramfs's unlock and what it does to GRUB's count of starts,
-# and the change of password, also when it stops partway. Stubs stand in for
-# the console, udev and device mapper: a container "opened" as a mapping is one
-# whose secret cryptsetup accepts.
+# questions, also with a damaged var, the initramfs's names for the partitions,
+# its unlock and what that does to GRUB's count of starts, and the change of
+# password, also when it stops partway and both slots start after that. Stubs
+# stand in for the console, udev and device mapper: a container "opened" as a
+# mapping is one whose secret cryptsetup accepts.
 #
 # Needs cryptsetup, dialog, python3 and script.
 set -euo pipefail
@@ -27,28 +28,29 @@ case \$1 in
   luksFormat | luksAddKey) set -- "\$@" --pbkdf pbkdf2 --pbkdf-force-iterations 1000 ;;
   open) if [[ " \$* " != *" --test-passphrase "* ]]; then
       $real open --test-passphrase "\${@:2:\$#-2}" || exit
-      echo "\${!#}" >> "$work/opened"; exit 0
+      echo "\${!#}" >> "\${T:-$work}/opened"; exit 0
     fi ;;
 esac
 if [[ -n \${KILL_AT:-} && \$1 == luks[AK]* ]]; then
-  echo >> "$work/changes"
-  (( \$(wc -l < "$work/changes") < KILL_AT )) || exit 9
+  echo >> "\${T:-$work}/changes"
+  (( \$(wc -l < "\${T:-$work}/changes") < KILL_AT )) || exit 9
 fi
 exec $real "\$@"
 STUB
 # The answers typed, one per line, into the initramfs's or the first boot's prompt.
 cat > "$work/bin/systemd-ask-password" <<STUB
 #!/bin/bash
-echo "\${!#}" >> "$work/prompts"
-sed -n '/^tries=/p' "$work/links/by-partsets/self/efi/EFI/steamos/grubenv" >> "$work/counts" 2> /dev/null
-[[ \$(head -n 1 "$work/answers") != BROKEN ]] || exit 1
-head -n 1 "$work/answers"; sed -i 1d "$work/answers"
+echo "\${!#}" >> "\${T:-$work}/prompts"
+sed -n '/^tries=/p' "\${T:-$work}/links/by-partsets/self/efi/EFI/steamos/grubenv" >> "\${T:-$work}/counts" 2> /dev/null
+[[ \$(head -n 1 "\${T:-$work}/answers") != BROKEN ]] || exit 1
+head -n 1 "\${T:-$work}/answers"; sed -i 1d "\${T:-$work}/answers"
 STUB
 # The slot's efi partition is a directory.
 cat > "$work/bin/mount" <<STUB
 #!/bin/bash
-[[ -d \$3 ]] || exit 32
-rmdir "\$4" && ln -s "\$3" "\$4"
+from=\${*: -2:1}
+[[ -d \$from ]] || exit 32
+rmdir "\${!#}" && ln -s "\$from" "\${!#}"
 STUB
 printf '#!/bin/bash\nrm "$1" && mkdir "$1"\n' > "$work/bin/umount"
 cat > "$work/bin/dialog" <<STUB
@@ -109,32 +111,74 @@ declare -A uuid=([var-A]=0a [var-B]=0b [home]=0c)
 for name in var-A var-B home; do
   device=$work/links/by-partuuid/${uuid[$name]}
   truncate -s 20M "$device"
-  luks_format "$device" "$work/first/password" "$work/first/recovery-key" || fail "luks_format"
+  luks_format "$device" "$work/first/password" || fail "luks_format"
+  if luks_whole "$device"; then fail "a container without the recovery key is whole"; fi
+  luks_finish "$device" "$work/first/password" "$work/first/recovery-key" || fail "luks_finish"
   [[ $(slots "$device") == "1 2 " ]] || fail "$name has slots $(slots "$device")"
   opens "$device" "$password" && opens "$device" "${key,,}" || fail "$name does not open"
   status=0; opens "$device" wrong || status=$?
   (( status == 2 )) || fail "a wrong password is status $status"
 done
 cryptsetup luksDump "$device" | grep -q '^Metadata area:.*262144' || fail "the header has no room for more tokens"
+for device in "$work"/links/by-partuuid/*; do luks_whole "$device" || fail "a new container is not whole"; done
 status=0; opens "$work/first/keymap" "$password" || status=$?
 (( status != 0 && status != 2 )) || fail "no container is status $status"
 
 # Installing again over an encrypted SteamOS: its password or recovery key.
 mkdir "$work/again" "$work/stopped"
+installed=("$work"/links/by-partuuid/0{c,a,b})
 printf '%s\n' wrong "${key,,}" > "$work/answers"
-first_boot "$work/again" "$work"/links/by-partuuid/* > /dev/null || fail "disk-password does not take the recovery key"
+first_boot "$work/again" "${installed[@]}" > /dev/null || fail "disk-password does not take the recovery key"
 [[ $(cat "$work/again/unlock") == "$key" && ! -e $work/again/password ]] || fail "disk-password again saved something else"
 echo NO > "$work/answers"
-if first_boot "$work/stopped" "$work"/links/by-partuuid/* > /dev/null; then fail "disk-password goes on without a password"; fi
-# Only a password that opens all three, or the install would stop at the others.
+if first_boot "$work/stopped" "${installed[@]}" > /dev/null; then fail "disk-password goes on without a password"; fi
+# Only a password that opens all three, or the install would stop at the
+# others: a wrong secret is no damage.
+some=("$work"/some/0{c,a,b})
 for only in 0a 0b 0c; do
   cp -r "$work/links/by-partuuid" "$work/some"
   printf 'only one' | cryptsetup luksAddKey --batch-mode --key-file "$work/first/password" --key-slot 3 "$work/some/$only" -
   printf '%s\n' 'only one' NO > "$work/answers"
-  if first_boot "$work/stopped" "$work"/some/* > /dev/null; then fail "disk-password takes a password that opens only $only"; fi
+  : > "$work/prompts"
+  if first_boot "$work/stopped" "${some[@]}" > /dev/null; then fail "disk-password takes a password that opens only $only"; fi
   [[ ! -s $work/answers && ! -e $work/stopped/unlock ]] || fail "a password that opens only $only is not asked again"
+  text="did not unlock it"; [[ $only == 0c ]] && text="not all of SteamOS"
+  grep -q "$text" "$work/prompts" || fail "a password that opens only $only: $(tail -n 1 "$work/prompts")"
   rm -rf -- "$work/some"
 done
+# A damaged var, without a header or without its recovery key, has to be made
+# new: that takes both secrets, whichever comes first, and each checked.
+damage() { # DEVICE none|unfinished
+  rm -- "$1"
+  truncate -s 20M "$1"
+  [[ $2 == none ]] || luks_format "$1" "$work/first/password"
+}
+for var in 0a 0b; do for how in none unfinished; do
+  cp -r "$work/links/by-partuuid" "$work/some"
+  damage "$work/some/$var" $how
+  if luks_whole "$work/some/$var"; then fail "a var with $how is whole"; fi
+  for order in "password recovery-key" "recovery-key password"; do
+    rm -rf -- "$work/both"; mkdir "$work/both"
+    read -r one two <<< "$order"
+    { cat "$work/first/$one"; echo; cat "$work/first/$one"; echo; echo wrong; cat "$work/first/$two"; echo; } > "$work/answers"
+    first_boot "$work/both" "${some[@]}" > "$work/said" || fail "disk-password does not take the $order for a damaged var: $(cat "$work/said")"
+    [[ ! -s $work/answers ]] || fail "disk-password does not check the second secret for a damaged var"
+    cmp -s "$work/both/unlock" "$work/first/$one" && cmp -s "$work/both/password" "$work/first/password" \
+      && cmp -s "$work/both/recovery-key" "$work/first/recovery-key" || fail "disk-password saved other secrets for a damaged var ($order)"
+    grep -q "$var is damaged" "$work/said" || fail "disk-password does not say which var is damaged"
+  done
+  printf '%s\n' "$password" NO > "$work/answers"
+  if first_boot "$work/stopped" "${some[@]}" > /dev/null; then fail "a damaged var is made new with one secret"; fi
+  [[ ! -s $work/answers && ! -e $work/stopped/unlock ]] || fail "Stop at the second secret does not stop"
+  rm -rf -- "$work/some"
+done; done
+# A damaged home stops it, before a question.
+cp -r "$work/links/by-partuuid" "$work/some"
+damage "$work/some/0c" none
+: > "$work/prompts"
+if first_boot "$work/stopped" "${some[@]}" > "$work/said"; then fail "disk-password goes on with a damaged home"; fi
+[[ ! -s $work/prompts ]] && grep -q "it stays as it is" "$work/said" || fail "a damaged home: $(cat "$work/said")"
+rm -rf -- "$work/some"
 
 # Each dialog so far, drawn by dialog itself on a console of 80 by 25, with all
 # of its text: the recovery key is of no use where nobody sees it.
@@ -166,13 +210,46 @@ for file in sys.argv[2:]:
         sys.exit(f'not on the screen: {" ".join(missing)}')
 PY
 
-# The initramfs, in slot A and in slot B.
+# The initramfs's names for the partitions. In an encrypted slot, var and home
+# are never the partition itself, whatever is in it.
+efi=11111111-1111-4111-8111-111111111111
+sets=$work/links/by-partuuid/$efi/SteamOS/partsets
+mkdir -p "$sets" "$work/initrd" "$work/run"
+echo "quiet steamos.efi=PARTUUID=$efi" > "$work/cmdline"
+printf 'efi e1\nrootfs r1\nvar v1\n' > "$sets/self"
+printf 'efi e2\nrootfs r2\nvar v2\n' > "$sets/other"
+printf 'esp e0\nhome h0\n' > "$sets/shared"
+printf 'esp e0\nefi-A e1\nrootfs-A r1\nvar-A v1\nvar-B v2\nhome h0\n' > "$sets/all"
+sed "s|/run/|$work/run/|g; s|/proc/cmdline|$work/cmdline|; s|/dev/disk|$work/links|; s|/usr/lib/steamos-aurora|$work/initrd|g" \
+  "$aurora/initrd/steamos-partsets" > "$work/partsets.sh"
+names() { sed -n "s/.*$1.*SYMLINK+=\"disk.by-partsets.\([^\"]*\)\".*/\1/p" "$work"/run/udev/rules.d/*.rules | sort | xargs; }
+every="all/efi-A all/esp all/home all/rootfs-A all/var-A all/var-B other/efi other/rootfs other/var self/efi self/rootfs self/var shared/esp shared/home"
+for encrypted in 0 1; do
+  (( encrypted )) && touch "$work/initrd/unlock.keymap"
+  bash "$work/partsets.sh" || fail "steamos-partsets fails"
+  raw=$every
+  (( encrypted )) && raw="all/efi-A all/esp all/rootfs-A other/efi other/rootfs self/efi self/rootfs shared/esp"
+  [[ $(names ID_PART_ENTRY_UUID) == "$raw" && $(names DM_NAME) == "$every" ]] || fail "encrypted=$encrypted names the partitions $(names ID_PART_ENTRY_UUID)"
+done
+rm -rf -- "$work/links/by-partuuid/$efi"
+
+# The initramfs, in slot A and in slot B. No secret stays in a variable.
 printf 'esp 0e\nhome 0c\n' > "$work/partsets/shared"
-unlock() { : > "$work/opened"; : > "$work/prompts"; "$aurora/initrd/steamos-aurora-unlock" "$work/partsets" "$work/links"; }
+echo 'trap "declare -p > \"\$LEFT\"" EXIT' > "$work/left.sh"
+unlock() {
+  local T=${T:-$work}
+  : > "$T/opened"; : > "$T/prompts"
+  env -u password BASH_ENV="$work/left.sh" LEFT="$T/left" "$aurora/initrd/steamos-aurora-unlock" "$T/partsets" "$T/links" || return
+  ! grep -qF -e "wörd" -e "${key#*-}" -e next -e "var only" "$T/left" || fail "a secret stays in a variable: $(grep -F -e "wörd" -e "${key#*-}" -e next -e "var only" "$T/left")"
+}
+slot() { # SELF: start this slot
+  local T=${T:-$work}
+  other=0b; [[ $1 == 0b ]] && other=0a
+  printf 'efi 01\nrootfs 02\nvar %s\n' "$1" > "$T/partsets/self"
+  printf 'efi 03\nrootfs 04\nvar %s\n' "$other" > "$T/partsets/other"
+}
 for self in 0a 0b; do
-  other=0b; [[ $self == 0b ]] && other=0a
-  printf 'efi 01\nrootfs 02\nvar %s\n' "$self" > "$work/partsets/self"
-  printf 'efi 03\nrootfs 04\nvar %s\n' "$other" > "$work/partsets/other"
+  slot $self
   printf '%s\n' wrong '' "$password" > "$work/answers"
   unlock || fail "slot $self does not unlock"
   [[ $(head -n 1 "$work/opened") == "luks-$self" ]] || fail "slot $self's var is not opened first"
@@ -202,21 +279,55 @@ unlock && [[ -z $(count) ]] || fail "counts a start GRUB did not count"
 rm "$grubenv"
 echo "$password" > "$work/answers"
 unlock && [[ ! -e $grubenv ]] || fail "no unlock without a grubenv"
-mv "$work/links/by-partsets/self/efi" "$work/efi"
+mv "$work/links/by-partsets/self/efi" "$work/hidden"
 echo "$password" > "$work/answers"
 unlock || fail "no unlock without the efi partition"
-mv "$work/efi" "$work/links/by-partsets/self/efi"
-# A damaged home does not stop SteamOS; a slot without encryption asks nothing.
+mv "$work/hidden" "$work/links/by-partsets/self/efi"
+# A password that opens the slot's var but not home asks for another one, and
+# waiting for it is no failed start either. Enter goes on without home, and so
+# does a prompt that fails.
+cp -r "$work/links" "$work/whole"
+slot 0a
+printf 'var only' | cryptsetup luksAddKey --batch-mode --key-file "$work/first/password" --key-slot 3 "$work/links/by-partuuid/0a" -
+for tries in 1 2 3; do
+  for second in "$password" "${key,,}" "" BROKEN; do
+    "$aurora/grubenv" "$grubenv" "tries=$tries"
+    : > "$work/counts"
+    printf '%s\n' "var only" wrong "$second" > "$work/answers"
+    unlock 2> "$work/said" || fail "a password that does not open home stops the start: $(cat "$work/said")"
+    [[ $(wc -l < "$work/prompts") == 3 && $(uniq "$work/counts") == "tries=$(( tries - 1 ))" ]] \
+      || fail "$tries starts are $(xargs < "$work/counts") at the question for home"
+    [[ $(count) == "$tries" ]] || fail "$tries starts are $(count) after the question for home"
+    opened=$(sort "$work/opened" | xargs)
+    case $second in
+      "" | BROKEN) [[ $opened == luks-0a ]] && grep -q "could not open home (0c), status 2" "$work/said" || fail "without home: opened $opened" ;;
+      *) [[ $opened == "luks-0a luks-0b luks-0c" && ! -s $work/said ]] || fail "after the question for home: opened $opened, $(cat "$work/said")" ;;
+    esac
+  done
+done
+# The other var opens with whichever of the two opens it.
+printf 'var only' | cryptsetup luksAddKey --batch-mode --key-file "$work/first/password" --key-slot 3 "$work/links/by-partuuid/0b" -
+printf '%s\n' "var only" "" > "$work/answers"
+unlock 2> /dev/null
+[[ $(sort "$work/opened" | xargs) == "luks-0a luks-0b" ]] || fail "without home, the other var: opened $(xargs < "$work/opened")"
+rm -rf -- "$work/links"
+mv "$work/whole" "$work/links"
+rm -f "$grubenv"
+
+# A damaged home does not stop SteamOS, and is no reason to ask; a damaged var
+# of the slot does.
 mv "$work/links/by-partuuid/0c" "$work/home"
 truncate -s 20M "$work/links/by-partuuid/0c"
 echo "$password" > "$work/answers"
 unlock 2> "$work/said" || fail "a damaged home stops the start"
 grep -q 'could not open home' "$work/said" || fail "nothing said about the damaged home"
+[[ $(wc -l < "$work/prompts") == 1 && $(sort "$work/opened" | xargs) == "luks-0a luks-0b" ]] || fail "a damaged home: opened $(xargs < "$work/opened")"
 mv "$work/home" "$work/links/by-partuuid/0c"
 mv "$work/links/by-partuuid/0b" "$work/varB"
 truncate -s 20M "$work/links/by-partuuid/0b"
-unlock || fail "a plain slot does not start"
-[[ ! -s $work/prompts ]] || fail "a plain slot asks for a password"
+slot 0b
+if unlock 2> "$work/said"; then fail "a slot with a damaged var starts"; fi
+[[ ! -s $work/prompts ]] && grep -q "is damaged" "$work/said" || fail "a damaged var: $(cat "$work/said")"
 mv "$work/varB" "$work/links/by-partuuid/0b"
 
 # The change of password.
@@ -234,18 +345,46 @@ change "$lower" x x > /dev/null 2>&1 && fail "changed with another recovery key"
 change "${key,,}" "$password" "$password" > /dev/null 2>&1 || fail "the recovery key does not authorize a change"
 all_open "$password" && none_open 'new one' && all_open "$key" || fail "after the recovery key's change"
 # Stopped at every step: the old or the new password opens all three, and
-# running it again with that one finishes the change.
+# running it again with that one finishes the change. Before that, each slot
+# starts with each of the two, and gets home open.
 cp -r "$work/links" "$work/before"
-for at in {1..12}; do
-  rm -rf -- "$work/links" "$work/changes"
-  cp -r "$work/before" "$work/links"
+stopped_at() { # STEP
+  local at=$1 now self first second third typed asked expected
+  export T=$work/step-$1
+  mkdir -p "$T/partsets"
+  cp "$work/partsets/shared" "$T/partsets/"
+  cp -r "$work/before" "$T/links"
+  containers=("$T"/links/by-partuuid/0{a,b,c})
   if KILL_AT=$at change "$password" next next > /dev/null 2>&1; then fail "step $at did not stop it"; fi
   if all_open next; then now=next; elif all_open "$password"; then now=$password; else fail "stopped at step $at, no password opens everything"; fi
   all_open "$key" || fail "stopped at step $at, the recovery key is gone"
+  for self in 0a 0b; do for first in "$password" next; do for third in "$key" other; do
+    slot $self
+    second=next; [[ $first == next ]] && second=$password
+    [[ $third == other ]] || second=$third
+    printf '%s\n' "$first" "$second" > "$T/answers"
+    # What the two open, and how often that takes a question.
+    asked=1 expected="luks-$self luks-0c"
+    if opens "$T/links/by-partuuid/$self" "$first"; then
+      typed=("$first")
+      opens "$T/links/by-partuuid/0c" "$first" || { asked=2; typed+=("$second"); }
+    else
+      asked=2 typed=("$second")
+    fi
+    opens "$T/links/by-partuuid/$other" "${typed[0]}" || opens "$T/links/by-partuuid/$other" "${typed[-1]}" && expected+=" luks-$other"
+    unlock 2> "$T/said" || fail "stopped at step $at, slot $self does not start: $(cat "$T/said")"
+    [[ $(sort "$T/opened" | xargs) == "$(xargs -n1 <<< "$expected" | sort | xargs)" ]] || fail "stopped at step $at, slot $self opened $(xargs < "$T/opened"), not $expected"
+    [[ $(wc -l < "$T/prompts") == "$asked" ]] || fail "stopped at step $at, slot $self asked $(wc -l < "$T/prompts") times, not $asked"
+    (( asked == 1 )) || echo "$at" >> "$T/twice"
+  done; done; done
   change "$now" final final > /dev/null 2>&1 || fail "stopped at step $at, a new change fails"
   all_open final && all_open "$key" && none_open next && none_open "$password" || fail "stopped at step $at, wrong passwords left"
   for c in "${containers[@]}"; do [[ $(slots "$c") == "1 2 " ]] || fail "stopped at step $at, slots $(slots "$c")"; done
-done
+}
+steps=()
+for at in {1..12}; do stopped_at $at & steps+=($!); done
+for step in "${steps[@]}"; do wait "$step" || exit 1; done
+[[ -n $(cat "$work"/step-*/twice) ]] || fail "no stop of the change asks for home"
 rm -rf -- "$work/links" "$work/changes"
 cp -r "$work/before" "$work/links"
 KILL_AT=13 change "$password" next next > /dev/null 2>&1 || fail "a change has more steps than this tests"

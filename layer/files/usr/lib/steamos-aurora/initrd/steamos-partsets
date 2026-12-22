@@ -5,7 +5,10 @@
 # command line names, as SteamOS's own partsets initramfs hook does. The rules
 # stay in /run, so the booted system keeps the same names. An encrypted
 # partition's name goes to its opened container, luks-<partition UUID>: until
-# steamos-aurora-unlock opens it, the name is missing.
+# steamos-aurora-unlock opens it, the name is missing. In an encrypted slot var
+# and home never name the partition itself: with a damaged LUKS header it looks
+# like any other, and an update would put the accounts and Wi-Fi passwords in
+# it unencrypted.
 set -euo pipefail
 efi=
 for word in $(< /proc/cmdline); do
@@ -24,8 +27,9 @@ for partset in /run/steamos-efi/SteamOS/partsets/*; do
   ignore=0
   [[ $name == other ]] && ignore=1
   while read -r link partuuid; do
-    printf 'ENV{ID_PART_ENTRY_SCHEME}=="gpt", ENV{ID_PART_ENTRY_UUID}=="%s", ENV{ID_FS_TYPE}!="crypto_LUKS", SYMLINK+="disk/by-partsets/%s/%s", ENV{UDISKS_IGNORE}="%s"\n' \
-      "$partuuid" "$name" "$link" "$ignore"
+    [[ -e /usr/lib/steamos-aurora/unlock.keymap && $link =~ ^(var|var-A|var-B|home)$ ]] \
+      || printf 'ENV{ID_PART_ENTRY_SCHEME}=="gpt", ENV{ID_PART_ENTRY_UUID}=="%s", ENV{ID_FS_TYPE}!="crypto_LUKS", SYMLINK+="disk/by-partsets/%s/%s", ENV{UDISKS_IGNORE}="%s"\n' \
+        "$partuuid" "$name" "$link" "$ignore"
     printf 'ENV{DM_NAME}=="luks-%s", SYMLINK+="disk/by-partsets/%s/%s", ENV{UDISKS_IGNORE}="%s"\n' \
       "$partuuid" "$name" "$link" "$ignore"
   done < "$partset" > "/run/udev/rules.d/90-steamos-partsets-$name.rules"
