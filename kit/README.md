@@ -88,7 +88,7 @@ mkdir kit && cp firmware.cpio kit/ && printf 'kit\nkit/firmware.cpio\n' | cpio -
 1. `Aurora kit VERSION, kernel ...` and `storage-guard: no internal storage can be reached`. If it says `AURORA KIT: STOPPED` instead, it tells why, has done nothing, and restarts the Mac after a minute.
 2. The SteamOS installer's first boot, as on any Mac: its checks, then the download with a progress bar.
 3. SteamOS starts: Game Mode's welcome screen. The checks run behind it for about four minutes; do not touch the Mac.
-4. With enough memory: the update (Game Mode stays on the screen), a restart into slot B, the same checks, and a restart back into slot A.
+4. With enough memory: the update (Game Mode stays on the screen), a restart into slot B, the same checks and two updates that must be refused, and a restart back into slot A, where another update is cut off while it writes slot B.
 5. A text screen with one line per step and `RESULT: PASS` or `RESULT: FAIL (step)`. After ten minutes the Mac restarts. Holding the power button at any time turns it off; the kit is gone then.
 
 It takes about 45 minutes with everything, half of that for the download; 25 without the update. These are estimates until the first run on a Mac.
@@ -101,9 +101,11 @@ It lives in RAM, so take it off before the Mac restarts, one of these ways:
 - A USB drive with a FAT or ext4 file system labelled `KITREPORT`: the kit writes an archive to it at the end. It may be plugged in as late as that, while the summary is on the screen.
 - A photo of the summary, if nothing else worked.
 
-`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` and `speakers.txt` too with `--audio`), `screen.png`, `rauc.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
+`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` and `speakers.txt` too with `--audio`), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
 
-`partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. The network is not up at that point, so only a `KITREPORT` drive keeps that report, or a photo its summary. Do not just start the kit again: the report is what shows why a link was missing.
+`partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so only a `KITREPORT` drive keeps that report, or a photo its summary. Do not just start the kit again: the report is what shows why a link was missing.
+
+`refused/` in slot B's step has the updates that must stop before they change slot A: `no-layer` (Aurora has no layer for the build) and `no-count` (slot A's count of starts can't be written). `refused.txt` says what held; the files beside it have what was written to slot A's partitions, its starts and the timers, before and after. `cut/` in the last step has the update that was stopped in the middle of writing slot B. It is stopped by killing SteamOS's updater, not by a loss of power, so it does not show that the count of starts survives one.
 
 ## Games
 

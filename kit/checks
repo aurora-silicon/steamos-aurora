@@ -102,6 +102,24 @@ failed_units() {
   (( ${#failures[@]} > before )) || pass "no other unit failed"
 }
 
+# Updates that must be refused before they change anything of the other slot.
+refused_updates() {
+  local line before=${#failures[@]}
+  while read -r line; do fail "$line"; done < <(bash "$kit/slot-refused" "$out/refused" "$(rauc_url)" 2>&1)
+  (( ${#failures[@]} > before )) || pass "refused updates left the other slot as it was"
+}
+
+# An update that is stopped while it writes slot B, as by a power cut, for
+# which there is no time to clean up. Slot B can't start any more, and the next
+# start is slot A's (kit/start looks at the disk for that).
+cut_update() {
+  local line
+  while read -r line; do fail "a cut-off update: $line"; done < <(bash "$kit/slot-cut" "$out/cut" "$(rauc_url)" systemctl kill --signal=KILL rauc.service 2>&1)
+  ! grep -qx 'rauc exit 0' cut/rauc.txt || fail "the update that was cut off says it is done"
+  if [[ $(cat cut/starts.txt) == tries=3 ]]; then pass "the cut-off update left slot B no starts"
+  else fail "after a cut-off update, slot B's count of starts says '$(cat cut/starts.txt)'"; fi
+}
+
 rauc_url() {
   # From where the first boot got SteamOS: Valve, or the mirror it was given.
   local release mirror
@@ -111,22 +129,24 @@ rauc_url() {
 }
 
 case $task in
-  checks)
+  checks|checks-and-cut)
     slot_checks
     hardware
     # Time for a person at the Mac: Steam's sign-in and the games in the runbook.
     hold=$(( $(argument hold) + 0 ))
-    if (( hold )); then
+    if [[ $task == checks ]] && (( hold )); then
       echo "kit: holding for $hold minutes, or until /run/kit-continue exists"
       for (( i = 0; i < hold * 6; i++ )); do [[ -e /run/kit-continue ]] && break; sleep 10; done
       bash /run/initramfs/kit/games > games.txt 2>&1 || fail "$(tail -n 1 games.txt)"
       [[ -e $kit/other-kernel ]] || sound -after-games
     fi
-    failed_units ;;
+    failed_units
+    [[ $task != checks-and-cut ]] || cut_update ;;
   update)
     bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
     grep -qx 'rauc exit 0' rauc.txt || fail "the update failed (rauc.txt, rauc-journal.txt)"
     [[ $(tail -n 1 bootconf.txt) != "$slot" ]] || fail "after the update, SteamOS still starts slot $slot"
+    [[ $(cat starts.txt) == all ]] || fail "after the update, slot B's count of starts says '$(cat starts.txt)'"
     # At the restart SteamOS copies this slot's /var over slot B's once more. Both
     # have the same layer, so slot B's gets a mark to know it by.
     mount /dev/disk/by-partsets/B/var /mnt \
@@ -138,6 +158,7 @@ case $task in
   checks-and-back)
     slot_checks
     hardware
+    refused_updates
     failed_units
     other=A
     [[ $slot == A ]] && other=B

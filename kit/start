@@ -24,7 +24,7 @@ swapoff -a 2> /dev/null
 # (kit/checks). With too little memory for a second slot, the test ends after
 # the first two, unless kit.stages=all; a USB drive has room for both slots.
 step=$(cat /kit/step 2> /dev/null || echo 0)
-plan=('firstboot install' 'A checks' 'A update' 'B checks-and-back' 'A checks')
+plan=('firstboot install' 'A checks' 'A update' 'B checks-and-back' 'A checks-and-cut')
 if [[ ! -e /kit/starts ]]; then
   stages=$(argument stages)
   if [[ -z $stages && $(< /kit/disk) != usb* ]] && (( $(< /kit/memory) < 22 * 1024 ** 3 )); then stages=install; fi
@@ -58,6 +58,8 @@ finish() {
     echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
     echo "Mac: $(tr '\0' ' ' < /sys/firmware/devicetree/base/compatible 2> /dev/null)"
     echo "Test disk: $(< /kit/disk), $(( $(< /kit/memory) / 1024 ** 3 )) GiB of RAM"
+    grep -hE 'steamos-partsets: (try |gave up)' "$report"/*/partsets.txt > "$report/lost-reloads.txt" 2> /dev/null \
+      && echo "udev lost a reload; tries that failed: $(grep -c 'partsets: try ' "$report/lost-reloads.txt") (lost-reloads.txt)"
     for line in "${plan[@]}"; do
       number=$(( number + 1 ))
       out=$report/$number-${line#* }/result
@@ -92,6 +94,11 @@ if (( step > 0 )); then
   mkdir -p "$out"
   [[ -s $out/result ]] || echo "FAIL: $(cat "$report/deadline" 2> /dev/null || echo 'the system ended before its checks did')" > "$out/result"
   [[ $(< "$out/result") == PASS* ]] || finish "FAIL (${plan[step - 1]})"
+  if [[ $task == checks-and-cut ]]; then
+    rm -rf /next
+    disk=$(/kit/test-disk attach) && found=$(/kit/boot-disk unpack "$disk" /next | tail -n 1)
+    [[ ${found:-} == A ]] || { echo "FAIL: after an update that was cut off, the disk starts '${found:-}', not A" > "$out/result"; finish "FAIL (${plan[step - 1]})"; }
+  fi
 fi
 (( step < starts )) || finish "PASS"
 /kit/storage-guard /sys /proc || finish "STOPPED: this Mac's own storage could be reached"

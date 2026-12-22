@@ -68,6 +68,9 @@ case ${1:-} in
     sfdisk -J "$disk" | jq -r '.partitiontable.partitions[1].uuid | ascii_downcase' > /kit/esp-uuid
     ;;
   attach)
+    # /dev outlives a start here. SteamOS's names for its partitions must come
+    # from the next one's udev, as after a real restart.
+    rm -rf -- /dev/disk/by-partsets
     read -r kind name < "$state"
     if [[ $kind == ram ]]; then
       loops() { losetup -n -O NAME -j "/dev/$name"; }

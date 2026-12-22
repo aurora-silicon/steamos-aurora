@@ -58,8 +58,17 @@ fi
 # Close the sound devices, whatever was found.
 systemctl stop user@1000.service
 cp "$kit/run/udev/rules.d/72-aurora-kit-silent.rules" /run/udev/rules.d/
-udevadm control --reload
-udevadm trigger --settle --action=add --subsystem-match=sound
+# udevd can drop a reload without a word, and looks for changed rules by itself
+# only every 3 seconds: repeat it until each card shows the rule's work. The
+# gate that follows (sound-gate) judges for itself.
+for _ in {1..6}; do
+  udevadm control --reload --timeout=2 || :
+  udevadm trigger --settle --action=add --subsystem-match=sound
+  for card in /sys/class/sound/card[0-9]*; do
+    [[ ! -e $card || $(udevadm info --query=property --property=ACP_IGNORE --value "$card") == 1 ]] || continue 2
+  done
+  break
+done
 closed_to_user
 
 printf '%s\n' "${failures[@]}" > "$out/sound-card-failures.txt"
