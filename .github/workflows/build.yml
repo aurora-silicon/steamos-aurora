@@ -74,6 +74,18 @@ jobs:
           docker run --rm --privileged --security-opt apparmor=unconfined --network host \
             -v /dev:/dev -v /run/udev:/run/udev:ro -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
             tools/test-partitions /work
+      # On a slow disk most rounds are lost without the disk's lock, and none
+      # with it.
+      - name: Change the partition table while udev probes the disk
+        timeout-minutes: 10
+        run: |
+          # The container's own udevd in the place of the runner's.
+          units=(systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service)
+          sudo systemctl stop "${units[@]}"
+          docker run --rm --privileged --security-opt apparmor=unconfined --network host \
+            -v /dev:/dev -v "$PWD:/src:ro" -v "$WORK:/work" -e TMPDIR=/work -w /src builder \
+            bash -euc 'tests/partition-race 20; tests/partition-race 5 slow-disk; tests/partition-race 10 slow-disk without-lock'
+          sudo systemctl start "${units[@]}"
       - name: Fetch SteamOS from Valve and check its signature
         run: |
           docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \

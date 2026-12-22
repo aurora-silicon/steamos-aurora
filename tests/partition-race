@@ -1,0 +1,118 @@
+#!/bin/bash
+# Replace Root on a loop disk again and again with install-steamos itself while
+# udev probes the disk, and check each time that the kernel's partitions are
+# the new table's. The install ends where it would write SteamOS.
+#
+# usage: partition-race ROUNDS [slow-disk] [without-lock]
+#   slow-disk     udev keeps each partition it probes open for 0.5 s, and the
+#                 installer's writes of the table take 0.2 s, so without the lock
+#                 most rounds are lost
+#   without-lock  leave the disk's lock out, and succeed only if the kernel then
+#                 refuses to drop or change a partition: what the lock prevents
+#
+# Needs root and util-linux 2.41 or later. It makes its own image file and loop
+# device and touches no other disk. Without a running udevd, as in a container,
+# it starts one: `udevadm settle` waits for everything only with a udevd of its
+# own version.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+rounds=${1:?usage: partition-race ROUNDS [slow-disk] [without-lock]}
+shift
+work=$(mktemp -d)
+loop='' udevd=0 lock=1 rule=/run/udev/rules.d/00-partition-race.rules
+cleanup() {
+  umount "$work/esp" "$work/boot" 2> /dev/null || :
+  if [[ -e $rule ]]; then rm -- "$rule"; udevadm control --reload; fi
+  [[ -z $loop ]] || losetup -d "$loop"
+  (( ! udevd )) || udevadm control --exit
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+if ! udevadm control --ping --timeout=5 2> /dev/null; then
+  /usr/lib/systemd/systemd-udevd --daemon
+  udevd=1
+fi
+
+# The installer, with stand-ins for Valve's bundle and its download.
+lib=$work/lib
+mkdir "$lib" "$work/bin" "$work/esp" "$work/boot"
+sed -e "s|/usr/lib/steamos-aurora|$lib|g" -e "s|/run/steamos-firstboot|$work/run|g" "$root/firstboot/install-steamos" > "$work/install"
+cp "$root/firstboot/partitions.conf" "$lib/"
+root_fs=$(cat /proc/sys/kernel/random/uuid)
+echo "ROOT_UUID=$root_fs" > "$lib/layout"
+cat > "$lib/valve-bundle.sh" <<'STUB'
+valve_url() { echo "$1"; }
+valve_split() { :; }
+valve_verify() { :; }
+valve_unpack() { mkdir "$1/bundle"; }
+valve_manifest() { [[ $2 == update.version ]] && echo "$BUILD_ID" || echo "$ROOTFS_BYTES"; }
+valve_extract() { echo "partition-race: the partitions are there"; exit 0; }
+STUB
+printf '#!/bin/sh\n' > "$work/bin/curl"
+chmod +x "$work/bin/curl"
+for option in "$@"; do
+  case $option in
+    slow-disk)
+      printf '#!/bin/sh\nsleep 0.2\nexec %s "$@"\n' "$(command -v partx)" > "$work/bin/partx"
+      chmod +x "$work/bin/partx"
+      mkdir -p "${rule%/*}"
+      echo 'ACTION!="remove", SUBSYSTEM=="block", KERNEL=="loop*p*", IMPORT{program}="/bin/sh -c '"'exec 3< /dev/%k; sleep 0.5'"'"' > "$rule"
+      udevadm control --reload ;;
+    without-lock)
+      lock=0
+      sed -i -e '/{lock}/d' -e '/^ *flock "\$lock"$/d' "$work/install" ;;
+    *) echo "partition-race: unknown option $option" >&2; exit 2 ;;
+  esac
+done
+
+# The Aurora installer's layout with 4 KiB sectors, as a Mac's disk has, and
+# Root starting off a MiB boundary.
+truncate -s 40G "$work/disk"
+cat > "$work/before" <<'TABLE'
+label: gpt
+start=256, size=65536, name="Another system"
+start=65932, size=16384, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+start=82316, size=16384
+start=98700, size=8388608
+TABLE
+loop=$(losetup --find --show --partscan --sector-size 4096 "$work/disk")
+kernel() { for path in /sys/class/block/"${loop#/dev/}"p*; do echo "$(< "$path/start") $(< "$path/size")"; done | sort -n; }
+table() { sfdisk -J "$loop" | jq -r '.partitiontable.partitions[] | "\(.start * 8) \(.size * 8)"' | sort -n; }
+broken() { echo "partition-race: round $round $1" >&2; exit 2; }
+
+# partx's words for a partition the kernel would not drop or change.
+refused='^partx: .*(busy|error (deleting|adding|updating) partition)'
+
+# As firstboot leaves them for the whole install, the ESP and Boot are mounted.
+# So when a writer closes the disk, udev cannot have the kernel read the whole
+# table again, and probes every partition instead.
+lost=0
+for (( round = 1; round <= rounds; round++ )); do
+  if mountpoint -q "$work/esp"; then umount "$work/esp" "$work/boot"; fi
+  udevadm settle
+  flock "$loop" sfdisk -q --wipe always --wipe-partitions always "$loop" < "$work/before"
+  udevadm settle
+  mkfs.vfat -S 4096 "${loop}p2" > /dev/null
+  mkfs.ext4 -q -F "${loop}p3"
+  mkfs.ext4 -q -F -U "$root_fs" "${loop}p4" 16M
+  udevadm settle
+  mount "${loop}p2" "$work/esp"
+  mount "${loop}p3" "$work/boot"
+  mkdir "$work/boot/steamos"
+  printf 'BUILD_ID=1\nROOTFS_BYTES=%s\nBUNDLE_URL=bundle\nSTORE_URL=store\n' $(( 96 * 1048576 )) > "$work/boot/steamos/release"
+  [[ $(kernel) == "$(table)" ]] || broken "did not start from the installer's layout"
+  if BLKID_FILE=$work/blkid-$round PATH=$work/bin:$PATH bash "$work/install" "$work/esp" "$work/boot" "$loop" > "$work/log" 2>&1; then
+    grep -q '^partition-race: the partitions are there' "$work/log" || { cat "$work/log"; broken "did not come to writing SteamOS"; }
+    [[ $(table | wc -l) == 10 ]] || broken "left another table"
+    [[ $(kernel) != "$(table)" ]] || continue
+    echo "round $round: the kernel's partitions are not the table's"
+  elif grep -qE "$refused" "$work/log"; then
+    echo "round $round: $(grep -m 1 -E "$refused" "$work/log")"
+  else
+    cat "$work/log"; broken "failed for another reason"
+  fi
+  lost=$(( lost + 1 ))
+done
+echo "partition-race $rounds $*: udev won $lost of $rounds rounds"
+if (( lock )); then (( lost == 0 )); else (( lost > 0 )); fi
