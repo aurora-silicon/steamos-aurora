@@ -36,7 +36,7 @@ The kit never starts the internal SSD, and never reads or writes data on it.
 | 16 or 18 GB | the install, then SteamOS in slot A; the update needs a USB drive |
 | 8 GB | only with a USB drive |
 
-The RAM disk is compressed and may take at most 60% of the memory. SteamOS's root filesystem takes about 3.9 GiB of it for each slot, Boot and the layer about 1 GiB. An 18 GB Mac may hold both slots, just: `kit.stages=all` tries. Where the update is left out, the summary says so. With `kit.disk=usb:SERIAL` the test disk is that USB drive, which must be empty and at least 48 GB; all of the test then runs on any Mac, and a second start of the kit goes on with the installation that is on it.
+The RAM disk is compressed and may take at most 60% of the memory. SteamOS's root filesystem takes about 3.9 GiB of it for each slot, Boot and the layer about 1 GiB. The whole test, with both slots and three updates, took 11.2 GiB at most, so it needs a Mac with 24 GB; the first two steps took 4.8. Where the update is left out, the summary says so. With `kit.disk=usb:SERIAL` the test disk is that USB drive, which must be empty and at least 48 GB; all of the test then runs on any Mac. A second start of the kit goes on with an installation that was interrupted. If SteamOS is already installed on the drive, step 1 fails: erase the drive first.
 
 The Mac needs:
 
@@ -71,7 +71,7 @@ These may follow the device tree:
 | Argument | Meaning |
 | --- | --- |
 | `kit.report=http://ADDRESS:PORT` | send the report there after each step |
-| `kit.disk=usb:SERIAL` | use this USB drive instead of RAM (`lsblk -o NAME,SERIAL`) |
+| `kit.disk=usb:SERIAL` | use this USB drive instead of RAM. SERIAL is the USB device's: the first line of `udevadm info -a /dev/sdX \| grep 'ATTRS{serial}'`. `lsblk` may show another one, that of the SSD inside |
 | `kit.mirror=http://ADDRESS:PORT` | get SteamOS from a `tools/valve-mirror` on the network; its signature is checked all the same |
 | `kit.stages=install` | end after the first checks in slot A |
 | `kit.stages=all` | update into slot B as well, whatever the memory |
