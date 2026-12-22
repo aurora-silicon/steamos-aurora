@@ -1,8 +1,8 @@
 #!/bin/bash
 # Test an encrypted SteamOS's key handling with real LUKS2 containers, in
 # files, without root: the containers the first boot makes, the first boot's
-# questions, the initramfs's unlock and the change of password, also when it
-# stops partway. Stubs stand in for the console, udev and device mapper: a
+# questions, the initramfs's unlock and what it does to GRUB's count of starts,
+# and the change of password, also when it stops partway. Stubs stand in for the console, udev and device mapper: a
 # container "opened" as a mapping is one whose secret cryptsetup accepts.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -12,7 +12,7 @@ trap 'rm -rf -- "$work"' EXIT
 fail() { echo "disk-encryption: $*" >&2; exit 1; }
 source "$aurora/luks.sh"
 
-mkdir "$work/bin" "$work/links" "$work/links/by-partuuid" "$work/partsets" "$work/first"
+mkdir -p "$work/bin" "$work/links/by-partuuid" "$work/links/by-partsets/self/efi/EFI/steamos" "$work/partsets" "$work/first"
 real=$(command -v cryptsetup)
 # A fast key derivation, and no device mapper. KILL_AT stops luks_change_password
 # at that many changes to a container.
@@ -35,8 +35,17 @@ STUB
 cat > "$work/bin/systemd-ask-password" <<STUB
 #!/bin/bash
 echo "\${!#}" >> "$work/prompts"
+sed -n '/^tries=/p' "$work/links/by-partsets/self/efi/EFI/steamos/grubenv" >> "$work/counts" 2> /dev/null
+[[ \$(head -n 1 "$work/answers") != BROKEN ]] || exit 1
 head -n 1 "$work/answers"; sed -i 1d "$work/answers"
 STUB
+# The slot's efi partition is a directory.
+cat > "$work/bin/mount" <<STUB
+#!/bin/bash
+[[ -d \$3 ]] || exit 32
+rmdir "\$4" && ln -s "\$3" "\$4"
+STUB
+printf '#!/bin/bash\nrm "$1" && mkdir "$1"\n' > "$work/bin/umount"
 cat > "$work/bin/dialog" <<STUB
 #!/bin/bash
 echo "\$*" >> "$work/prompts"
@@ -107,10 +116,19 @@ status=0; opens "$work/first/keymap" "$password" || status=$?
 # Installing again over an encrypted SteamOS: its password or recovery key.
 mkdir "$work/again" "$work/stopped"
 printf '%s\n' wrong "${key,,}" > "$work/answers"
-first_boot "$work/again" "$device" > /dev/null || fail "disk-password does not take the recovery key"
+first_boot "$work/again" "$work"/links/by-partuuid/* > /dev/null || fail "disk-password does not take the recovery key"
 [[ $(cat "$work/again/unlock") == "$key" && ! -e $work/again/password ]] || fail "disk-password again saved something else"
 echo NO > "$work/answers"
-if first_boot "$work/stopped" "$device" > /dev/null; then fail "disk-password goes on without a password"; fi
+if first_boot "$work/stopped" "$work"/links/by-partuuid/* > /dev/null; then fail "disk-password goes on without a password"; fi
+# Only a password that opens all three, or the install would stop at the others.
+for only in 0a 0b 0c; do
+  cp -r "$work/links/by-partuuid" "$work/some"
+  printf 'only one' | cryptsetup luksAddKey --batch-mode --key-file "$work/first/password" --key-slot 3 "$work/some/$only" -
+  printf '%s\n' 'only one' NO > "$work/answers"
+  if first_boot "$work/stopped" "$work"/some/* > /dev/null; then fail "disk-password takes a password that opens only $only"; fi
+  [[ ! -s $work/answers && ! -e $work/stopped/unlock ]] || fail "a password that opens only $only is not asked again"
+  rm -rf -- "$work/some"
+done
 
 # The initramfs, in slot A and in slot B.
 printf 'esp 0e\nhome 0c\n' > "$work/partsets/shared"
@@ -127,6 +145,31 @@ for self in 0a 0b; do
 done
 echo "${key//-/}" > "$work/answers"
 unlock || fail "the recovery key does not unlock"
+# GRUB's count of starts: one less while the prompt waits, so that switching
+# the Mac off there is no failed start, and as it was after it.
+grubenv=$work/links/by-partsets/self/efi/EFI/steamos/grubenv
+count() { sed -n 's/^tries=//p' "$grubenv"; }
+for tries in 1 2 3; do
+  "$aurora/grubenv" "$grubenv" "tries=$tries"
+  : > "$work/counts"
+  printf '%s\n' wrong "$password" > "$work/answers"
+  unlock || fail "no unlock with $tries starts counted"
+  [[ $(uniq "$work/counts") == "tries=$(( tries - 1 ))" ]] || fail "$tries starts are $(xargs < "$work/counts") at the prompt"
+  [[ $(count) == "$tries" && $(stat -c %s "$grubenv") == 1024 ]] || fail "$tries starts are $(count) after the password"
+done
+echo BROKEN > "$work/answers"
+if unlock 2> /dev/null; then fail "goes on without a password"; fi
+[[ $(count) == 3 ]] || fail "a prompt that fails is no failed start"
+"$aurora/grubenv" "$grubenv"
+echo "$password" > "$work/answers"
+unlock && [[ -z $(count) ]] || fail "counts a start GRUB did not count"
+rm "$grubenv"
+echo "$password" > "$work/answers"
+unlock && [[ ! -e $grubenv ]] || fail "no unlock without a grubenv"
+mv "$work/links/by-partsets/self/efi" "$work/efi"
+echo "$password" > "$work/answers"
+unlock || fail "no unlock without the efi partition"
+mv "$work/efi" "$work/links/by-partsets/self/efi"
 # A damaged home does not stop SteamOS; a slot without encryption asks nothing.
 mv "$work/links/by-partuuid/0c" "$work/home"
 truncate -s 20M "$work/links/by-partuuid/0c"

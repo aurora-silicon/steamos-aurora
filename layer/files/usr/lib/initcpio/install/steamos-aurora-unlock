@@ -18,6 +18,7 @@ build() {
   add_systemd_unit systemd-ask-password-console.path
   add_systemd_unit systemd-ask-password-console.service
   add_file /usr/lib/steamos-aurora/luks.sh
+  add_file /usr/lib/steamos-aurora/grubenv
   add_file /tmp/unlock.keymap /usr/lib/steamos-aurora/unlock.keymap 644
   add_file /usr/lib/steamos-aurora/initrd/steamos-aurora-unlock
   add_file /usr/lib/steamos-aurora/initrd/steamos-aurora-unlock.service "$unit/steamos-aurora-unlock.service"

@@ -17,6 +17,14 @@ build() {
     add_file "/usr/lib/steamos-aurora/initrd/$unit" "/usr/lib/systemd/system/$unit"
     add_symlink "/usr/lib/systemd/system/initrd.target.wants/$unit" "../$unit"
   done
+  # Without the layer SteamOS has no driver for this Mac and would run the
+  # Steam Frame's services, so the hand-over to SteamOS requires it.
+  add_symlink /usr/lib/systemd/system/initrd-cleanup.service.requires/steamos-aurora-sysext.service \
+    ../steamos-aurora-sysext.service
+  # A start that fails restarts instead of waiting in emergency mode.
+  unit=steamos-aurora-restart.service
+  add_file "/usr/lib/steamos-aurora/initrd/$unit" "/usr/lib/systemd/system/$unit"
+  add_symlink "/usr/lib/systemd/system/emergency.target.wants/$unit" "../$unit"
 }
 
 help() {

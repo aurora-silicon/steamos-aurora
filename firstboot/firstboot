@@ -123,28 +123,43 @@ wifi=$(iw dev 2>/dev/null | awk '/Interface/ {print $2}' | tr '\n' ' ')
 gpu=$(ls /dev/dri 2>/dev/null | tr '\n' ' ')
 [[ -n $gpu ]] && ok "DRM devices: $gpu" || note "no DRM devices yet (the GPU driver loads in SteamOS)"
 
-# The install, once every check has passed. Everything it asks comes first.
+# SteamOS is installed and is what this Mac starts: its boot menu, or
+# steamos-aurora-recovery, started this system. While an install is under way
+# Aurora's GRUB is in steamcl's place, and that install resumes.
+starts_steamos() {
+  local loader=$espdir/EFI/BOOT/BOOTAA64.EFI grub=$espdir/aurora/firstboot.efi
+  [[ -e $espdir/aurora/recovery && $(sha256sum < "$loader") != "$(sha256sum < "$grub")" ]]
+}
+
+# The install. Everything it asks comes first.
 run_install() {
-  local keys="" home=""
+  local keys="" containers=()
   /usr/lib/steamos-aurora/keyboard "$espdir" || return
   if (( encrypt )); then
     keys=$work/keys
     mkdir -m 700 "$keys" || return
     # With a boot configuration SteamOS was installed before, and its home may
-    # hold files: install-steamos keeps it, so it must open.
+    # hold files: install-steamos keeps var-A, var-B and home, so they must open.
     if [[ -n $record && -e $espdir/SteamOS/conf/A.conf ]]; then
-      home=/dev/disk/by-partuuid/$(jq -r '.partitions[6] | ascii_downcase' "$record")
+      mapfile -t containers < <(jq -r --arg dir /dev/disk/by-partuuid '.partitions[2, 5, 6] | $dir + "/" + ascii_downcase' "$record")
     fi
-    /usr/lib/steamos-aurora/disk-password "$keys" ${home:+"$home"} || return
+    /usr/lib/steamos-aurora/disk-password "$keys" "${containers[@]}" || return
   fi
   /usr/lib/steamos-aurora/network "$espdir" || return
   /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk" ${keys:+"$keys"}
 }
+
+# The install, once every check has passed.
 installed=0
-if (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdline; then
+kept=0
+if (( failures == 0 )) && starts_steamos && ! /usr/lib/steamos-aurora/recovery; then
+  kept=1
+elif (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdline; then
   echo
   if run_install; then
     installed=1
+  elif starts_steamos; then
+    bad "SteamOS was not installed again; the one on this Mac is unchanged, and restarting starts it"
   else
     bad "the install did not finish; starting this Mac again resumes it"
   fi
@@ -156,7 +171,9 @@ errors=$(dmesg --level=err,crit,alert,emerg 2>/dev/null)
 note "kernel errors: $(grep -c . <<< "$errors")"
 [[ -z $errors ]] || sed 's/^/        /' <<< "$errors" | tail -n 20
 echo
-if (( failures )); then
+if (( kept )); then
+  echo "RESULT: SteamOS left as it is; restarting into it"
+elif (( failures )); then
   echo "RESULT: $failures check(s) failed"
 elif (( installed )); then
   echo "RESULT: SteamOS installed; restarting into it"
@@ -171,5 +188,5 @@ if [[ -n $espdir ]]; then
   umount "$espdir"
   echo "Report saved to the ESP as aurora/steamos-firstboot-report.txt"
 fi
-(( installed )) && systemctl reboot
+(( installed || kept )) && systemctl reboot
 exit 0
