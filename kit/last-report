@@ -1,0 +1,38 @@
+#!/bin/bash
+# The whole report once more over the network, when the test has ended and its
+# summary is on the screen: the systems that had a network are gone by then, and
+# what the kit found after them is in no report yet. This brings up every wired
+# network in the kit's own system, with what the first boot uses: udev loads the
+# drivers, and networkd asks for an address. No Wi-Fi. It sends until the report
+# has arrived, or the Mac restarts.
+#
+# usage: last-report NAME     (kit/start, and kit/init in a chroot)
+export PATH=/usr/bin
+url=$(sed -n 's/.*\(^\| \)kit\.report=\([^ ]*\).*/\2/p' /kit/arguments)
+[[ -n $url ]] || exit 0
+# No more drivers once the Mac's own storage may be in reach.
+/kit/storage-guard /sys /proc > /dev/null || { echo "The report is not sent: this Mac's own storage could be reached."; exit 1; }
+
+# In a chroot, udevadm does nothing and says so, unless told otherwise.
+export SYSTEMD_IN_CHROOT=0
+# kit/test-disk may have left its udev behind when it failed.
+if pgrep -x systemd-udevd > /dev/null; then udevadm control --exit --timeout=10; fi
+# Nothing of the last system in /run, but the kit's own udev rules.
+mount -t tmpfs -o mode=755 tmpfs /run
+/kit/fill-run /run firstboot '' || exit 1
+mkdir -p /run/udev
+/usr/lib/systemd/systemd-udevd --daemon 2> /dev/null
+udevadm trigger --type=subsystems --action=add
+udevadm trigger --type=devices --action=add
+/usr/lib/systemd/systemd-networkd > /dev/null 2>&1 &
+
+send() { tar -C /report -cz . 2> /dev/null | curl -sSf --connect-timeout 10 --max-time 120 -T - "${url%/}/$1.tar.gz" > /dev/null 2> /run/last-report-error; }
+told=
+until send "$1"; do
+  if [[ -z $told ]] && (( SECONDS >= 60 )); then
+    echo "The report has not arrived at $url yet: $(tail -n 1 /run/last-report-error)"
+    told=1
+  fi
+  sleep 2
+done
+echo "The report has arrived at $url."

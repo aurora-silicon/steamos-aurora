@@ -52,7 +52,7 @@ to_drive() {
 finish() {
   local result=$1 number=0 line out wait=$(( $(argument wait) + 0 )) end saved=''
   (( wait )) || wait=600
-  dmesg | sed -E 's/([0-9a-f]{2}[:_]){5}[0-9a-f]{2}/[address]/gI' > "$report/dmesg.txt"
+  dmesg > "$report/dmesg.txt"
   tail -n +1 /sys/block/zram*/mm_stat > "$report/ram-disk.txt" 2> /dev/null
   {
     echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
@@ -69,6 +69,8 @@ finish() {
     [[ $result != PASS* ]] || ! grep -q 'not tried' "$report"/*/result || result+=', but not everything was tried (above)'
     echo "RESULT: $result"
   } > "$report/summary.txt"
+  # As kit/lib does, for what a start left that did not get to its end.
+  find "$report" -type f -name '*.txt' -exec sed -i -E 's/([0-9a-f]{2}[:_]){5}[0-9a-f]{2}/[address]/gI' {} +
   modprobe -a usb_storage uas 2> /dev/null
   sleep 5
   to_drive && saved=1
@@ -76,8 +78,10 @@ finish() {
   printf '\n\n'
   cat "$report/summary.txt"
   printf '\nThe Mac restarts in %d minutes.\n' "$(( wait / 60 ))"
-  # A start that ended before its network leaves its log only here.
   [[ -n $saved ]] || echo "Until then, a USB drive labelled KITREPORT gets the report when it is plugged in."
+  # With kit.report=, over the network too: no earlier than this, so that it
+  # can hold up neither the summary nor the drive.
+  /kit/last-report "$(cat /kit/step 2> /dev/null || echo 0)-summary" &
   end=$(( SECONDS + wait ))
   while (( SECONDS < end )); do
     sleep 5
@@ -98,10 +102,14 @@ if (( step > 0 )); then
   # After an update that was cut off, and after the last, from slot B.
   if [[ $task == *cut* ]]; then
     rm -rf /next
-    disk=$(/kit/test-disk attach) && found=$(/kit/boot-disk unpack "$disk" /next | tail -n 1)
+    look=$out/next-start.txt
+    disk=$(/kit/test-disk attach 2>> "$look") && found=$(/kit/boot-disk unpack "$disk" /next 2>> "$look" | tail -n 1)
+    cat "$look"
+    echo "the disk starts ${found:-nothing}, kernel $(cat /next/kernel 2> /dev/null), arguments $(cat /next/cmdline 2> /dev/null)" >> "$look"
     [[ ${found:-} == A ]] || { echo "FAIL: after this step's update, the disk starts '${found:-}', not A" > "$out/result"; finish "FAIL (${plan[step - 1]})"; }
   fi
 fi
+[[ $starts == [1-9] ]] || finish "STOPPED: how many starts there are could not be read"
 (( step < starts )) || finish "PASS"
 /kit/storage-guard /sys /proc || finish "STOPPED: this Mac's own storage could be reached"
 
@@ -135,8 +143,12 @@ fi
 
 # What the kit adds to the system it starts, all of it in /run: the test disk
 # holds only what an installation does.
-/kit/fill-run /next/run "$expected" "$(argument audio)" || { echo "FAIL: the kit's own files are not in place" > "$out/result"; finish "FAIL (${plan[step]})"; }
+{ /kit/fill-run /next/run "$expected" "$(argument audio)" && { [[ -z $(argument report) ]] || cp -a /kit/run-report/. /next/run/; }; } || { echo "FAIL: the kit's own files are not in place" > "$out/result"; finish "FAIL (${plan[step]})"; }
 printf '%s %s\n' "$expected" "$task" > /next/run/kit-task
+# With kit.report= there may be nobody at the Mac: signs of life, and a first
+# boot that waits for its network and then fails. Without iwd its Wi-Fi menu
+# cannot open either when the network goes away later.
+if [[ -n $(argument report) && $expected == firstboot ]]; then ln -s /dev/null /next/run/systemd/system/iwd.service; fi
 # A test disk on USB is the system's here, as a Mac's own is. The layer marks
 # only that one (80-steamos-aurora-internal-disk.rules): it would mount the ext4
 # partitions of this one for Steam, slot B's var too, and an update could not

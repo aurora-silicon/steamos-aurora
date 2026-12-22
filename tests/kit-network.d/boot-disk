@@ -1,0 +1,35 @@
+#!/bin/bash
+# In the place of kit/boot-disk: the system each step expects, made of the kit's
+# own. The first boot has the installer's network and units, a slot has
+# NetworkManager. After the last step the disk starts slot A.
+export PATH=/usr/bin
+set -uo pipefail
+step=$(< /kit/step)
+systems=(- firstboot A A B A A A B A)
+case $1 in
+  unpack)
+    if [[ -e /kit/started-$step ]]; then [[ $step != 8 ]] || step=9; else touch "/kit/started-$step"; fi
+    mkdir "$3"
+    uname -r > "$3/kernel"
+    sed 's/ kit\.[^ ]*//g' /kit/arguments > "$3/cmdline"
+    echo "${systems[step]}" | tee "$3/name" ;;
+  enter)
+    system=$(< "$2/name")
+    mount --bind "$2/cmdline" /proc/cmdline
+    export SYSTEMD_PROC_CMDLINE=
+    mkdir -p /new /changes
+    mount -t tmpfs tmpfs /changes
+    mkdir /changes/{files,work}
+    mount -t overlay -o lowerdir=/,upperdir=/changes/files,workdir=/changes/work overlay /new
+    rm -rf /new/{kit,report,next}
+    cp -a "/kit/systems/both/." /new/
+    if [[ $system == firstboot ]]; then cp -a /kit/systems/firstboot/. /new/; else cp -a /kit/systems/slot/. /new/; fi
+    mount -t tmpfs -o mode=755,nosuid,nodev tmpfs /new/run
+    cp -a "$2/run/." /new/run/
+    mkdir /new/run/initramfs
+    mount --bind / /new/run/initramfs
+    mount --make-rshared /new
+    unit=default.target
+    if (( step == 2 )) && grep -q 'test\.case=emergency' /kit/arguments; then unit=emergency.target; fi
+    exec switch_root /new /usr/lib/systemd/systemd --unit=$unit ;;
+esac

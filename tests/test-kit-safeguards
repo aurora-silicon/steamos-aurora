@@ -1,0 +1,274 @@
+#!/bin/bash
+# What the kit says when it could not look. A check that something is right must
+# not pass because what it asks has died, printed nothing or is not there. The
+# kit's own programs run here unchanged, as root in a system of a few files and
+# stand-ins: first where all is well, then with one thing broken at a time.
+# (kit/storage-guard's are in tests/kit-refusal, kit/load's in
+# tests/test_kit_load.py, kit/panel's in tests/test-panel.)
+#
+# usage: test-kit-safeguards [ROOT]
+#   ROOT  another checkout of this repository, whose kit is tested instead
+#
+# Needs root or unprivileged user namespaces, and jq. Touches nothing outside of
+# a temporary directory.
+set -uo pipefail
+self=$(realpath "$0")
+
+# A system in which all is well, in the current directory: an installed slot A
+# with a test disk on USB, and the kit between two starts, both in one.
+world() { # KIT_SOURCE
+  local name
+  mkdir -p usr realbin real proc/{asound/card0/pcm0p/sub0,self} sys/{block,class/{block,sound}} proc/sys/kernel/random dev/{snd,dri,disk/by-partuuid} \
+    tmp etc efi/EFI/steamos esp/SteamOS/conf mnt/boot/steamos-aurora/{layer,extension/usr/lib/steamos-aurora} \
+    report run/{udev/rules.d,user/1000} k bundle bin.d lib.d
+  for name in bin sbin lib lib64; do if [[ -L /$name ]]; then cp -P "/$name" .; fi; done
+  mount --rbind /usr usr
+  mount --rbind /usr/bin realbin
+  mount -t proc proc real
+  rmdir proc/self; ln -s /real/self proc/self; ln -s /real/self/fd dev/fd
+  for name in null zero random urandom; do : > "dev/$name"; mount --bind "/dev/$name" "dev/$name"; done
+  ln -s null dev/watchdog
+  : > dev/console; : > dev/dri/renderD128; : > dev/snd/pcmC0D0p; chmod 0 dev/snd/pcmC0D0p
+  echo closed > proc/asound/card0/pcm0p/sub0/status
+  : > proc/asound/cards; : > proc/asound/pcm; echo 'MemTotal: 33554432 kB' > proc/meminfo; cat /proc/sys/kernel/random/uuid > proc/sys/kernel/random/uuid; : > proc/sysrq-trigger
+  echo 'quiet kit.wait=1' > proc/cmdline
+  printf 'root:x:0:0::/:/bin/bash\nsteamos:x:1000:1000::/home:/bin/bash\n' > etc/passwd
+  printf '# GRUB Environment Block\n####' > efi/EFI/steamos/grubenv
+
+  cp -r "$1/kit" kit; cp "$1/kit/init" init
+  mkdir -p run/initramfs/kit run/initramfs/report; mount --bind kit run/initramfs/kit; mount --bind report run/initramfs/report
+  cp proc/cmdline kit/arguments
+  echo 5 > kit/step; echo 8 > kit/starts; echo 'usb 1234' > kit/disk; echo $(( 32 << 30 )) > kit/memory; echo test > kit/version
+  echo firmware > kit/firmware.cpio; echo 'BUNDLE_URL=https://example.invalid/bundle' > kit/release
+  mkdir -p kit/bundle
+
+  # The kit's scripts that others here call, and SteamOS's and Linux's programs.
+  in_kit storage-guard <<< 'echo fine'
+  in_kit partsets <<< 'echo "all 9 links are there"'
+  in_kit last-report <<< ''
+  in_kit panel <<< 'echo "ok the panel"'
+  in_kit peripherals <<< 'echo "ok Wi-Fi"'
+  in_kit slot-checks <<< 'mkdir "$1/A"; printf "%s\n" "slot: A, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" \
+    "keyboard: the Mac'\''s keys" "frame mounts: masked" "start: confirmed" "esp: writable" "steam client: loads" "fex: runs x86_64" \
+    "steam launcher: x86 runtime through FEX" "steam fex app: aurora fex" "steam default tool: proton experimental arm64" \
+    "steam proton: aurora fex dlls" > "$1/A/checks.txt"'
+  in_kit slot-update <<< 'mkdir -p "$1"; cd "$1"; echo "rauc exit 0" > rauc.txt; printf "A\nB\nB\n" > bootconf.txt; echo all > starts.txt'
+  in_kit slot-refused <<< ''
+  in_kit slot-cut <<< 'mkdir "$1"; echo "rauc exit 143" > "$1/rauc.txt"; echo tries=3 > "$1/starts.txt"'
+  # As the user, who may open only what root's rights are not needed for.
+  stand_in runuser <<< 'while [[ $1 != -- ]]; do shift; done; exec setpriv --bounding-set -all --inh-caps -all "$@"'
+  stand_in sleep <<< '[[ $1 != infinity ]] || kill -9 "$PPID"'
+  stand_in pw-dump <<< 'echo "[{\"type\": \"PipeWire:Interface:Core\", \"info\": {\"props\": {}}}]"'
+  stand_in journalctl <<< 'echo "gamescope started"'
+  stand_in coredumpctl <<< 'echo "No coredumps found." >&2; exit 1'
+  stand_in dmesg <<< 'echo "asahi: a GPU"'
+  stand_in findmnt <<< 'echo "/dev/loop9 /"'
+  stand_in udevadm <<< 'echo UDISKS_SYSTEM=1'
+  stand_in lsblk <<< 'echo sda'
+  stand_in switch_root <<< 'echo "the first-boot system starts"'
+  for name in systemctl pgrep wpctl vulkaninfo glxinfo gamescopectl mount umount mountpoint steamos-bootconf modprobe swapoff chroot chvt sync; do
+    stand_in "$name" <<< ''
+  done
+}
+stand_in() { { echo '#!/realbin/bash'; cat; } > "bin.d/$1"; chmod 755 "bin.d/$1"; }
+in_kit() { rm -f "kit/$1"; { echo '#!/realbin/bash'; cat; } > "kit/$1"; chmod 755 "kit/$1"; }
+theirs() { cp "$source/kit/$1" "kit/$1"; }    # not a stand-in for this script
+# shellcheck disable=SC2034                   # (the cases use it)
+dies='kill -9 $$'
+
+# What runs in it.
+checks() { # TASK
+  mkdir "report/5-$1"; echo "A $1" > run/kit-task
+  echo > "report/5-$1/sound-gate-failures.txt"
+  echo '{"partitiontable": {"device": "/dev/sda", "partitions": [{"node": "/dev/sda1"}]}}' > "report/5-$1/disk.json"
+  inside bash /kit/checks
+  sed 's/^/RESULT /' "report/5-$1/result"
+}
+partsets() {
+  theirs partsets
+  local set
+  for set in self other shared; do
+    printf 'ENV{ID_PART_ENTRY_SCHEME}=="gpt", ENV{ID_PART_ENTRY_UUID}=="%s", SYMLINK+="disk/by-partsets/%s/rootfs", ENV{UDISKS_IGNORE}="0"\n' $set-1 $set \
+      > run/udev/rules.d/90-steamos-partsets-$set.rules
+    mkdir -p dev/disk/by-partsets/$set; : > dev/disk/by-partuuid/$set-1
+    ln -s ../../by-partuuid/$set-1 dev/disk/by-partsets/$set/rootfs
+  done
+  stand_in udevadm <<< 'echo "disk/by-partsets/self/rootfs disk/by-partsets/other/rootfs disk/by-partsets/shared/rootfs"'
+  "${1:-:}"
+  inside bash /kit/partsets /tmp/partsets.txt && echo RESULT PASS
+}
+no_devices() { stand_in jq <<< '[[ $* != *startswith* ]] || exit 5; exec /realbin/jq "$@"'; }
+no_rule() { echo 'ENV{ID_PART_ENTRY_UUID}=="self-1", SYMLINK+="disk/by-partsets-of/self/rootfs"' > run/udev/rules.d/90-steamos-partsets-self.rules; }
+games() { inside bash /kit/games && echo RESULT PASS; }
+slot_refused() {
+  theirs slot-refused
+  local part
+  for part in efi rootfs var; do
+    mkdir -p dev/disk/by-partsets/B sys/class/block/$part-B
+    : > dev/$part-B; ln -s ../../../$part-B dev/disk/by-partsets/B/$part
+    echo '1 2 3 4 5 6 7 8' > sys/class/block/$part-B/stat
+  done
+  echo B > esp/SteamOS/conf/B.conf
+  stand_in steamos-bootconf <<< 'echo A'
+  stand_in systemctl <<< 'echo a.timer'
+  in_kit slot-starts <<< 'echo all'
+  in_kit slot-update <<< 'mkdir -p "$1"; cd "$1"; echo "rauc exit 1" > rauc.txt; echo A > bootconf.txt; echo "slot B is mounted on /run/kit-mounted" > rauc-journal.txt'
+  "${1:-:}"
+  inside bash /kit/slot-refused /report/refused https://example.invalid/bundle mounted && echo RESULT PASS
+  sed 's/^/refused.txt: /' report/refused/refused.txt
+}
+no_stat() { rm sys/class/block/rootfs-B/stat; }
+no_rauc() { in_kit slot-update <<< 'mkdir -p "$1"; cd "$1"; echo A > bootconf.txt; echo "slot B is mounted on /run/kit-mounted" > rauc-journal.txt'; }
+slot_cut() {    # without the other slot's partitions
+  theirs slot-cut
+  mkdir -p dev/disk/by-partsets/other
+  stand_in findmnt <<< 'exit 1'
+  stand_in dd <<< 'echo "dd $*" >> /tmp/written'
+  inside bash /kit/slot-cut /report/cut https://example.invalid/bundle writing true
+  if [[ -e tmp/written ]]; then echo "RESULT it wrote: $(< tmp/written)"; else echo "RESULT nothing was written"; fi
+}
+lay_out_disk() {    # A file for the disk, and nothing that would write to it.
+  sed -i 's/\[\[ -b \$disk \]\]/[[ -f $disk ]]/' kit/lay-out-disk
+  : > dev/sda; mkdir bundle/esp bundle/esp/aurora bundle/esp/aurora/recovery
+  echo '{"efi_bytes": 1048576, "images": {"boot.img": {"bytes": 1048576}}, "root_bytes": 1048576}' > bundle/image.json
+  stand_in blockdev <<< '[[ $1 == --getss ]] && echo 4096 || echo 1000000000'
+  stand_in flock <<< 'echo "RESULT the disk is written to"; exit 1'
+  stand_in wipefs <<< "$1"
+  stand_in lsblk <<< "$2"
+  inside bash /kit/lay-out-disk /bundle /dev/sda /kit/install.conf
+}
+attach() {
+  echo 'ram zram1' > kit/disk
+  stand_in losetup <<< "case \$* in *-j*) $1 ;; -d*) echo cannot detach \$2; exit 1 ;; *) echo RESULT /dev/loop1 ;; esac"
+  inside bash /kit/test-disk attach
+}
+start() { # STARTS: after the last start of the plan
+  local number=0 name
+  for name in install checks update checks-and-back checks-and-cut cut-before-starts update checks-after-cuts; do
+    number=$(( number + 1 )); mkdir "report/$number-$name"; echo PASS > "report/$number-$name/result"
+  done
+  echo 'ram zram1' > kit/disk
+  stand_in mountpoint <<< 'exit 1'
+  echo 2 > kit/step; echo "$1" > kit/starts
+  inside bash /kit/start
+  sed 's/^RESULT: /RESULT /' report/summary.txt; cat dev/console
+}
+init() { # WHAT IS BROKEN
+  mkdir k/boot k/boot/steamos; : > k/boot/steamos/system.sqfs
+  stand_in mkdir <<< '[[ $1 != /k/* ]] || set -- -p "$@"; exec /realbin/mkdir "$@"'
+  "${1:-:}"
+  inside bash /init
+  sed -e 's/^AURORA KIT: /RESULT /' -e 's/^the first-boot/RESULT &/' dev/console
+}
+no_cmdline() { rm proc/cmdline; mkdir proc/cmdline; }
+no_copy() { stand_in cp <<< '[[ $* != */kit/lib\ * ]] || exit 1; exec /realbin/cp "$@"'; }
+no_sys() { stand_in mount <<< '[[ $* != *" /sys "* ]]'; }
+modules() { # WHAT IS BROKEN
+  mkdir -p tmp/{modules,files}
+  echo 'alias of:N*T*Capple,t8103-nvme-ans2 nvme_apple' > tmp/modules/modules.alias
+  echo 'kernel/fs/ext4/ext4.ko' > tmp/modules/modules.builtin
+  : > tmp/files/loop.ko
+  ( cd tmp; eval "$1" )
+  inside bash /kit/check-modules /tmp/modules /tmp/files && echo RESULT PASS
+}
+inside() { chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux "$@" < /dev/null; }
+
+# NAME, what the log must have, how the system differs, what runs in it.
+cases=(
+  'checks, all is well|^RESULT PASS$||checks checks'
+  '  the journal cannot be read|the journal could not be read|stand_in journalctl <<< "exit 1"|checks checks'
+  '  nor for the session|journal has nothing of gamescope|stand_in journalctl <<< "exit 1"|checks checks'
+  '  no list of crashes|crashes could not be listed|stand_in coredumpctl <<< "$dies"|checks checks'
+  "  no kernel messages|kernel's messages could not be read|stand_in dmesg <<< '\$dies'|checks checks"
+  '  nothing runs as the user|open could not be looked at|stand_in runuser <<< "exit 1"|checks checks'
+  '  the user can open a sound device|user can open /dev/snd/pcmC0D0p|chmod 600 dev/snd/pcmC0D0p|checks checks'
+  "  PipeWire's devices cannot be listed|sound devices could not be listed|no_devices|checks checks"
+  '  the panel check dies|kit/panel sizes broke off|in_kit panel <<< "echo ok one thing; $dies"|checks checks'
+  '  the check of the peripherals is not there|kit/peripherals check broke off|rm kit/peripherals|checks checks'
+  '  no list of failed units|units could not be listed|stand_in systemctl <<< "[[ \$1 != --failed ]]"|checks checks'
+  '  what the test disk is, is not known|test disk is could not be read|: > kit/disk|checks checks'
+  '  what is mounted is not known|mounted could not be read|stand_in findmnt <<< "exit 1"|checks checks'
+  "  the test disk is mounted for Steam|sda1 is mounted at /run/media/x|stand_in findmnt <<< 'echo \"/dev/sda1 /run/media/x\"'|checks checks"
+  'refused updates, all is well|^RESULT PASS$||checks checks-and-back'
+  '  the check dies|kit/slot-refused broke off|in_kit slot-refused <<< "$dies"|checks checks-and-back'
+  '  the check finds something|refused .*: it says so|in_kit slot-refused <<< "echo it says so; exit 1"|checks checks-and-back'
+  'a cut-off update, all is well|^RESULT PASS$||checks checks-and-cut'
+  '  the check dies|kit/slot-cut broke off|(cat kit/slot-cut; echo "$dies") > kit/new; mv kit/new kit/slot-cut|checks checks-and-cut'
+  '  no word from RAUC|does not say that it failed|echo "rm \"\$1/rauc.txt\"" >> kit/slot-cut|checks checks-and-cut'
+  'an update, all is well|^RESULT PASS$||checks update'
+  "  SteamOS's boot configuration cannot be read|does not start slot B|echo ': > bootconf.txt' >> kit/slot-update|checks update"
+  '  the count of starts is not there|did not confirm this start|rm efi/EFI/steamos/grubenv|checks update'
+  '  the count of starts is empty|did not confirm this start|: > efi/EFI/steamos/grubenv|checks update'
+  'partition names, all is well|^RESULT PASS$||partsets'
+  '  a rule in another form|^partitions without their link.*partsets-self||partsets no_rule'
+  'games, all is well|^RESULT PASS$||games'
+  "  no kernel messages|kernel's messages could not be read|stand_in dmesg <<< 'exit 1'|games"
+  'an update that must be refused, all is well|^RESULT PASS$||slot_refused'
+  '  what was written cannot be read|^not .mounted: the other slot is as it was||slot_refused no_stat'
+  '  no word from RAUC|^not .mounted: refused||slot_refused no_rauc'
+  'an update to cut off, without another slot|^RESULT nothing was written||slot_cut'
+  'an empty disk|^RESULT the disk is written to||lay_out_disk true "echo sda"'
+  '  its signatures cannot be read|is on /dev/sda could not be read||lay_out_disk "exit 1" "echo sda"'
+  '  its partitions cannot be read|is on /dev/sda could not be read||lay_out_disk true "exit 1"'
+  '  it has a signature|/dev/sda is not empty||lay_out_disk "echo ext4" "echo sda"'
+  '  it has a partition|/dev/sda is not empty||lay_out_disk true "echo sda; echo sda1"'
+  'the test disk again, all is well|^RESULT /dev/loop1$||attach :'
+  '  whether it is in use is not known|cannot detach||attach "exit 1"'
+  'the end, all is well|^RESULT PASS, without the update||start 2'
+  '  how many starts there are is not known|^RESULT STOPPED: how many starts||start ""'
+  'the first program, all is well|^RESULT the first-boot system starts||init'
+  '  no kernel arguments|^RESULT STOPPED: the kernel arguments could not||init no_cmdline'
+  "  a file of the kit is not copied|^RESULT STOPPED: the kit's own files||init no_copy"
+  "  its system has no /sys|^RESULT STOPPED: the kit's system has no /sys||init no_sys"
+  "the kernel's modules, all is well|^RESULT PASS$||modules :"
+  '  no list of what is built in|modules.builtin||modules "rm modules/modules.builtin"'
+  '  an empty one|does not say what is built in||modules ": > modules/modules.builtin"'
+  '  a driver built in|a driver built in||modules "echo kernel/drivers/mtd/spi-nor/spi-nor.ko >> modules/modules.builtin"'
+  '  no list of aliases|modules.alias||modules "rm modules/modules.alias"'
+  '  another driver for storage|other drivers for internal storage||modules "echo alias of:N*T*Capple,t9-nvme nvme_new >> modules/modules.alias"'
+  '  an initramfs that is not there|files||modules "rm -r files"'
+  '  one without a module|has no modules||modules "rm files/loop.ko"'
+  '  one with a driver|must not have||modules ": > files/nvme-apple.ko"'
+)
+
+if [[ ${1:-} == --inside ]]; then
+  source=$2 work=$3
+  IFS='|' read -r _ _ differs runs <<< "${cases[$4]}"
+  set -e
+  cd "$work"; mount -t tmpfs tmpfs .; cd "$work"
+  world "$source"
+  eval "$differs"
+  lower=$PWD/bin.d
+  for dir in $(realpath /usr/bin /usr/sbin | sort -u); do lower+=:$dir; done
+  # Now, or world would call the stand-ins. (chroot is one of them.)
+  hash mount chroot sed cat rm mkdir ln cp
+  prepare() { mount -t overlay -o "lowerdir=$lower" overlay usr/bin; }
+  inside_ready=''
+  eval "$(declare -f inside | sed 's/^inside/really_inside/')"
+  inside() { if [[ -z $inside_ready ]]; then prepare; inside_ready=1; fi; PATH=/usr/bin really_inside "$@" || return; }
+  set +e
+  eval "$runs"
+  exit
+fi
+
+root=$(realpath "${1:-$(dirname "$self")/..}")
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+as_root=(--user --map-root-user)
+number=0
+for number in "${!cases[@]}"; do
+  while (( $(jobs -rp | wc -l) >= 8 )); do wait -n; done
+  mkdir "$work/$number"
+  timeout -s KILL 60 unshare "${as_root[@]}" --mount --pid --net --ipc --fork --kill-child "$self" --inside "$root" "$work/$number" "$number" > "$work/$number.log" 2>&1 < /dev/null &
+done
+wait
+failed=0 good=''
+for number in "${!cases[@]}"; do
+  IFS='|' read -r name wanted _ <<< "${cases[$number]}"
+  # With something broken, the log must not have what it has when all is well.
+  if [[ $name != ' '* ]]; then good=$wanted unwanted=''; else unwanted=$good; fi
+  if grep -qE -- "$wanted" "$work/$number.log" && { [[ -z $unwanted ]] || ! grep -qE -- "$unwanted" "$work/$number.log"; }; then echo "ok    $name"
+  else echo "FAIL  $name"; tail -n 25 "$work/$number.log" | awk '{print "        " $0}'; failed=$(( failed + 1 )); fi
+done
+(( failed == 0 )) && echo "test-kit-safeguards: all ${#cases[@]} cases passed"
+exit "$(( failed > 0 ))"

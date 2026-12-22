@@ -313,7 +313,9 @@ jobs:
       - name: Every step of a reinstall, and the slots' GRUB
         if: always()
         run: |
-          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux > /dev/null
+          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio > /dev/null
+          python3 -B -m unittest discover -s tests
+          sudo tests/test-kit-safeguards
           tests/test-panel
           sudo modprobe uinput || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null; sudo modprobe uinput; }
           sudo timeout 12 kit/panel-keys watch "$RUNNER_TEMP/keys.txt" &

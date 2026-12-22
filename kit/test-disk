@@ -6,6 +6,8 @@
 #        test-disk attach   (again); prints the disk
 set -euo pipefail
 export PATH=/usr/bin
+# What goes wrong is in the report too, there may be nobody at the screen.
+exec 2> >(exec tee -a /report/test-disk.txt >&2)
 fail() { echo "test-disk: $*" >&2; exit 1; }
 state=/kit/disk
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
@@ -43,7 +45,9 @@ case ${1:-} in
       # The system that starts from the disk has its own.
       udevadm control --exit
       for _ in $(seq 100); do pgrep -x systemd-udevd > /dev/null || break; sleep 0.1; done
-      ! pgrep -x systemd-udevd > /dev/null || fail "udev does not end"
+      # (1 for none, and more when it could not look.)
+      none=0; pgrep -x systemd-udevd > /dev/null || none=$?
+      (( none == 1 )) || fail "udev does not end"
       # Its socket stays. lay-out-disk would take it for a running udev, and
       # wait without end for the answer to "udevadm trigger --settle".
       rm -f /run/udev/control
@@ -81,7 +85,7 @@ case ${1:-} in
     rm -rf -- /dev/disk/by-partsets
     read -r kind name < "$state"
     if [[ $kind == ram ]]; then
-      loops() { losetup -n -O NAME -j "/dev/$name"; }
+      loops() { losetup -n -O NAME -j "/dev/$name" || echo "(losetup failed)"; }
       while read -r loop; do losetup -d "$loop"; done < <(loops)
       for _ in $(seq 60); do [[ -n $(loops) ]] || break; sleep 0.5; done
       if [[ -n $(loops) ]]; then

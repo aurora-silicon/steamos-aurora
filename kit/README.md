@@ -54,8 +54,8 @@ The RAM disk is compressed and may take at most 60% of the memory. SteamOS's roo
 The Mac needs:
 
 - A screen. A Mac without one of its own needs one connected before the start; without it there is no Game Mode to check.
-- A wired network with DHCP for the 4.5 GB from Valve: the Mac's Ethernet, or a USB adapter with a Realtek, ASIX or Aquantia chip or one that speaks CDC. On a MacBook that takes a second USB-C port, next to the one with the cable that starts the kit.
-- Wi-Fi may do instead, but someone has to choose the network at the Mac (type the password as on a Belgian keyboard, the layout this test sets), and it needs the Mac's own Wi-Fi firmware, which is normally on its disk; see below. It has not been tried, least of all with the N1 chip of the newest Macs.
+- A wired network with DHCP for the 4.5 GB from Valve: the Mac's Ethernet, or a USB adapter with a Realtek, ASIX or Aquantia chip or one that speaks CDC. On a MacBook that takes a second USB-C port, next to the one with the cable that starts the kit. On a desktop Mac, use a Thunderbolt port for it, and for a USB drive too: the other ports of some of them need firmware from the Mac's own disk, which the kit does not have. A Thunderbolt cable to another Mac or PC does too, if that one gives out addresses by DHCP and leads to the internet; no Mac has tried that with the kit yet.
+- Wi-Fi may do instead, though not with `kit.report=`, but someone has to choose the network at the Mac (type the password as on a Belgian keyboard, the layout this test sets), and it needs the Mac's own Wi-Fi firmware, which is normally on its disk; see below. It has not been tried, least of all with the N1 chip of the newest Macs.
 
 ## Starting it
 
@@ -77,13 +77,17 @@ Once the serial device is back, start the kit:
 
 `load` refuses to start on any other aura: an older one may hand the kernel over in a way it does not know, and newer ones leave starting Linux to the second stage. It checks the kit against its `SHA256SUMS` and hands it to the proxy client's own `tools/linux.py`, with more memory for the initramfs than that takes by default. After `--` it passes `--tty=DEVICE` on to `tools/linux.py`, and refuses its other options, which could replace the kit's arguments. Use no other loader: the device tree has to be changed first, as above, and without all of `cmdline` the kit stops.
 
+Do both without a break. An aura that waits with no computer talking to it restarts the Mac after 178 seconds, and that goes for this one too, until `load` talks to it.
+
+An aura installed as Stage 1 looks for its next stage on the internal SSD, so its own log, which `chainload.py` prints, has lines that start with `nvme:`. `nvme: ANS powered off` must come before `Running proxy...`. If any such line comes later, or anywhere while `load` runs, stop.
+
 Start nothing else in the proxy first, least of all the internal SSD's controller: the kit needs none of it. A Mac with an M4, an A18 Pro or anything newer needs aura as the installer enrolls it, which leaves room for a kernel where those chips let every CPU run code ([aura's notes](https://github.com/aurora-silicon/aura/blob/main/docs/macho-boot-object.md#running-the-os)). Without that room aura refuses to start the kit and says so.
 
 These may follow the device tree:
 
 | Argument | Meaning |
 | --- | --- |
-| `kit.report=http://ADDRESS:PORT` | send the report there after each step |
+| `kit.report=http://ADDRESS:PORT` | send the report there after each step and at the end, and do not wait for a person; [see below](#with-nobody-at-the-mac). ADDRESS is an IP address, not a name: at the end nothing looks names up |
 | `kit.disk=usb:SERIAL` | use this USB drive instead of RAM. SERIAL is the USB device's: the first line of `udevadm info -a /dev/sdX \| grep 'ATTRS{serial}'`. `lsblk` may show another one, that of the SSD inside |
 | `kit.mirror=http://ADDRESS:PORT` | get SteamOS from a `tools/valve-mirror` on the network; its signature is checked all the same |
 | `kit.stages=install` | end after the first checks in slot A |
@@ -101,6 +105,8 @@ For Wi-Fi and Bluetooth, and a MacBook's trackpad, append the firmware the Auror
 mkdir kit && cp firmware.cpio kit/ && echo kit/firmware.cpio | cpio -o -H newc -R 0:0 >> initramfs.img
 ```
 
+`load` refuses an `initramfs.img` that was changed in any other way.
+
 With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and so does the end result. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
 
 ## What you see
@@ -117,7 +123,7 @@ It takes about an hour with everything, nearly half of that for the download; 25
 
 It lives in RAM, so take it off before the Mac restarts, one of these ways:
 
-- `kit/receive-report DIRECTORY ADDRESS 8099` on a computer in the same network, and `kit.report=http://ADDRESS:8099` for the kit. Each step sends the whole report so far.
+- `kit/receive-report DIRECTORY ADDRESS 8099` on a computer in the same network, and `kit.report=http://ADDRESS:8099` for the kit. Each step sends the whole report so far, and the last archive, `N-summary`, has all of it.
 - A USB drive with a FAT or ext4 file system labelled `KITREPORT`: the kit writes an archive to it at the end. It may be plugged in as late as that, while the summary is on the screen.
 - A photo of the summary, if nothing else worked.
 
@@ -125,7 +131,7 @@ It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody c
 
 `summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (with `--audio` also `sound-card.txt`, and with `kit.speakers=selfcheck` `speakers.txt` and `sound-opened.txt`, every sound device that was opened during the check), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
 
-`partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so only a `KITREPORT` drive keeps that report, or a photo its summary. Do not just start the kit again: the report is what shows why a link was missing.
+`partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so that report comes only with the last archive, on a `KITREPORT` drive, or as a photo of the summary. Do not just start the kit again: the report is what shows why a link was missing.
 
 `results.txt` has every check of a step, also the ones that passed, and what was not tried. `peripherals/` has the Mac's input devices, network interfaces and Bluetooth.
 
@@ -134,6 +140,21 @@ It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody c
 `cut/` in steps 5 and 6 has the updates that were stopped: in the middle of writing slot B, and at the end of `post-install.sh`, when slot B's GRUB is written but its starts are not given back yet.
 
 **This is no power cut.** The kit kills SteamOS's updater, and the kernel then still writes everything to the disk that the updater had handed over. A real loss of power also loses that, and can leave a file system or a partition table half written. The kit cannot test it: its disk is in RAM and would be gone too. It takes a disk on USB and a person who switches the Mac off.
+
+## With nobody at the Mac
+
+Start `receive-report` first, then the kit with `kit.report=`. The network must be a cable: Ethernet, a USB adapter, or Thunderbolt. With `kit.report=`:
+
+- The first boot waits up to two minutes for a network that leads to SteamOS. Without one, step 1 fails and says what was missing. The installer's Wi-Fi menu does not open.
+- About once a minute there is a sign of life, such as `alive: step 1-install, 12 min since the kit started, 1840 MB received in this start`. If they stop for more than five minutes, the network is gone or the Mac hangs. After a hang the watchdog restarts the Mac, and the kit is gone.
+- Each step sends the report so far, and `receive-report` prints the step's result.
+- When the summary is on the screen, the kit brings the network up once more by itself and sends everything as `N-summary`, where N is the last step it began. That one also has what cannot be sent earlier: a start that ended in emergency mode, and in `next-start.txt` what the disk starts after a step that cut off an update. It tries until the Mac restarts (`kit.wait`), and says on the screen if nothing has arrived after a minute.
+
+`receive-report` keeps the signs of life in `alive.txt`. An archive that ends in `.part` broke off on its way.
+
+Two early stops send nothing: when `storage-guard` refuses, because no driver may be loaded then, and when the kit cannot open its own system. `receive-report` then shows no sign of life at all.
+
+**Have a computer ready for the Mac when the kit ends, also after a pass.** The Mac restarts then. If it has a Stage 1 that waits for a computer, that restarts the Mac again and again, every 178 seconds, until it gets a proxy request; an open serial port is not enough. Up to 1.0.0b13, aura does not clear the Mac's own count of failed starts on most chips, and after a few of these the Mac stops in recoveryOS.
 
 ## A MacBook's screen and keyboard
 

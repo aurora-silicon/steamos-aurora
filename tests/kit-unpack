@@ -1,0 +1,96 @@
+#!/bin/bash
+# Does a kernel unpack what is added to the kit's initramfs, the Mac's firmware
+# as kit/README.md adds it, and a later version of one of the kit's own files?
+# Every file must be there as it was sent, and root's. A kernel says little when
+# it stops in the middle of an initramfs: the rest is just not there.
+#
+# usage: kit-unpack UML_DIR WORK [KIT_DIR]
+#   UML_DIR  tests/uml's output: the kernel, not Aurora's
+#   WORK     new directory. The machine's memory is there too, up to 2.5 GB
+#   KIT_DIR  kit/build-kit's output: its own initramfs, at its real size. Without
+#            it, only a small one with this repository's kit/ in it
+#
+# Needs x86_64, no root.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+(( $# == 2 || $# == 3 )) || { echo "usage: kit-unpack UML_DIR WORK [KIT_DIR]" >&2; exit 2; }
+uml=$(realpath "$1") work=$(realpath -m "$2") kit=${3:+$(realpath "$3")}
+[[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
+mkdir -p "$work"
+trap 'kill $(jobs -p) 2> /dev/null || :; rm -rf -- "${work:?}"/*/{files,add,own,memory,initramfs.img}' EXIT
+
+# The kernel's first program: what it finds, before anything else is there. Its
+# own files are no part of that.
+program='#!/own/busybox sh
+b=/own/busybox
+$b mount -t proc proc /proc
+$b dmesg | $b grep -iE "unpack|initramfs|junk|padding" | $b sed "s/^\[[^]]*\] */KERNEL /"
+$b find / -xdev \( -path /proc -o -path /dev -o -path /own -o -path /root \) -prune -o -type f -exec $b sha256sum {} + | $b sed "s/^/FILE /"
+$b find / -xdev \( -path /proc -o -path /dev -o -path /own -o -path /root \) -prune -o ! -type l -exec $b stat -c "MODE %a %u:%g %n" {} +
+echo END
+$b poweroff -f'
+
+# The lines a machine printed, without what the kernel makes itself.
+lines() { tr -d '\r' < "$2" | sed -n "s/^$1 //p" | grep -vE ' /(proc|dev|own|root)?$' | LC_ALL=C sort; }
+
+unpack() { # CASE MEMORY FIRMWARE_BYTES: WORK/CASE has initramfs.img and files/, what is in it
+  local dir=$work/$1 rule=kit/run/udev/rules.d/90-nm-thunderbolt.rules
+  cd "$dir"
+  mkdir -p add/"${rule%/*}" own/own memory
+  printf '%s' "$program" > own/own/init
+  cp "$uml/busybox" own/own/
+  chmod 755 own/own/*
+  ( cd own; printf '%s\n' own own/init own/busybox | cpio --quiet -o -H newc -R 0:0 ) >> initramfs.img
+  # What the kit's build prevents: the next archive does not start on a multiple of 4.
+  [[ $1 != unaligned ]] || printf '\0' >> initramfs.img
+  head -c "$3" /dev/urandom > firmware.cpio
+  # The README's own command, in the directory it is meant for.
+  ( cd add; mv ../firmware.cpio .; ln -s ../initramfs.img .; rmdir -p kit/run/udev/rules.d
+    eval "$(sed -n '/^mkdir kit && cp firmware\.cpio /p' "$root/kit/README.md")"
+    mkdir -p "${rule%/*}"; echo '# a later version' > "$rule"
+    echo "$rule" | cpio --quiet -o -H newc -R 0:0 >> initramfs.img )
+  cp add/kit/firmware.cpio files/kit/firmware.cpio
+  cp add/$rule files/$rule
+  TMPDIR=$dir/memory timeout -s KILL 90 "$uml/linux" mem="$2" uml_dir="$dir/memory/" umid=kit initrd=initramfs.img rdinit=/own/init \
+    con=null con0=null,fd:1 console=tty0 loglevel=3 > machine.log 2>&1 < /dev/null || :
+  lines KERNEL machine.log | sed "s/^/$1: /"
+}
+
+judge() { # CASE: 0 if the kernel has everything
+  cd "$work/$1"
+  grep -q '^END' machine.log || { echo "$1: the machine did not come to its end"; tail -n 5 machine.log; return 1; }
+  diff <(cd files; find . -type f -printf '/%P\0' | xargs -0 -I{} sha256sum .{} | sed 's|  \.|  |' | LC_ALL=C sort) <(lines FILE machine.log) > difference.txt \
+    || { echo "$1: not the files that were sent: $(grep -c '^<' difference.txt) missing or different"; return 1; }
+  # As the kit's build has them, but all of them root's.
+  diff <(cd files; find . -mindepth 1 ! -type l -printf '%m 0:0 /%P\n' | LC_ALL=C sort) <(lines MODE machine.log) > difference.txt \
+    || { echo "$1: other owners or permissions"; head -n 6 difference.txt; return 1; }
+  echo "$1: all $(lines FILE machine.log | wc -l) files, $(du -sm --apparent-size files | cut -f1) MB"
+}
+
+pack() { ( cd files; find . -mindepth 1 -print0 | sort -z | bsdtar --null --uid 0 --gid 0 --no-recursion --format newc -cf - -T - ) | zstd -q -6; }
+umask 022
+for case in small unaligned; do
+  mkdir -p "$work/$case/files"
+  cp -r "$root/kit" "$work/$case/files/"
+  ( cd "$work/$case"; pack > initramfs.img; truncate -s %4 initramfs.img )
+done
+cases=(small unaligned)
+unpack small 192M 100001 &
+unpack unaligned 192M 100001 &
+if [[ -n $kit ]]; then
+  cases+=(kit)
+  mkdir -p "$work/kit/files"
+  ( cd "$kit"; grep ' initramfs\.img$' SHA256SUMS | sha256sum --strict -c )
+  cp --reflink=auto "$kit/initramfs.img" "$work/kit/"
+  zstd -dcqf "$kit/initramfs.img" | bsdtar -C "$work/kit/files" -xpf -
+  unpack kit 3584M $(( 62 * 1048576 + 1 )) &
+fi
+wait
+failed=0
+for case in "${cases[@]}"; do
+  if [[ $case == unaligned ]]; then
+    if judge $case; then echo "FAIL  $case: this test does not see when the kernel leaves files out"; failed=1; else echo "ok    $case: the kernel leaves files out, and this test sees it"; fi
+  elif judge "$case"; then echo "ok    $case"
+  else echo "FAIL  $case"; failed=1; fi
+done
+exit "$failed"

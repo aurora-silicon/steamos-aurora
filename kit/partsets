@@ -17,7 +17,7 @@ missing=() number=0
   done
   for rules in /run/udev/rules.d/90-steamos-partsets-*.rules; do
     while read -r rule; do
-      [[ $rule =~ ID_PART_ENTRY_UUID\}==\"([^\"]+)\".*SYMLINK\+=\"disk/by-partsets/([^\"]+)\" ]] || { echo "not understood: $rule"; continue; }
+      [[ $rule =~ ID_PART_ENTRY_UUID\}==\"([^\"]+)\".*SYMLINK\+=\"disk/by-partsets/([^\"]+)\" ]] || { echo "not understood: $rule"; missing+=("${rules##*/}"); continue; }
       partition=/dev/disk/by-partuuid/${BASH_REMATCH[1]} link=${BASH_REMATCH[2]}
       number=$(( number + 1 ))
       # /dev keeps the links of the kit's start before; udev knows only its own.

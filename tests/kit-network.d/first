@@ -1,0 +1,15 @@
+#!/bin/bash
+# The first program in tests/kit-network's machine: what is there before the
+# kit's own, on a Mac. The image comes from the computer outside.
+export PATH=/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t hostfs none /kit/bundle -o "hostfs=$(sed -n 's/.*test\.bundle=\([^ ]*\).*/\1/p' /proc/cmdline)"
+# The kernel's own watchdog needs a program outside; this one needs none.
+modprobe softdog
+ln -sf watchdog0 /dev/watchdog
+mount -t tmpfs tmpfs /sys/firmware
+mkdir -p /sys/firmware/devicetree/base/chosen
+printf 'aurora,test\0' > /sys/firmware/devicetree/base/compatible
+exec /init

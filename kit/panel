@@ -14,7 +14,8 @@
 #                           again; KIND as in /sys/power/mem_sleep: s2idle or deep
 #
 # Prints a line for each result: "ok ...", "FAIL ...", or "note ..." for what
-# could not be tried here. Runs as root in SteamOS while Game Mode is up.
+# could not be tried here. Ends with exit status 0 whatever it found. Runs as
+# root in SteamOS while Game Mode is up.
 export PATH=/usr/bin
 here=$(dirname "$(realpath "$0")")
 out=$2
@@ -30,7 +31,11 @@ set_prop() { as_user env DISPLAY=:0 xprop -root -f "$1" 32c -set "$1" "$2"; }
 # gamescope's log from the last mark on.
 mark() { cursor=$(journalctl -b -n 0 --show-cursor | sed -n 's/^-- cursor: //p'); }
 log() { journalctl -b --after-cursor "$cursor" -o cat _SYSTEMD_USER_UNIT=gamescope-session.service; }
-refused() { log | grep -F 'The driver refused' | sed 's/^/FAIL /'; }
+refused() {
+  local lines
+  if lines=$(log); then grep -F 'The driver refused' <<< "$lines" | sed 's/^/FAIL /'
+  else echo "FAIL gamescope's log could not be read"; fi
+}
 # What the kernel really shows, such as 2764x1788@120.
 shown() { cat /sys/kernel/debug/dri/*/state 2> /dev/null | sed -n 's/^[[:space:]]*mode: "\([0-9]*x[0-9]*\)[^"]*": \([0-9]*\) .*/\1@\2/p' | grep -vx '0x0@0' | head -n 1; }
 # Choose a size as Steam does: in the file it keeps, then the nudge.
@@ -171,7 +176,7 @@ case $1 in
   save) built_in && [[ $(offered) == *' '* ]] && choose "$(sorted | head -n 1)" ;;
   saved)
     size=$(sed -n 's/^Internal screen://p' "$modes" 2> /dev/null)
-    [[ -n $size ]] || exit 0
+    [[ -n $size ]] || { echo "note no size was saved"; exit 0; }
     # From the start of the session on: one mode, the saved one.
     journalctl -b -o cat _SYSTEMD_USER_UNIT=gamescope-session.service --since "$(systemctl show --timestamp=unix -P InitRDTimestamp)" | grep -E 'selecting mode|The driver refused' > "$out/start.txt"
     grep -F 'The driver refused' "$out/start.txt" | sed 's/^/FAIL /'
@@ -184,3 +189,4 @@ case $1 in
   sleep) sleep_now "$3" ;;
   *) echo "usage: panel sizes|keys|save|saved|watch|person|sleep DIR [KIND]" >&2; exit 2 ;;
 esac
+exit 0

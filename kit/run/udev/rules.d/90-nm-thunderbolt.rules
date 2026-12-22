@@ -1,0 +1,4 @@
+# In the kit, a Thunderbolt link is an Ethernet port like any other. In /run,
+# this takes the place of NetworkManager's rule of the same name, with which the
+# link gets a link-local address only and no way to the internet.
+ACTION=="add|change|move", SUBSYSTEM=="thunderbolt", ENV{DEVTYPE}=="thunderbolt_xdomain", RUN{builtin}+="kmod load thunderbolt-net"
