@@ -40,6 +40,8 @@ jobs:
         run: tools/test-steam-compat-default
       - name: The Mac's own kernel arguments in each slot
         run: tools/test-slot-arguments
+      - name: No name for the speakers' PCM
+        run: tools/test-speaker-pcm
       - name: The partitions' names in the initramfs
         # As root: Ubuntu lets no other user mount in a namespace of its own.
         run: sudo tools/test-partsets

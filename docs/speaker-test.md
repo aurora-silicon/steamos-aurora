@@ -38,7 +38,7 @@ systemctl mask speakerguardd-v2.service aurora-speaker-upgrade.service
 systemctl --global mask pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service speakerguardd-v2-session.service
 ```
 
-**Then close the speakers to everyone but root.** PipeWire opens their PCM for some milliseconds when it starts with speakerguardd's graph, and once more where it tries the sound card. Both happen before anything plays, and the amplifiers may power up. A udev rule prevents it. The second file is for an update of SteamOS, which otherwise drops the rule:
+**Then close the speakers to everyone but root.** PipeWire opens their PCM for some milliseconds when it starts with speakerguardd's graph. That happens before anything plays, and the amplifiers may power up. A udev rule prevents it. The second file is for an update of SteamOS, which otherwise drops the rule:
 
 ```
 echo 'SUBSYSTEM=="sound", KERNEL=="pcmC*D[01]p|pcmC*D2c", ATTRS{id}=="Apple[JK][0-9]*", OWNER:="root", GROUP:="root", MODE:="0600", TAG-="uaccess"' > /etc/udev/rules.d/72-aurora-speakers-closed.rules
@@ -128,6 +128,6 @@ These steps leave a Mac whose speakers stay silent. The order matters: masking a
 2. See that nothing is left. `pgrep -a pipewire` and `pgrep -af speakerguardd` print nothing, `systemctl is-active speakerguardd-v2.service` says `inactive`, `ls /run/speakerguardd-graph/pipewire` finds nothing, and the rule holds as in step 1.
 3. Only then take the arguments out. Delete `systemd.unit=multi-user.target` from `/efi/EFI/steamos/grub.cfg`: removing the file on the ESP does not change a slot that is already set up. Leave the two `systemd.mask=` in `/esp/aurora/steamos-cmdline` if the Mac has to stay silent, so that a new installation does too; otherwise remove the file. Restart. Game Mode starts, without any sound.
 
-**The rule stays as long as the Mac has to be silent**, not only for the test. Without it PipeWire can open the speakers' PCM when it starts, also without speakerguardd, and so can any program. To give the speakers back, delete its two files as in step 4 and restart.
+**The rule stays as long as the Mac has to be silent**, not only for the test. Without it any program can open the speakers' PCM, and PipeWire does so each time it starts with speakerguardd's graph. To give the speakers back, delete its two files as in step 4 and restart.
 
 **PipeWire again needs its own go-ahead** from whoever is responsible for that Mac. With PipeWire's units unmasked, `speakerguardd-v2-session.service` still masked and the rule in place, the built-in speakers stay silent, but Steam and every other program can play through HDMI and DisplayPort, a headphone jack with a card of its own, USB and Bluetooth, at the volume saved for each. **An update of SteamOS does the same:** it keeps the two services masked, but not PipeWire's units (`/etc/systemd/user` is not on SteamOS's list of files to keep). The rule is kept only because of its second file; that is read from SteamOS's scripts and not tested, so see in the new slot that it holds. Mask PipeWire's units again before Game Mode starts there: with `systemd.unit=multi-user.target` in `/esp/aurora/steamos-cmdline` before the update, it does not start by itself. That needs a running layer that knows the file (step 1).

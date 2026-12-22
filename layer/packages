@@ -65,7 +65,9 @@ pipewire-pulse          usr/lib/pipewire-0.3/
 # Audio: the Mac's headphone jack and microphones, as Aurora's distributions
 # set them up (aurora-audio, the Mac's UCM profiles). The profiles need
 # alsa-lib 1.2.12 or newer (UCM syntax 7), which tools/build-layer builds;
-# SteamOS has 1.2.11. The speakers are speakerguardd's, above.
+# SteamOS has 1.2.11. The speakers are speakerguardd's, above; layer/files has
+# its own conf.d/macaudio/SpeakerPCM.conf, so that PipeWire doesn't open their
+# PCM to try it.
 extra/alsa-ucm-conf     usr/share/alsa/ucm2/
 alsa-ucm-conf-aurora    usr/share/alsa/ucm2/
 aurora-audio            usr/share/asahi-audio/
