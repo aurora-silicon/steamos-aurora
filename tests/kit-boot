@@ -131,7 +131,20 @@ holder=$!
 sleep 1
 pid1=$(< "$root/tests/kit-boot-pid1")
 stage=first started=$SECONDS
-deadline=$(( SECONDS + 5400 ))
+limit=5400
+# The virtual USB drive writes 14 MB/s.
+[[ -z $serial ]] || limit=10800
+deadline=$(( SECONDS + limit ))
+# With a USB drive, a kit that hangs is noticed sooner: neither its console nor
+# the drive changes any more.
+seen='' moved=$SECONDS
+stands_still() {
+  [[ -n $drive ]] || return 1
+  local now
+  now=$(stat -c %s "$log"; cat "/sys/block/$drive/stat")
+  if [[ $now != "$seen" ]]; then seen=$now moved=$SECONDS; fi
+  (( SECONDS - moved > 900 ))
+}
 while :; do
   # A new PID namespace each time PID 1 ends, on a terminal of its own. unshare
   # comes first: it waits for PID 1 to end, and as a program of the system that
@@ -148,7 +161,15 @@ while :; do
   while kill -0 "$runner" 2> /dev/null; do
     if grep -aq '^RESULT: ' "$log"; then break 2; fi
     if grep -aq '^AURORA KIT: STOPPED' "$log"; then echo "kit-boot: the kit refuses to start" >&2; break 2; fi
-    (( SECONDS < deadline )) || { echo "kit-boot: out of time" >&2; break 2; }
+    ended=
+    (( SECONDS < deadline )) || ended="out of time"
+    ! stands_still || ended="nothing has happened for 15 minutes"
+    if [[ -n $ended ]]; then
+      echo "kit-boot: $ended" >&2
+      find /sys/fs/cgroup/kit-boot -name cgroup.procs -exec cat {} + | paste -sd, \
+        | xargs ps -o pid,ppid,etime,stat,wchan:20,args --forest -p > "$work/processes.txt" || :
+      break 2
+    fi
     sleep 2
   done
   echo "-- PID 1 ended; the next start" >> "$log"
