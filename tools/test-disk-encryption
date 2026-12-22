@@ -353,7 +353,7 @@ installed=("$work"/links/by-partuuid/0{c,a,b})
 printf '%s\n' wrong '' "${key,,}" > "$work/answers"
 first_boot "$work/again" "${installed[@]}" > /dev/null || fail "disk-password does not take the recovery key"
 [[ $(cat "$work/again/unlock") == "$key" && ! -e $work/again/password ]] || fail "disk-password again saved something else"
-grep -q '^You typed the recovery key, .*"sudo steamos-aurora-disk-password"' "$work/again/note" && grep -qF "$(< "$work/again/note")" "$work/prompts" \
+grep -q '^You typed the recovery key, .* not checked\. If it is refused .*"sudo steamos-aurora-disk-password"' "$work/again/note" && grep -qF "$(< "$work/again/note")" "$work/prompts" \
   || fail "the recovery key alone gets no note"
 rm -rf -- "$work/again"; mkdir "$work/again"
 echo "$password" > "$work/answers"
@@ -439,7 +439,7 @@ for vars in 0a 0b "0a 0b"; do
   again "$password" "$key"
   [[ $(cd "$work/both" && echo *) == "keymap note unlock" && $(< "$work/both/unlock") == "$key" ]] && ! grep -q "is damaged" "$work/said" \
     || fail "$vars refuses the password: $(cd "$work/both" && echo *), $(< "$work/said")"
-  grep -q "^SteamOS's ${refusing[$vars]} won't take .*\"sudo steamos-aurora-disk-password\"" "$work/both/note" && grep -qF "$(< "$work/both/note")" "$work/prompts" \
+  grep -q "^SteamOS's ${refusing[$vars]} won't take the disk password you typed\. Set a new password.*\"sudo steamos-aurora-disk-password\"" "$work/both/note" && grep -qF "$(< "$work/both/note")" "$work/prompts" \
     || fail "$vars refuses the password, but the note is: $(< "$work/both/note")"
   printf '%s\n' "$key" "$password" "$password" | "$root/layer/files/usr/bin/steamos-aurora-disk-password" "$work/first/keymap" "${some[@]}" > /dev/null 2>&1 \
     || fail "steamos-aurora-disk-password with the recovery key fails"
