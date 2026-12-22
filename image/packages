@@ -19,6 +19,9 @@ dialog
 xkeyboard-config
 openssl
 curl
+cryptsetup
+# loadkeys and dumpkeys
+kbd
 jq
 zstd
 squashfs-tools

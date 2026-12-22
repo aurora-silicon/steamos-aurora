@@ -1,0 +1,173 @@
+#!/bin/bash
+# Test an encrypted SteamOS's key handling with real LUKS2 containers, in
+# files, without root: the containers the first boot makes, the first boot's
+# questions, the initramfs's unlock and the change of password, also when it
+# stops partway. Stubs stand in for the console, udev and device mapper: a
+# container "opened" as a mapping is one whose secret cryptsetup accepts.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+aurora=$root/layer/files/usr/lib/steamos-aurora
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+fail() { echo "disk-encryption: $*" >&2; exit 1; }
+source "$aurora/luks.sh"
+
+mkdir "$work/bin" "$work/links" "$work/links/by-partuuid" "$work/partsets" "$work/first"
+real=$(command -v cryptsetup)
+# A fast key derivation, and no device mapper. KILL_AT stops luks_change_password
+# at that many changes to a container.
+cat > "$work/bin/cryptsetup" <<STUB
+#!/bin/bash
+case \$1 in
+  luksFormat | luksAddKey) set -- "\$@" --pbkdf pbkdf2 --pbkdf-force-iterations 1000 ;;
+  open) if [[ " \$* " != *" --test-passphrase "* ]]; then
+      $real open --test-passphrase "\${@:2:\$#-2}" || exit
+      echo "\${!#}" >> "$work/opened"; exit 0
+    fi ;;
+esac
+if [[ -n \${KILL_AT:-} && \$1 == luks[AK]* ]]; then
+  echo >> "$work/changes"
+  (( \$(wc -l < "$work/changes") < KILL_AT )) || exit 9
+fi
+exec $real "\$@"
+STUB
+# The answers typed, one per line, into the initramfs's or the first boot's prompt.
+cat > "$work/bin/systemd-ask-password" <<STUB
+#!/bin/bash
+echo "\${!#}" >> "$work/prompts"
+head -n 1 "$work/answers"; sed -i 1d "$work/answers"
+STUB
+cat > "$work/bin/dialog" <<STUB
+#!/bin/bash
+echo "\$*" >> "$work/prompts"
+answer=\$(head -n 1 "$work/answers"); sed -i 1d "$work/answers"
+[[ \$answer != NO ]] || exit 1
+printf '%s' "\$answer" >&3
+STUB
+# A console whose keymap loads back as it was saved, unless KEYMAP_BROKEN.
+cat > "$work/bin/dumpkeys" <<STUB
+#!/bin/bash
+echo "keycode 16 = +a"; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
+STUB
+printf '#!/bin/bash\n' > "$work/bin/udevadm"
+cp "$work/bin/udevadm" "$work/bin/loadkeys"
+cp "$work/bin/udevadm" "$work/bin/clear"
+chmod 755 "$work"/bin/*
+export PATH=$work/bin:$PATH
+
+opens() { luks_unlock "$1" "$2"; }
+slots() { cryptsetup luksDump "$1" | sed -n 's/^  \([0-9]*\): luks2$/\1/p' | tr '\n' ' '; }
+
+# Recovery keys.
+key=$(recovery_key)
+[[ $key =~ ^([A-HJ-NP-Z2-9]{4}-){5}[A-HJ-NP-Z2-9]{4}$ ]] || fail "not a recovery key: $key"
+[[ $key != "$(recovery_key)" ]] || fail "the same recovery key twice"
+lower=${key,,}
+for typed in "$key" "$lower" "${lower//-/}" "${key//-/ }"; do
+  [[ $(recovery_form "$typed") == "$key" ]] || fail "recovery key typed as '$typed'"
+done
+for typed in "" "password" "${key%?}" "${key}A" "${key/%?/0}"; do
+  if recovery_form "$typed" > /dev/null; then fail "'$typed' taken for a recovery key"; fi
+done
+
+# The first boot's questions: an empty and a mismatched password are asked
+# again, and the recovery key stays until it is written down.
+export password='pass wörd\ $x'
+mkdir -p "$work/lib"
+cp "$root/firstboot/disk-password" "$aurora/luks.sh" "$work/lib/"
+first_boot() { script -qec "timeout --foreground 20 $(printf '%q ' "$work/lib/disk-password" "$@")" /dev/null < /dev/null; }
+printf '%s\n' '' "$password" 'other' "$password" "$password" NO NO yes > "$work/answers"
+out=$(first_boot "$work/first") || fail "disk-password failed: $out"
+[[ $(cat "$work/first/password") == "$password" ]] || fail "disk-password saved another password"
+key=$(cat "$work/first/recovery-key")
+[[ $(recovery_form "$key") == "$key" ]] || fail "disk-password saved no recovery key"
+[[ $out != *"$key"* && $out != *"$password"* ]] || fail "disk-password prints a secret to the report"
+grep -qF "$key" "$work/prompts" || fail "disk-password did not show the recovery key"
+[[ ! -s $work/answers ]] || fail "disk-password asked fewer questions than expected"
+[[ -z $(find "$work/first" -type f ! -perm 600) ]] || fail "key files others can read"
+[[ -s $work/first/keymap ]] || fail "disk-password saved no keymap"
+mkdir "$work/none"
+if KEYMAP_BROKEN=1 first_boot "$work/none" > /dev/null; then fail "a keymap that does not load back is accepted"; fi
+
+# The containers.
+declare -A uuid=([var-A]=0a [var-B]=0b [home]=0c)
+for name in var-A var-B home; do
+  device=$work/links/by-partuuid/${uuid[$name]}
+  truncate -s 20M "$device"
+  luks_format "$device" "$work/first/password" "$work/first/recovery-key" || fail "luks_format"
+  [[ $(slots "$device") == "1 2 " ]] || fail "$name has slots $(slots "$device")"
+  opens "$device" "$password" && opens "$device" "${key,,}" || fail "$name does not open"
+  status=0; opens "$device" wrong || status=$?
+  (( status == 2 )) || fail "a wrong password is status $status"
+done
+cryptsetup luksDump "$device" | grep -q '^Metadata area:.*262144' || fail "the header has no room for more tokens"
+status=0; opens "$work/first/keymap" "$password" || status=$?
+(( status != 0 && status != 2 )) || fail "no container is status $status"
+
+# Installing again over an encrypted SteamOS: its password or recovery key.
+mkdir "$work/again" "$work/stopped"
+printf '%s\n' wrong "${key,,}" > "$work/answers"
+first_boot "$work/again" "$device" > /dev/null || fail "disk-password does not take the recovery key"
+[[ $(cat "$work/again/unlock") == "$key" && ! -e $work/again/password ]] || fail "disk-password again saved something else"
+echo NO > "$work/answers"
+if first_boot "$work/stopped" "$device" > /dev/null; then fail "disk-password goes on without a password"; fi
+
+# The initramfs, in slot A and in slot B.
+printf 'esp 0e\nhome 0c\n' > "$work/partsets/shared"
+unlock() { : > "$work/opened"; : > "$work/prompts"; "$aurora/initrd/steamos-aurora-unlock" "$work/partsets" "$work/links"; }
+for self in 0a 0b; do
+  other=0b; [[ $self == 0b ]] && other=0a
+  printf 'efi 01\nrootfs 02\nvar %s\n' "$self" > "$work/partsets/self"
+  printf 'efi 03\nrootfs 04\nvar %s\n' "$other" > "$work/partsets/other"
+  printf '%s\n' wrong '' "$password" > "$work/answers"
+  unlock || fail "slot $self does not unlock"
+  [[ $(head -n 1 "$work/opened") == "luks-$self" ]] || fail "slot $self's var is not opened first"
+  [[ $(sort "$work/opened" | tr '\n' ' ') == "luks-0a luks-0b luks-0c " ]] || fail "slot $self opened $(xargs < "$work/opened")"
+  [[ $(wc -l < "$work/prompts") == 3 ]] || fail "slot $self asked $(wc -l < "$work/prompts") times"
+done
+echo "${key//-/}" > "$work/answers"
+unlock || fail "the recovery key does not unlock"
+# A damaged home does not stop SteamOS; a slot without encryption asks nothing.
+mv "$work/links/by-partuuid/0c" "$work/home"
+truncate -s 20M "$work/links/by-partuuid/0c"
+echo "$password" > "$work/answers"
+unlock 2> "$work/said" || fail "a damaged home stops the start"
+grep -q 'could not open home' "$work/said" || fail "nothing said about the damaged home"
+mv "$work/home" "$work/links/by-partuuid/0c"
+mv "$work/links/by-partuuid/0b" "$work/varB"
+truncate -s 20M "$work/links/by-partuuid/0b"
+unlock || fail "a plain slot does not start"
+[[ ! -s $work/prompts ]] || fail "a plain slot asks for a password"
+mv "$work/varB" "$work/links/by-partuuid/0b"
+
+# The change of password.
+containers=("$work"/links/by-partuuid/0{a,b,c})
+change() { printf '%s\n' "$@" | "$root/layer/files/usr/bin/steamos-aurora-disk-password" "${containers[@]}"; }
+all_open() { for c in "${containers[@]}"; do opens "$c" "$1" || return 1; done; }
+none_open() { for c in "${containers[@]}"; do ! opens "$c" "$1" || return 1; done; }
+if change wrong new new 2> /dev/null; then fail "changed with a wrong password"; fi
+if change "$password" new other 2> /dev/null; then fail "changed to a mistyped password"; fi
+if change "$password" '' '' 2> /dev/null; then fail "changed to an empty password"; fi
+all_open "$password" || fail "a refused change changed something"
+change "$password" 'new one' 'new one' > /dev/null 2>&1 || fail "the change failed"
+all_open 'new one' && none_open "$password" && all_open "$key" || fail "after the change"
+change "$lower" x x > /dev/null 2>&1 && fail "changed with another recovery key"
+change "${key,,}" "$password" "$password" > /dev/null 2>&1 || fail "the recovery key does not authorize a change"
+all_open "$password" && none_open 'new one' && all_open "$key" || fail "after the recovery key's change"
+# Stopped at every step: the old or the new password opens all three, and
+# running it again with that one finishes the change.
+cp -r "$work/links" "$work/before"
+for at in {1..12}; do
+  rm -rf -- "$work/links" "$work/changes"
+  cp -r "$work/before" "$work/links"
+  if KILL_AT=$at change "$password" next next > /dev/null 2>&1; then fail "step $at did not stop it"; fi
+  if all_open next; then now=next; elif all_open "$password"; then now=$password; else fail "stopped at step $at, no password opens everything"; fi
+  all_open "$key" || fail "stopped at step $at, the recovery key is gone"
+  change "$now" final final > /dev/null 2>&1 || fail "stopped at step $at, a new change fails"
+  all_open final && all_open "$key" && none_open next && none_open "$password" || fail "stopped at step $at, wrong passwords left"
+  for c in "${containers[@]}"; do [[ $(slots "$c") == "1 2 " ]] || fail "stopped at step $at, slots $(slots "$c")"; done
+done
+rm -rf -- "$work/links" "$work/changes"
+cp -r "$work/before" "$work/links"
+KILL_AT=13 change "$password" next next > /dev/null 2>&1 || fail "a change has more steps than this tests"
+echo "disk-encryption: passed"

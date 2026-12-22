@@ -7,16 +7,20 @@
 # chainloader. Every step can run again: an interrupted install resumes from
 # Boot on the next start.
 #
-# usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK
+# usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK [KEYS]
+#   KEYS  disk-password's key files: with them var-A, var-B and home are LUKS2
+#         containers (luks.sh). SteamOS's root filesystems, Valve's public
+#         files, and the efi partitions they start from are not encrypted.
 set -euo pipefail
 
 say() { echo "install: $*"; }
 fail() { echo "install: FAIL $*" >&2; exit 1; }
-(( $# == 3 )) || fail "usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK"
-esp=$1 boot=$2 disk=$3
+(( $# == 3 || $# == 4 )) || fail "usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK [KEYS]"
+esp=$1 boot=$2 disk=$3 keys=${4:-}
 lib=/usr/lib/steamos-aurora
 steam=$boot/steamos
 source "$lib/valve-bundle.sh"
+source "$lib/luks.sh"
 source "$steam/release"
 source "$lib/layout"
 work=/run/steamos-firstboot/install
@@ -129,6 +133,25 @@ say "downloading and rebuilding SteamOS onto ${dev[rootfs-A]} (about 4.5 GB)"
 progress=
 [[ -t 0 ]] && progress=/dev/tty
 DESYNC=$lib/desync VALVE_PROGRESS_TTY=$progress valve_extract "$bundle" "$store_url" "${dev[rootfs-A]}"
+# From here on an encrypted partition is its opened container. A new SteamOS
+# gets new containers; one installed before keeps them, with all their keys.
+containers=()
+if [[ -n $keys ]]; then
+  secret=$keys/unlock
+  [[ -e $secret ]] || secret=$keys/password
+  for name in var-A var-B home; do
+    container=luks-$(lsblk -dnro PARTUUID "${dev[$name]}")
+    if [[ $secret == "$keys/password" ]]; then
+      luks_format "${dev[$name]}" "$keys/password" "$keys/recovery-key" || fail "could not encrypt $name"
+    fi
+    cryptsetup open --batch-mode --allow-discards --persistent --key-file "$secret" "${dev[$name]}" "$container" \
+      || fail "the disk password does not open $name"
+    containers+=("$container")
+    udevadm wait --timeout=60 "/dev/mapper/$container"
+    dev[$name]=/dev/mapper/$container
+  done
+  say "var-A, var-B and home are encrypted"
+fi
 for slot in A B; do
   mkfs.vfat -n "EFI-$slot" "${dev[efi-$slot]}" > /dev/null
   mkfs.ext4 -q -F -L "var-$slot" "${dev[var-$slot]}"
@@ -139,7 +162,10 @@ fi
 
 mnt=$work/mnt
 mkdir -p "$mnt"/{rootfs,var,efi-A,efi-B}
-cleanup() { for m in "$mnt"/var "$mnt"/rootfs "$mnt"/efi-A "$mnt"/efi-B; do mountpoint -q "$m" && umount "$m"; done; }
+cleanup() {
+  for m in "$mnt"/var "$mnt"/rootfs "$mnt"/efi-A "$mnt"/efi-B; do mountpoint -q "$m" && umount "$m"; done
+  for container in "${containers[@]}"; do cryptsetup close "$container" || :; done
+}
 trap cleanup EXIT
 mount -t btrfs -o ro "${dev[rootfs-A]}" "$mnt/rootfs"
 mount "${dev[var-A]}" "$mnt/var"
@@ -158,6 +184,9 @@ if grep -qx 'macos_wireless=1' "$esp/omarchy/install.conf"; then
   : > "$mnt/var/lib/steamos-aurora/macos-wireless"
   say "SteamOS will use macOS's Wi-Fi networks and Bluetooth devices"
 fi
+# slot-setup takes the keys the disk password is typed with from here, now and
+# for each update.
+if [[ -n $keys ]]; then install -Dm644 "$keys/keymap" "$mnt/var/lib/steamos-aurora/unlock.keymap"; fi
 # The index of what is in slot A: the seed SteamOS's updater starts from.
 mkdir -p "$mnt/var/lib/steamos-atomupd"
 cp "$bundle/bundle/rootfs.img.caibx" "$mnt/var/lib/steamos-atomupd/rootfs.caibx"

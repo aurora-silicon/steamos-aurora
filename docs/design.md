@@ -17,7 +17,7 @@ Valve's SteamOS for ARM on every Apple silicon Mac Aurora supports (M1 to M4, A1
 ## First boot
 
 1. GRUB on the ESP boots Boot's kernel. Its initramfs copies the first-boot system (`steamos/system.sqfs` on Boot) into RAM and runs it, so nothing it needs lives on `Root`. It is a plain Arch Linux ARM system with Aurora's packages: systemd-networkd, iwd and D-Bus work as on any Aurora system.
-2. It reads `omarchy/install.conf` from the ESP. SteamOS has no disk encryption, so it requires `encrypt=0` and stops otherwise.
+2. It reads `omarchy/install.conf` from the ESP. With `encrypt=1` it asks for a disk password before anything else (see [Disk encryption](#disk-encryption)).
 3. It finds the ESP from the device tree (`chosen/asahi,efi-system-partition`), Boot and the Root placeholder by the filesystem UUIDs the image recorded, and checks that they are consecutive partitions of one disk. Anything else stops the install.
 4. It brings the network up: a wired link at once, otherwise Wi-Fi with iwd: a network macOS saved, if the owner chose that, or one chosen on the console. Wi-Fi uses the firmware the initramfs took from the ESP.
 5. It downloads Valve's RAUC bundle for the build the image pins (`releases/`), verifies its CMS signature against Valve's CA pinned in this repo, and checks `[update] compatible=steamos-aarch64` and the build.
@@ -47,6 +47,29 @@ The Frame build's boot pieces stay unused: its `steamos-bootconf` keeps A/B stat
 SteamOS's updater writes Valve's next root filesystem into the other slot, then runs RAUC's post-install handler. With the layer merged that handler is Aurora's (`layer/files/usr/lib/rauc/post-install.sh`): it does SteamOS's update steps with SteamOS's own tools (the other slot's partition sets and boot configuration, `holo-sync-var`, `steamos-finalize-install --no-boot-install` in the new slot) and, in place of the bootloader step, runs `slot-setup` for the new slot with the Aurora layer built for the new SteamOS build: the one the slot already has if the build is the same, otherwise Aurora's, downloaded and checked against the layer key. If any step fails, the new slot is not marked to boot and the current slot keeps booting. Valve's boot counting and rollback stay as they are.
 
 `layer/valve-interfaces` pins the SteamOS scripts this follows; the layer build stops when a release changes one, so each change is reviewed before a layer for that release exists.
+
+## Disk encryption
+
+Optional, chosen in the Aurora installer (`encrypt=1`). An install without it has the partitions, initramfs and first boot described above, with no question more.
+
+| Partition | Encrypted | Why |
+|---|---|---|
+| `home` | yes | games, saves and the Steam login; SteamOS also keeps its logs, caches and core dumps there |
+| `var-A`, `var-B` | yes | `/etc`'s changes (accounts, Wi-Fi passwords), Bluetooth keys, `/var` |
+| `rootfs-A`, `rootfs-B` | no | Valve's public files, which SteamOS's updater writes as a whole; files a user adds after `steamos-readonly disable` are not protected |
+| `efi-A`, `efi-B`, the ESP | no | the kernel, initramfs and boot configuration, which run before the password is typed |
+
+SteamOS's swap is in RAM (zram), so nothing else reaches the disk. This protects a Mac that is off or stolen. It does not detect a changed kernel or initramfs: like Aurora's other systems, SteamOS starts from files that nothing signs.
+
+**Containers.** Each is LUKS2 with cryptsetup's defaults and a 256 KiB header, as on Aurora's other systems, so a later version can add the Secure Enclave without encrypting again. All three open with the owner's disk password (key slot 1) and with one recovery key (slot 2, 24 characters). The GPT partitions keep their names, UUIDs and type: `aurora/replaced-root.json` and removal from macOS are the same for an encrypted SteamOS, and need no password.
+
+**First boot.** `disk-password` asks for the password on the Mac's console and shows the recovery key once, before the network and the download, so the rest needs nobody. macOS, the ESP and the first-boot report never see either; both stay in RAM until the install ends. An install that did not finish starts over with a new password and key. Installing again over a finished SteamOS (`A.conf` is on the ESP) asks for the password or recovery key it has, and keeps the containers, their keys and `home`. Without either, only removing SteamOS in macOS and installing it again helps.
+
+**Each start.** `slot-setup` adds the `steamos-aurora-unlock` hook to a slot whose `var` is encrypted. After the partition sets are named, it asks for the password through systemd's console agent, opens the booted slot's `var`, then `home` and the other slot's `var`, and the start goes on as usual. A wrong password asks again, without a limit or a timeout. The recovery key may be typed in lower case and without dashes. The console types with the keymap the password was chosen with: the first boot saves it in `/var/lib/steamos-aurora/unlock.keymap`, after checking that loading it gives the same keys, and updates carry it over. Only a built-in or USB keyboard works here, because Bluetooth starts later.
+
+**Updates and rollback.** An opened container is named `luks-<partition UUID>`, and the partition set links (`/dev/disk/by-partsets/B/var`) point at it instead of the partition. SteamOS's updater, `steamos-chroot`, `holo-sync-var` and the post-install handler use only those links, so they format, mount and sync the other slot's `var` inside its container, unchanged. If a container is not open its link is missing: the update stops and the current slot stays. Both slots unlock with the same password, so a rollback needs nothing special.
+
+**Changing the password.** `sudo steamos-aurora-disk-password`, with the current password or the recovery key. The new password is added to every container before the old one is removed from any, so one of them opens all three whenever it stops; running it again finishes the change.
 
 ## Hardware layer
 
@@ -78,5 +101,6 @@ SteamOS for ARM is the Steam Frame's build: its Game Mode is a VR session (games
 
 - Valve's update channel: SteamOS for ARM 0.4.5 updates from the Steam Frame (`vr`) channel. Ask Valve for a generic arm64 build or channel once the proof of concept works, and for a hook in `steamos-finalize-install` for platform boot setup, which would replace the layer's post-install handler.
 - Boot counting: the Steam Deck's GRUB counts boot attempts with Valve's steamenv module; the Frame build's GRUB has no such module, so a slot that fails before SteamOS marks it booted is not yet rolled back on its own.
+- Disk encryption: unlocking with the Secure Enclave, as Aurora's other systems do, is not there yet. A Mac with only a Bluetooth keyboard can't type the password.
 - Recovery: steamcl does not offer Boot's first-boot system once SteamOS is installed.
 - Steam itself: x86 games need FEX and the x86 Mesa (`mesa-aurora-fex-guest`) in SteamOS's FEX root.
