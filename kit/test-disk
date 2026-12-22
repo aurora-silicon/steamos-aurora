@@ -44,6 +44,9 @@ case ${1:-} in
       udevadm control --exit
       for _ in $(seq 100); do pgrep -x systemd-udevd > /dev/null || break; sleep 0.1; done
       ! pgrep -x systemd-udevd > /dev/null || fail "udev does not end"
+      # Its socket stays. lay-out-disk would take it for a running udev, and
+      # wait without end for the answer to "udevadm trigger --settle".
+      rm -f /run/udev/control
       echo "usb ${wanted#usb:}" > "$state"
     else
       # In RAM, compressed, and never more than 60% of it: a full disk fails
