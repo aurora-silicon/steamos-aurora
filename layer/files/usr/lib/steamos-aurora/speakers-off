@@ -14,13 +14,17 @@
 set -uo pipefail
 graph=/run/speakerguardd-graph
 unit=speakerguardd-v2.service
+# What links the graph, or needs it. None of them starts while $blocked exists:
+# their 50-steamos-aurora.conf. It stays when this fails, until the next start.
+units=("$unit" speakerguardd-v2-switchtest.service speakerguardd-v2-selfcheck.service)
+blocked=/run/steamos-aurora-speakers-off
 
 # After a crash systemd starts the supervisor again, with provisioning and the
 # self-check before it: wait for how that ends. They have start limits of their
 # own, and when one of them is refused, the supervisor's unit stays
 # "activating" with no job left to start it. One that is still crashing after
 # two minutes is given up, and so is systemd if it gives no answer three times.
-state="no answer"
+state="stopped by a run that did not end"
 runs() { # [now]
   local stuck=0 silent=0 key value
   local -A is
@@ -41,29 +45,54 @@ runs() { # [now]
   done
 }
 speakers() { compgen -G "$graph/pipewire/*.conf" > /dev/null || grep -qsx 'result=pass' "$graph/state"; }
+stopped() { # every one of the units, and systemd says so
+  local states
+  states=$(timeout -k 2 10 systemctl show -P ActiveState "${units[@]}") || return 1
+  [[ -n $states ]] && ! grep -qvxE '(inactive|failed)?' <<< "$states"
+}
+failed=
+fail() { echo "$1"; failed=1; }
 
 if [[ ${1:-} == now ]]; then
   [[ ${SERVICE_RESULT:-} != success ]] || exit 0
   [[ $(timeout -k 2 10 systemctl is-system-running) != stopping ]] || exit 0
 fi
-if runs "${1:-}" || ! speakers; then exit 0; fi
+# With $blocked there, an earlier run did not get to its end: go through with it.
+if [[ ! -e $blocked ]] && { runs "${1:-}" || ! speakers; }; then exit 0; fi
 
 echo "$unit is $state: removing the speakers from the session"
-# Stopped, it cannot link the graph again with its next restart.
-timeout -k 5 30 systemctl stop "$unit" || echo "cannot stop $unit: removing the speakers all the same"
+# First nothing may link them again: neither the supervisor's next restart, nor
+# the self-check of one that was interrupted, which runs on without it.
+: > "$blocked" || fail "cannot block speakerguardd's units"
+# Longer than systemd waits before it kills them.
+timeout -k 5 100 systemctl stop "${units[@]}"
+stopped || fail "speakerguardd's units were not seen to stop"
 # From here on a PipeWire that starts has no speakers.
 rm -f -- /run/speakerguardd-graph/pipewire/*.conf
+mapfile -t before < <(pgrep -x pipewire)
 # And the one that is running: this restarts the session's PipeWire.
 for try in 1 2 3; do
   timeout -k 5 120 /usr/lib/speakerguardd-v2/speakerguardd-provision deactivate --graph-unit speakerguardd-v2-graph.service
   status=$?
-  if (( status == 0 )) && ! speakers; then exit 0; fi
+  (( status != 0 )) || break
   echo "speakerguardd-provision deactivate failed ($status), attempt $try of 3"
   (( status != 124 && status != 137 )) || break
   sleep 2
 done
+(( status == 0 )) || fail "speakerguardd cannot remove its speakers"
+# It also succeeds when it cannot ask the user's systemd. A PipeWire from before
+# may still have them.
+pgrep -x pipewire | grep -xF "$(printf '%s\n' "${before[@]}")" | xargs -r kill -KILL
+# An upgrade of the tuning that runs now can link them by itself.
+for (( look = 0; look < 5; look++ )); do
+  ! speakers || { fail "the speakers came back"; break; }
+  sleep 1
+done
+if [[ -z $failed ]]; then rm -f -- "$blocked"; exit; fi
+
 # The user's systemd starts a killed PipeWire again, now without the speakers.
+rm -f -- /run/speakerguardd-graph/pipewire/*.conf
 echo 'result=fail' > "$graph/state"
 pkill -KILL -x pipewire
-echo "speakerguardd did not take its speakers away: removed its graph and killed PipeWire" >&2
+echo "the speakers could not be shown to be gone for good: removed their graph and killed PipeWire" >&2
 exit 1

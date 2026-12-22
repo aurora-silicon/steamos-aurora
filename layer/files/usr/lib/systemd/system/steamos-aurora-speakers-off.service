@@ -18,5 +18,5 @@ ExecStart=/usr/lib/steamos-aurora/speakers-off
 # Killed, or stopped by the limit below, it has not decided: this does.
 ExecStopPost=/usr/lib/steamos-aurora/speakers-off now
 # Longer than everything speakers-off waits for.
-TimeoutStartSec=10min
-TimeoutStopSec=10min
+TimeoutStartSec=15min
+TimeoutStopSec=15min
