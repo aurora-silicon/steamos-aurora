@@ -16,10 +16,12 @@ fail() { log "$*"; exit 1; }
 here=/usr/lib/steamos-aurora
 partsets=/dev/disk/by-partsets
 
-# pre-install.sh stopped the active timers for the update.
+# pre-install.sh stopped the active timers for the update. One that systemd-run
+# made is gone once it has stopped, which is no reason to stop the update.
 if [[ -e /run/rauc/active-timers ]]; then
   while read -r timer; do
-    [[ -n $timer ]] && systemctl start "$timer"
+    [[ -n $timer ]] || continue
+    systemctl start "$timer" || log "warning: $timer does not start again"
   done < /run/rauc/active-timers
   rm -f /run/rauc/active-timers
 fi

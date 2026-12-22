@@ -27,7 +27,9 @@ mkdir -p "$downloaded"
 trap 'rm -rf -- "$downloaded"' EXIT
 download() { # FILE
   local status
-  status=$(curl -sSfL --proto '=https' -w '%{http_code}' -o "$downloaded/$1" "$url/$1" 2> "$downloaded/curl.txt") && return
+  # It gives up on a server that doesn't answer or stops sending, which the
+  # update would otherwise wait for without an end.
+  status=$(curl -sSfL --proto '=https' --connect-timeout 30 --speed-limit 1 --speed-time 60 -w '%{http_code}' -o "$downloaded/$1" "$url/$1" 2> "$downloaded/curl.txt") && return
   [[ $1 != layer.json || $status != 404 ]] || fail "no Aurora layer for SteamOS $build at $url"
   fail "the download of $url/$1 failed ($(< "$downloaded/curl.txt"))"
 }
