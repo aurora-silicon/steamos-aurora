@@ -61,13 +61,15 @@ answer=\$(head -n 1 "$work/answers"); sed -i 1d "$work/answers"
 [[ \$answer != NO ]] || exit 1
 printf '%s' "\$answer" >&3
 STUB
-# A console whose keymap loads back as it was saved, unless KEYMAP_BROKEN.
+# A console whose keymap loads back as it was saved, unless KEYMAP_BROKEN. Kbd
+# 2.10.0 names Shift+Tab as here; SteamOS's kbd does not know the name. In the
+# initramfs the keymap loads, unless KEYMAP_REFUSED.
 cat > "$work/bin/dumpkeys" <<STUB
 #!/bin/bash
-echo "keycode 16 = +a"; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
+printf 'keycode 15 = Tab Backtab\nkeycode 16 = +a\nstring Backtab = "\\\\033[Z"\n'; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
 STUB
 printf '#!/bin/bash\n' > "$work/bin/udevadm"
-cp "$work/bin/udevadm" "$work/bin/loadkeys"
+printf '#!/bin/bash\n[[ -z ${KEYMAP_REFUSED:-} ]]\n' > "$work/bin/loadkeys"
 cp "$work/bin/udevadm" "$work/bin/clear"
 chmod 755 "$work"/bin/*
 export PATH=$work/bin:$PATH
@@ -102,7 +104,7 @@ key=$(cat "$work/first/recovery-key")
 grep -qF "$key" "$work/prompts" || fail "disk-password did not show the recovery key"
 [[ ! -s $work/answers ]] || fail "disk-password asked fewer questions than expected"
 [[ -z $(find "$work/first" -type f ! -perm 600) ]] || fail "key files others can read"
-[[ -s $work/first/keymap ]] || fail "disk-password saved no keymap"
+[[ $(cat "$work/first/keymap") == $'keycode 15 = Tab Tab\nkeycode 16 = +a' ]] || fail "disk-password saved the keymap $(cat "$work/first/keymap")"
 mkdir "$work/none"
 if KEYMAP_BROKEN=1 first_boot "$work/none" > /dev/null; then fail "a keymap that does not load back is accepted"; fi
 
@@ -146,32 +148,59 @@ for only in 0a 0b 0c; do
   grep -q "$text" "$work/prompts" || fail "a password that opens only $only: $(tail -n 1 "$work/prompts")"
   rm -rf -- "$work/some"
 done
-# A damaged var, without a header or without its recovery key, has to be made
-# new: that takes both secrets, whichever comes first, and each checked.
-damage() { # DEVICE none|unfinished
+# A damaged var, without a header, without its recovery key or with key slots
+# that nothing opens, has to be made new: that takes both secrets, whichever
+# comes first, and each checked. For damaged key slots the password alone looks
+# like a change that stopped partway; the recovery key settles it.
+damage() { # DEVICE none|unfinished|slots
+  if [[ $2 == slots ]]; then
+    dd if=/dev/zero of="$1" bs=1K seek=512 count=1024 conv=notrunc status=none
+    return
+  fi
   rm -- "$1"
   truncate -s 20M "$1"
   [[ $2 == none ]] || luks_format "$1" "$work/first/password"
 }
-for var in 0a 0b; do for how in none unfinished; do
+for var in 0a 0b; do for how in none unfinished slots; do
   cp -r "$work/links/by-partuuid" "$work/some"
   damage "$work/some/$var" $how
-  if luks_whole "$work/some/$var"; then fail "a var with $how is whole"; fi
+  if [[ $how != slots ]] && luks_whole "$work/some/$var"; then fail "a var with $how is whole"; fi
   for order in "password recovery-key" "recovery-key password"; do
     rm -rf -- "$work/both"; mkdir "$work/both"
     read -r one two <<< "$order"
-    { cat "$work/first/$one"; echo; cat "$work/first/$one"; echo; echo wrong; cat "$work/first/$two"; echo; } > "$work/answers"
+    : > "$work/prompts"
+    first=
+    if [[ $how$one == slotspassword ]]; then first=$password one=recovery-key two=password; fi
+    { [[ -z $first ]] || echo "$first"; cat "$work/first/$one"; echo; echo wrong; cat "$work/first/$two"; echo; } > "$work/answers"
     first_boot "$work/both" "${some[@]}" > "$work/said" || fail "disk-password does not take the $order for a damaged var: $(cat "$work/said")"
     [[ ! -s $work/answers ]] || fail "disk-password does not check the second secret for a damaged var"
     cmp -s "$work/both/unlock" "$work/first/$one" && cmp -s "$work/both/password" "$work/first/password" \
       && cmp -s "$work/both/recovery-key" "$work/first/recovery-key" || fail "disk-password saved other secrets for a damaged var ($order)"
     grep -q "$var is damaged" "$work/said" || fail "disk-password does not say which var is damaged"
+    [[ -z $first ]] || grep -q "not all of SteamOS" "$work/prompts" || fail "the password alone makes a var damaged"
   done
   printf '%s\n' "$password" NO > "$work/answers"
   if first_boot "$work/stopped" "${some[@]}" > /dev/null; then fail "a damaged var is made new with one secret"; fi
   [[ ! -s $work/answers && ! -e $work/stopped/unlock ]] || fail "Stop at the second secret does not stop"
   rm -rf -- "$work/some"
 done; done
+# Both vars, each in its own way.
+cp -r "$work/links/by-partuuid" "$work/some"
+damage "$work/some/0a" none
+damage "$work/some/0b" slots
+rm -rf -- "$work/both"; mkdir "$work/both"
+printf '%s\n' "$password" "$key" "$password" > "$work/answers"
+first_boot "$work/both" "${some[@]}" > "$work/said" && [[ $(grep -c "is damaged" "$work/said") == 2 && ! -s $work/answers ]] \
+  && cmp -s "$work/both/unlock" "$work/first/recovery-key" && cmp -s "$work/both/password" "$work/first/password" \
+  || fail "two damaged vars: $(cat "$work/said")"
+rm -rf -- "$work/some"
+# A home with damaged key slots is no damaged var: nothing opens it, and nothing is made new.
+cp -r "$work/links/by-partuuid" "$work/some"
+damage "$work/some/0c" slots
+printf '%s\n' "$password" "$key" NO > "$work/answers"
+if first_boot "$work/stopped" "${some[@]}" > "$work/said"; then fail "disk-password goes on with a home that stays closed"; fi
+[[ ! -s $work/answers && ! -e $work/stopped/unlock ]] && ! grep -q "is damaged" "$work/said" || fail "a home that stays closed: $(cat "$work/said")"
+rm -rf -- "$work/some"
 # A damaged home stops it, before a question.
 cp -r "$work/links/by-partuuid" "$work/some"
 damage "$work/some/0c" none
@@ -305,6 +334,12 @@ for tries in 1 2 3; do
     esac
   done
 done
+# Without the Mac's keyboard layout each prompt says so; with it, none did.
+if grep -q "US keyboard" "$work/prompts"; then fail "the prompt names a US keyboard"; fi
+printf '%s\n' wrong "var only" wrong "$password" > "$work/answers"
+KEYMAP_REFUSED=1 unlock 2> "$work/said" || fail "a keyboard layout that does not load stops the start"
+[[ $(grep -c "the keys are those of a US keyboard" "$work/prompts") == 4 && $(wc -l < "$work/prompts") == 4 ]] \
+  && grep -q "could not load the Mac's keyboard layout" "$work/said" || fail "without the keyboard layout it asks: $(cat "$work/prompts")"
 # The other var opens with whichever of the two opens it.
 printf 'var only' | cryptsetup luksAddKey --batch-mode --key-file "$work/first/password" --key-slot 3 "$work/links/by-partuuid/0b" -
 printf '%s\n' "var only" "" > "$work/answers"

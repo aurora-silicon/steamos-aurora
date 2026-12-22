@@ -102,6 +102,12 @@ mount --rbind /sys "$work/root/sys"
 mount -t tmpfs tmpfs "$work/root/run"
 mount --bind "$work/out" "$work/root/tmp"
 in_slot() { chroot "$work/root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 "$@"; }
+# The slot's own loadkeys loads the keymap when it starts, and refuses all of it
+# for one name it does not know. With --bkeymap this needs no console.
+if [[ -n $unlock ]] && ! in_slot loadkeys --parse --bkeymap --unicode /tmp/unlock.keymap; then
+  echo "SteamOS's loadkeys refuses the keyboard layout the disk password is typed with (unlock.keymap)"
+  exit 1
+fi
 in_slot mkinitcpio -k "$kver" -c /usr/lib/steamos-aurora/mkinitcpio.conf -g /tmp/initramfs.img ${unlock:+-A "$unlock"}
 in_slot lsinitcpio /tmp/initramfs.img > "$work/initramfs.txt"
 # SteamOS keeps GRUB's own tools in /usr/lib/grub.
