@@ -38,6 +38,10 @@ exit 1
 SH
 stand_in "$code/keyboard" <<< 'step keyboard'
 stand_in "$code/network" <<< 'step network'
+stand_in "$code/mac-settings" <<'SH'
+step mac-settings || exit 1
+echo "the computer's name: steamos"
+SH
 stand_in "$code/slot-setup" <<'SH'
 step slot-setup || exit 1
 echo "slot A" > "$4/grub.cfg"
@@ -304,7 +308,7 @@ for how in error off; do
   for step in menu confirm keyboard network download split signature unpack build size partitions room esp-copy; do
     start before_write $step $how
   done
-  for step in extract mkfs slot-setup bootconf; do start after_write $step $how; done
+  for step in extract mkfs mac-settings slot-setup bootconf; do start after_write $step $how; done
 done
 wait
 for kind in installed first; do
@@ -312,7 +316,7 @@ for kind in installed first; do
 done
 wait
 cat "$work"/result-* | tee "$work/results"
-expected=$(( 2 + 2 * 3 + 2 * 2 * 17 + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
+expected=$(( 2 + 2 * 3 + 2 * 2 * 18 + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
 passed=$(grep -c '^ok ' "$work/results" || :)
 (( passed == expected && $(wc -l < "$work/results") == expected )) \
   || { echo "test-reinstall: $passed of $expected checks passed" >&2; exit 1; }
