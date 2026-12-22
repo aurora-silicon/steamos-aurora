@@ -35,10 +35,14 @@ for file in steamos/holo-sync-var steamos/holo-post-update-shutdown rauc/atomic-
   cp "$rootfs/usr/lib/$file" "$valve/lib/$file"
 done
 stand_in() { { echo "#!/bin/bash"; cat; } > "$stand_ins/bin/$1"; chmod +x "$stand_ins/bin/$1"; } # NAME
-cp /usr/bin/mount "$stand_ins/lib/test/"
+cp /usr/bin/{mount,mv} "$stand_ins/lib/test/"
 stand_in mount <<'SH'
 [[ ! -e /slots/no-mount || $1 != /dev/disk/by-partsets/?/efi ]] || { echo "mount: $1: can't read superblock" >&2; exit 32; }
 exec /usr/lib/test/mount --bind "${@: -2:1}" "${@: -1}"
+SH
+stand_in mv <<'SH'
+[[ ! -e /slots/stop-at || ${*: -1} != *"/$(< /slots/stop-at)" ]] || exit 1
+exec "${0%/bin/mv}/lib/test/mv" "$@"
 SH
 stand_in fsfreeze <<< ''
 stand_in e2label <<< 'echo var'
@@ -222,8 +226,17 @@ zstd -dc "$slots/feed/1/layer.tar.zst" | tar -x -C "$tree"
 PATH=$stand_ins/bin:$PATH "$tree/usr/lib/steamos-aurora/slot-setup" "$slots/feed/1" "$slots/A/rootfs" "$var" "$slots/A/efi" > /dev/null
 check "slot A, installed: starts with layer one" has A one
 
-# An update, and what the owner changes between it and the restart.
+# The first update, which stops when slot B has just got its GRUB: the write
+# before it had no starts to take away.
 bundle 2
+cp -a "$slots/B" "$work/empty"
+echo EFI/steamos/grub.cfg > "$slots/stop-at"
+check "slot A: the first update stops after it wrote slot B's GRUB" run A <<< "if rauc install; then exit 1; fi"
+check "  which has no starts" eval '[[ -e $slots/B/efi/EFI/steamos/grubaa64.efi && ! -e $slots/B/efi/EFI/steamos/grub.cfg ]] && starts B tries=3'
+rm -r "$slots/stop-at" "$slots/B"
+mv "$work/empty" "$slots/B"
+
+# An update, and what the owner changes between it and the restart.
 check "slot A: updates slot B to a new build" run A <<'RUN'
 rauc install
 [[ ! -e /run/steamos-aurora/update-layer ]]

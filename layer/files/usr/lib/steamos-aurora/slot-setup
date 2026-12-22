@@ -137,9 +137,10 @@ cp "$work/out/initramfs.img" "$efi/aurora/initramfs.img.new"
 cp "$work/out/grubaa64.efi" "$efi/EFI/steamos/grubaa64.efi.new"
 "$here/grub-config" "$efi" "SteamOS $build, kernel $kver" "$cmdline" > "$efi/EFI/steamos/grub.cfg.new"
 sync -f "$efi/aurora/vmlinuz.new"
+# The failed starts the slot begins with, whatever it held before. This comes
+# first: the other slot's GRUB takes a slot without it for one with all starts.
+"$here/grubenv" "$efi/EFI/steamos/grubenv" ${tries:+"tries=$tries"}
 for file in aurora/vmlinuz aurora/initramfs.img EFI/steamos/grubaa64.efi EFI/steamos/grub.cfg; do
   mv -- "$efi/$file.new" "$efi/$file"
 done
-# The failed starts it begins with, whatever the slot held before.
-"$here/grubenv" "$efi/EFI/steamos/grubenv" ${tries:+"tries=$tries"}
 echo "slot-setup: SteamOS $build, kernel $kver, layer $(field version)"
