@@ -79,6 +79,14 @@ rm -f /mnt/var/lib/steamos-atomupd/rootfs.caibx
 cp "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img.caibx" /mnt/var/lib/steamos-atomupd/rootfs.caibx \
   || log "warning: no rootfs seed index for the next update"
 
+# FILE: a file of the new build's layer, from Aurora.
+download() {
+  local status
+  status=$(curl -sSfL --proto '=https' -w '%{http_code}' -o "$layer/$1" "$url/$1" 2> "$work/curl.txt") && return
+  [[ $1 != layer.json || $status != 404 ]] \
+    || fail "no Aurora layer for SteamOS $build at $url; the update stays unfinished"
+  fail "the download of $url/$1 failed ($(< "$work/curl.txt")); the update stays unfinished"
+}
 # The Aurora layer for the new build: the one this slot runs if the build is
 # the same, otherwise Aurora's, downloaded. slot-setup checks its signature.
 build=$(. /mnt/usr/lib/os-release && echo "$BUILD_ID")
@@ -87,12 +95,11 @@ if [[ $(jq -r .steamos_build_id "$layer/layer.json" 2> /dev/null) != "$build" ]]
   layer=$work/layer
   mkdir "$layer"
   url=$LAYER_URL/$build
-  curl -sSfL --proto '=https' -o "$layer/layer.json" "$url/layer.json"
-  curl -sSfL --proto '=https' -o "$layer/layer.json.sig" "$url/layer.json.sig"
+  download layer.json
+  download layer.json.sig
   archive=$(jq -er .archive "$layer/layer.json")
   [[ $archive == "${archive##*/}" ]] || fail "the layer manifest names a path: $archive"
-  curl -sSfL --proto '=https' -o "$layer/$archive" "$url/$archive" \
-    || fail "no Aurora layer for SteamOS $build at $url; the update stays unfinished"
+  download "$archive"
 fi
 "$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi"
 umount /mnt/var /mnt "$work/efi"

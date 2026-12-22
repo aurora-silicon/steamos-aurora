@@ -62,6 +62,8 @@ SteamOS's updater writes Valve's next root filesystem into the other slot, then 
 
 At the restart after an update SteamOS copies the old slot's `/var` over the new slot's once more (`holo-post-update-shutdown`), so that what changed since the update isn't lost. The layer must not come along: it belongs to the slot's kernel and SteamOS build, and with the old one the new slot doesn't start. So it is in `/var/boot`, which SteamOS leaves to each slot, and the old slot keeps its own for going back. Everything else the layer keeps in `/var` is the user's or the Mac's, and there the old slot's version is the right one. `tools/test-slot-layers` updates two small slots with different layers, using SteamOS's own scripts, and goes back.
 
+In an update the running slot's `slot-setup` puts the new layer in place, and the new layer's initramfs looks for it there. So the place is part of the feed's address: `layers/v2/BUILD/` has the layers for `/var/boot`, and another place needs another address. Nothing may ever be published directly under `layers/BUILD/`, where installs from before `/var/boot` look. Without a layer there they refuse the update and keep running; with one, the new slot would not start.
+
 `layer/valve-interfaces` pins the SteamOS scripts this follows; the layer build stops when a release changes one, so each change is reviewed before a layer for that release exists.
 
 ## Disk encryption
