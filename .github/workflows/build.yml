@@ -46,7 +46,10 @@ jobs:
         run: |
           head -c 1G /dev/urandom > "$RUNNER_TEMP/random"
           printf 'label: gpt\nstart=1MiB, size=2GiB\nsize=2GiB\n' | sudo sfdisk -q "$DISK"
+          # (This machine's udev looks at new partitions, and is in the way then.)
+          udevadm settle
           sudo blockdev --rereadpt "$DISK"
+          udevadm settle
           time sudo dd if="$RUNNER_TEMP/random" of="${DISK}2" bs=4M oflag=direct conv=fsync status=none
           echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
           time sudo cmp -n "$(( 1 << 30 ))" "$RUNNER_TEMP/random" "${DISK}2"
@@ -54,6 +57,7 @@ jobs:
           sudo mount "${DISK}1" /mnt
           if sudo blockdev --rereadpt "$DISK"; then echo "a mounted partition is not in use"; exit 1; fi
           sudo umount /mnt
+          udevadm settle
           sudo blockdev --rereadpt "$DISK"
           lsblk -f "$DISK"
       # Why kit/test-disk removes udev's socket: it stays when udevd ends, and
