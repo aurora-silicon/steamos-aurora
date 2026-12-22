@@ -63,6 +63,16 @@
 # first start needs the network. On a Mac speakerguardd refuses, the run says why,
 # checks that there are no speakers, and passes.
 export PATH=/usr/bin
+# It counts "0 and muted" as a stop, and for these speakers that is a weak one:
+# aurora-audio's aurora-speaker-default.lua sets their output to 50 % and unmutes
+# it each time it appears with no volume stored, or 0. Only the property
+# state.restore-props, which this script sets, keeps it from that. So it does not
+# run until it no longer relies on the volume.
+refused="volume 0 and muted is not enough to keep a Mac's own speakers silent (aurora-speaker-default.lua)"
+if (( $# == 0 )) && [[ -n $refused ]]; then
+  echo "FAIL  not started: $refused"
+  exit 1
+fi
 if [[ ${1:-} == limits ]]; then
   exec python3 -I - "${2-}" <<'PY'
 import struct, sys

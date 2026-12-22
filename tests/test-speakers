@@ -12,8 +12,12 @@ trap 'kill $(jobs -rp) 2> /dev/null; rm -rf -- "${work:?}"' EXIT
 stand_in() { { echo "#!/bin/bash"; cat; } > "$1"; chmod +x "$1"; }
 bin=$work/bin
 mkdir "$bin"
-# Waits are ten times shorter, and the paths are the case's own.
-sed -E -e 's|/usr/lib/steamos-aurora/speakers-off|speakers-off|g; s|=/run/|=$MAC/run/|g; s|"\$\(dirname -- "\$\{BASH_SOURCE\[0\]\}"\)/lib"|"$MAC/lib"|' \
+# As it is, it refuses, before it does anything.
+MAC=$work PATH=/usr/bin bash "$script" > "$work/refusal.txt" 2>&1 && { echo "FAIL  it runs, though it relies on the volume"; exit 1; }
+grep -q '^FAIL  not started: ' "$work/refusal.txt" || { cat "$work/refusal.txt"; echo "FAIL  it does not say why it refuses"; exit 1; }
+echo "ok    it refuses to run"
+# The rest without that. Waits are ten times shorter, and the paths are the case's own.
+sed -E -e 's/^refused=.*/refused=/' -e 's|/usr/lib/steamos-aurora/speakers-off|speakers-off|g; s|=/run/|=$MAC/run/|g; s|"\$\(dirname -- "\$\{BASH_SOURCE\[0\]\}"\)/lib"|"$MAC/lib"|' \
   -e 's/^export PATH=.*//; s/within (60|180) /within 4 /g; s/within (20|30) /within 2 /g; s/sleep 1;/sleep 0.1;/; s/sleep 0\.2;/sleep 0.05;/; s/sleep 15/sleep 0.1/; s/sleep 5$/sleep 0.5/' \
   "$script" > "$bin/speakers"
 chmod +x "$bin/speakers"
