@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: MIT
 # Open an encrypted SteamOS's containers before its /var is mounted: ask for
 # the disk password, or the recovery key, until it opens the booted slot's var,
-# then open home and the other slot's var (for SteamOS's updater) with it.
+# then open home and the other slot's var (for SteamOS's updater) with it. After
+# a change of password that stopped partway it may open var but not home: then
+# ask for another one, or to start without home.
 #
 # The slot's GRUB counted this start as failed before Linux started, and after
 # three such starts it gives the slot up (grub-config). Switching the Mac off
 # instead of typing the password is no failed start: this one is taken back
-# while the prompt waits. Whatever fails after the prompt counts.
+# while a prompt waits. Whatever fails after the prompt counts.
 #
 # usage: steamos-aurora-unlock PARTSETS DISK_LINKS
 #   PARTSETS    the partition sets steamos-partsets read (/run/steamos-aurora/partsets)
@@ -37,7 +39,8 @@ partuuid() {  # SET NAME
 }
 self=$(partuuid self var)
 udevadm wait --timeout=60 "$links/by-partuuid/$self" || { say "the slot's var partition is not there"; exit 1; }
-cryptsetup isLuks "$links/by-partuuid/$self" || exit 0
+# Only an encrypted slot's initramfs has this script: its var is a container.
+cryptsetup isLuks "$links/by-partuuid/$self" || { say "the slot's var ($self) is damaged: it has no LUKS header"; exit 1; }
 
 # The keys as they were when the password was chosen: the first boot's keymap.
 loadkeys -q -C /dev/tty0 /usr/lib/steamos-aurora/unlock.keymap || say "could not load the Mac's keyboard layout"
@@ -55,15 +58,39 @@ while :; do
   (( status == 2 )) || fail "cryptsetup could not open the slot's var (status $status)"
   prompt="That didn't unlock it. Disk password or recovery key:"
 done
-unset typed
+typed=$LUKS_SECRET
+unset LUKS_SECRET
 [[ -z $counted ]] || starts "$counted"
 
-# SteamOS starts without these two if it must, and says so.
-for name in "shared home" "other var"; do
-  uuid=$(partuuid ${name})
-  [[ -n $uuid ]] || continue
-  luks_unlock "$links/by-partuuid/$uuid" "$LUKS_SECRET" "luks-$uuid" || say "could not open ${name#* } ($uuid), status $?" &
+# Then home and the other slot's var. SteamOS starts without these two if it
+# must, and says so.
+declare -A uuid=([home]=$(partuuid shared home) [var]=$(partuuid other var)) result=() job=()
+open_others() {  # SECRET: each that is not open yet, at once: a key derivation takes a second or more
+  local name
+  job=()
+  for name in home var; do
+    [[ -n ${uuid[$name]} && ${result[$name]:-2} == 2 ]] || continue
+    luks_unlock "$links/by-partuuid/${uuid[$name]}" "$1" "luks-${uuid[$name]}" &
+    job[$name]=$!
+  done
+  for name in "${!job[@]}"; do
+    result[$name]=0
+    wait "${job[$name]}" || result[$name]=$?
+  done
+}
+open_others "$typed"
+if [[ ${result[home]:-} == 2 ]]; then
+  [[ -z $counted ]] || starts $(( counted - 1 ))
+  prompt="That opened SteamOS, but not your games and files. Type the other password or the recovery key, or only Enter to start without them (Game Mode won't start then):"
+  while typed=$(systemd-ask-password --no-tty --timeout=0 --id=steamos-aurora "$prompt") && [[ -n $typed ]]; do
+    open_others "$typed"
+    [[ ${result[home]} == 2 ]] || break
+    prompt="That didn't unlock your games and files. The other password or the recovery key, or only Enter to start without them:"
+  done
+  [[ -z $counted ]] || starts "$counted"
+fi
+unset typed
+for name in "${!result[@]}"; do
+  (( result[$name] == 0 )) || say "could not open $name (${uuid[$name]}), status ${result[$name]}"
 done
-unset LUKS_SECRET
-wait
 udevadm wait --timeout=30 "$links/by-partsets/self/var"

@@ -48,15 +48,31 @@ luks_unlock() {
 
 # Make DEVICE a new container. The key files hold the bare secrets. The header
 # has room for a Secure Enclave token per user later, as Aurora's others have.
-# usage: luks_format DEVICE PASSWORD_FILE RECOVERY_FILE
+# It is whole only after luks_finish, once it was opened with its options.
+# usage: luks_format DEVICE PASSWORD_FILE
+#        luks_finish DEVICE PASSWORD_FILE RECOVERY_FILE
 luks_format() {
   cryptsetup luksFormat --batch-mode --type luks2 --luks2-metadata-size 256k \
-    --key-slot "$LUKS_PASSWORD_SLOT" --key-file "$2" "$1" \
-    && cryptsetup luksAddKey --batch-mode --key-file "$2" --key-slot "$LUKS_RECOVERY_SLOT" "$1" "$3"
+    --key-slot "$LUKS_PASSWORD_SLOT" --key-file "$2" "$1"
 }
+luks_finish() { cryptsetup luksAddKey --batch-mode --key-file "$2" --key-slot "$LUKS_RECOVERY_SLOT" "$1" "$3"; }
 
 # Whether DEVICE has a key in SLOT.
-luks_has_slot() { cryptsetup luksDump "$1" | grep -Eq "^  $2: luks2$"; }
+luks_has_slot() {
+  local dump
+  dump=$(cryptsetup luksDump "$1") && [[ $'\n'$dump$'\n' == *$'\n'"  $2: luks2"$'\n'* ]]
+}
+
+# Whether SECRET is the one DEVICE has in SLOT.
+# usage: luks_in_slot DEVICE SECRET SLOT
+luks_in_slot() {
+  printf '%s' "$2" | cryptsetup open --batch-mode --test-passphrase --key-slot "$3" --key-file=- "$1" 2> /dev/null
+}
+
+# Whether DEVICE is a container luks_finish finished: its header can be read,
+# and it has the recovery key, which comes last. A wrong secret says nothing
+# about that.
+luks_whole() { cryptsetup isLuks "$1" 2> /dev/null && luks_has_slot "$1" "$LUKS_RECOVERY_SLOT"; }
 
 # Move the password OLD authorizes to NEW on every DEVICE. Whenever it stops,
 # one of the two opens every container: NEW joins OLD everywhere before OLD
@@ -68,8 +84,7 @@ luks_change_password() {
   for device in "$@"; do
     luks_has_slot "$device" "$LUKS_CHANGE_SLOT" || continue
     # An earlier change stopped here. Its password may be the one given now.
-    if printf '%s' "$old" | cryptsetup open --batch-mode --test-passphrase \
-      --key-slot "$LUKS_CHANGE_SLOT" --key-file=- "$device" 2> /dev/null; then
+    if luks_in_slot "$device" "$old" "$LUKS_CHANGE_SLOT"; then
       luks_settle_password "$device" "$old" || return
     else
       printf '%s' "$old" | cryptsetup luksKillSlot --batch-mode --key-file=- "$device" "$LUKS_CHANGE_SLOT" || return

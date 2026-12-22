@@ -41,7 +41,10 @@ config=$(cat <<'GRUB'
 # own environment block: grubenv, beside this file, holds the number of starts
 # SteamOS has not confirmed. SteamOS clears it where it marks the slot booted
 # (steamos-boot.service). After three such starts the other slot starts
-# instead, until an update writes this slot again or it is chosen here.
+# instead, until an update writes this slot again. Chosen in the menu, a slot
+# always gets one more start. A kernel that does not even load starts the other
+# slot at once. By itself this starts only a slot with starts left, and counts
+# before it goes on, so two slots that fail end in the menu.
 #
 # Only the disk GRUB started from is searched: U-Boot shows every NVMe
 # namespace as a disk, and probing the others can wedge its NVMe queue.
@@ -62,16 +65,7 @@ function find_partition { # PARTITION_UUID FILE: sets found
   done
 }
 
-set tries=
-set recovery=
-load_env tries recovery
-set own_tries="$tries"
-
-# default takes an entry's name; fallback only its number: 0 is this slot.
-set timeout_style=hidden
-set timeout=1
-set default=this
-if [ "$own_tries" = 3 ]; then
+function look_at_other { # sets found, and other_tries: 3 when it cannot start
   find_partition @OTHER_EFI@ /EFI/steamos/grubaa64.efi
   set other_tries=3
   if [ -n "$found" ]; then
@@ -81,6 +75,20 @@ if [ "$own_tries" = 3 ]; then
     fi
     set other_tries="$tries"
   fi
+}
+
+set tries=
+set recovery=
+load_env tries recovery
+set own_tries="$tries"
+
+# default takes an entry's name; fallback only its number: 0 is this slot, 1
+# the other.
+set timeout_style=hidden
+set timeout=1
+set default=this
+if [ "$own_tries" = 3 ]; then
+  look_at_other
   echo "SteamOS in slot @SLOT@ did not finish starting three times."
   if [ "$other_tries" = 3 ]; then
     set timeout_style=menu
@@ -112,14 +120,31 @@ menuentry "SteamOS (slot @SLOT@)" --id this {
   if [ "$own_tries" = 1 ]; then set tries=2; fi
   if [ "$own_tries" = 2 ]; then set tries=3; fi
   if [ "$own_tries" = 3 ]; then set tries=3; fi
+  set counted="$tries"
   save_env tries
-  linux /aurora/vmlinuz @CMDLINE@
-  initrd /aurora/initramfs.img
+  if linux /aurora/vmlinuz @CMDLINE@; then
+    initrd /aurora/initramfs.img
+  else
+    echo "The kernel of slot @SLOT@ does not load."
+    unset fallback
+    set tries=
+    load_env tries
+    if [ "$tries" = "$counted" ]; then
+      look_at_other
+      if [ "$other_tries" != 3 ]; then set fallback=1; fi
+    fi
+  fi
 }
 
 menuentry "SteamOS (slot @OTHER_SLOT@)" --id other {
-  find_partition @OTHER_EFI@ /EFI/steamos/grubaa64.efi
+  look_at_other
   if [ -n "$found" ]; then
+    # Without a start left only a person chooses it: its own GRUB must not come
+    # straight back here.
+    if [ "$other_tries" = 3 ]; then
+      set tries=2
+      save_env --file "($found)/EFI/steamos/grubenv" tries
+    fi
     chainloader "($found)/EFI/steamos/grubaa64.efi"
   else
     echo "Slot @OTHER_SLOT@ is empty until SteamOS's first update."

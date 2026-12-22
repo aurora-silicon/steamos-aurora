@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 # Run the slot's GRUB configuration (steamos-aurora/grub-config) in GRUB's own
 # emulator, on a disk image with the partitions a SteamOS install has: failed
-# starts are counted, the other slot starts after three, recovery starts when
-# asked for, and nothing loops.
+# starts are counted, the other slot starts after three or when the kernel does
+# not load, a slot chosen by hand starts, recovery starts when asked for, and
+# nothing loops.
 #
 # usage: test-boot-menu [GRUB_EMU]
 # Needs grub-emu 2.12 (Debian and Ubuntu: grub-emu), mtools, dosfstools,
@@ -42,8 +43,9 @@ at() { case $1 in esp) echo "$disk@@1M" ;; A) echo "$disk@@17M" ;; B) echo "$dis
 
 # What a slot's setup writes, in a directory and then on its partition. The
 # firmware's side is only named: grub-emu starts no kernel and no EFI program.
-slot() { # SLOT
-  local dir=$work/$1 other=B
+# Left as it is, "linux" finds no file: a kernel that does not load.
+slot() { # SLOT [broken]
+  local dir=$work/$1 other=B stand_ins='linux|initrd|chainloader'
   [[ $1 == B ]] && other=A
   mkdir -p "$dir/SteamOS/partsets" "$dir/EFI/steamos"
   echo "efi $efi_a" > "$dir/SteamOS/partsets/A"
@@ -53,7 +55,10 @@ slot() { # SLOT
   cp "$dir/SteamOS/partsets/$other" "$dir/SteamOS/partsets/other"
   echo "GRUB of slot $1" > "$dir/EFI/steamos/grubaa64.efi"
   "$lib/grub-config" "$dir" "SteamOS test" "root=/dev/test ro steamos.efi=PARTUUID=$1 quiet" > "$dir/EFI/steamos/grub.cfg"
-  sed -i -E 's/^(\s*)(linux|initrd|chainloader) (.*)$/\1echo "RUN \2" \3\n\1exit/' "$dir/EFI/steamos/grub.cfg"
+  [[ ${2:-} != broken ]] || stand_ins=chainloader
+  sed -i -E "s/^(\\s*)($stand_ins) (.*)/\\1echo \"RUN \\2\" \\3\\n\\1exit/" "$dir/EFI/steamos/grub.cfg"
+  [[ ${2:-} == broken ]] \
+    || sed -i -E 's/^(\s*)if linux (.*); then$/\1echo "RUN linux" \2\n\1exit\n\1if true; then/' "$dir/EFI/steamos/grub.cfg"
   mcopy -s -o -i "$(at "$1")" "$dir/EFI" "$dir/SteamOS" ::/
 }
 tries() { # SLOT [NAME=VALUE]...: write its grubenv as SteamOS does
@@ -76,6 +81,21 @@ GRUB
   timeout 12 script -qec "stty cols 100 rows 40; '$emu' -m '$work/device.map' -d '$work/grub' -r host" /dev/null \
     < <(sleep 0.4; for key; do printf '%b' "$key"; sleep 0.4; done; exec sleep 12) > "$work/output" 2>&1 || :
   tr -d '\r' < "$work/output" | grep -aoE 'RUN .*' | head -n 1 | sed 's/^RUN //'
+}
+in_menu() { # after a start: it waits in the menu, and tried the kernel at most once
+  (( $(grep -ac 'cannot find kernel file' "$work/output") < 2 )) \
+    && grep -aq 'GNU GRUB' "$work/output" && echo "the menu" || echo "no menu, or a loop"
+}
+# GRUB shows an error for ten seconds or until a key: this one does nothing else.
+on=(' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ' ')
+follow() { # SLOT: the slots GRUB goes through by itself, until one stops
+  local slot=$1 path=$1 next
+  while (( ${#path} < 12 )); do
+    next=$(start "$slot" "${on[@]}")
+    case $next in "$grub_a") slot=A ;; "$grub_b") slot=B ;; "") echo "$path, then $(in_menu)"; return ;; *) echo "$path, then $next"; return ;; esac
+    path+=$slot
+  done
+  echo "a loop: $path"
 }
 failures=0
 expect() { # WHAT GOT WANT
@@ -144,9 +164,49 @@ recovery() {
   expect "then slot A" "$(start A)" "$linux_a"
 }
 
+# A kernel that does not load.
+broken() {
+  slot A broken
+  tries A
+  expect "no kernel, slot B empty: the menu" "$(start A "${on[@]}"; in_menu)" "the menu"
+  expect "that start is counted" "$(env_of A)" "tries=1"
+  tries A
+  slot B
+  tries B tries=2
+  expect "no kernel: slot B at once" "$(follow A)" "AB, then $linux_b"
+  expect "slot B has no start more than it had" "$(env_of B)" "tries=3"
+  tries A
+  expect "no kernel, slot B without a start left: the menu" "$(follow A)" "A, then the menu"
+  expect "from there slot B" "$(start A "${on[@]}" '\x0e' '\r')" "$grub_b"
+}
+broken_both() {
+  slot A broken
+  slot B broken
+  tries A
+  tries B
+  expect "no kernel in both: three starts each, then the menu" "$(follow A)" "ABABAB, then the menu"
+  expect "and again: the menu" "$(follow A)" "A, then the menu"
+}
+uncounted() {
+  slot A broken
+  slot B broken
+  tries B
+  expect "no kernel, and the start cannot be counted: the menu" "$(follow A)" "A, then the menu"
+}
+by_hand() {
+  slot A
+  slot B
+  tries A tries=1
+  tries B tries=3
+  expect "slot B without a start left, chosen by hand" "$(start A '\e' '\x0e' '\r')" "$grub_b"
+  expect "it gets one more" "$(env_of B)" "tries=2"
+  expect "and starts" "$(start B)" "$linux_b"
+  expect "only one" "$(start B)" "$grub_a"
+}
+
 # Each group on its own disk, all at once.
 all=$work
-for group in count other_slot menu recovery; do
+for group in count other_slot menu recovery broken broken_both uncounted by_hand; do
   ( work=$all/$group; new_disk; "$group"; exit "$(( failures > 0 ))" ) > "$all/$group.log" 2>&1 &
   groups[$!]=$group
 done

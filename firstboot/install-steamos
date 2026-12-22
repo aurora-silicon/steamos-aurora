@@ -11,6 +11,8 @@
 #   KEYS  disk-password's key files: with them var-A, var-B and home are LUKS2
 #         containers (luks.sh). SteamOS's root filesystems, Valve's public
 #         files, and the efi partitions they start from are not encrypted.
+#         With unlock, those of the SteamOS on this Mac stay; only a damaged
+#         var-A or var-B is made new.
 set -euo pipefail
 
 say() { echo "install: $*"; }
@@ -134,6 +136,22 @@ for i in "${!names[@]}"; do
 done
 (( $(blockdev --getsize64 "${dev[rootfs-A]}") >= rootfs_bytes )) || fail "rootfs-A is too small for SteamOS $BUILD_ID"
 
+# Once SteamOS was installed, home holds somebody's games and files, and they
+# were told that these stay: it is never formatted then, whatever is in it. One
+# that is no ext4 may only be damaged, and SteamOS can't use it either. An
+# encrypted one has to open first, and the file system in it counts.
+again= resumed=
+[[ ! -e $esp/aurora/recovery ]] || again=1
+[[ -z $again ]] || ! same "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI" || resumed=1
+keep_home() { # WHY
+  [[ -z $resumed ]] || fail "$1. It was left as it is, and the install does not go on without it"
+  fail "$1. Nothing was changed: installing again would have erased it"
+}
+if [[ -n $again && -z $keys ]] && cryptsetup isLuks "${dev[home]}" 2> /dev/null; then
+  keep_home "home is encrypted, and omarchy/install.conf says encrypt=0"
+fi
+[[ -z $again || -z $keys || -e $keys/unlock ]] || keep_home "home stays closed without the password it has"
+
 mnt=$work/mnt
 containers=()
 cleanup() {
@@ -154,16 +172,30 @@ open_container() {
 }
 # Installing an encrypted SteamOS again keeps its containers, with their keys.
 # Opening them writes nothing: their headers have the options they were made with.
-encrypted=(var-A var-B home)
+new=()
+[[ -z $keys ]] || new=(var-A var-B home)
 if [[ -n $keys && -e $keys/unlock ]]; then
-  for name in "${encrypted[@]}"; do open_container "$name" "$keys/unlock"; done
+  new=()
+  open_container home "$keys/unlock"
+  for name in var-A var-B; do
+    if luks_whole "${dev[$name]}"; then
+      open_container "$name" "$keys/unlock"
+    else
+      [[ -s $keys/password && -s $keys/recovery-key ]] || fail "$name is damaged, and a new one needs the disk password and the recovery key"
+      new+=("$name")
+      say "$name is damaged and will be made new"
+    fi
+  done
+fi
+if [[ -n $again && $(blkid -p -o value -s TYPE "${dev[home]}" 2> /dev/null) != ext4 ]]; then
+  keep_home "home cannot be read"
 fi
 
 # Up to here nothing of a SteamOS that is already installed has changed, and
 # this Mac starts it. From the first write on, starting the Mac has to resume
 # the install: Aurora's GRUB takes its place on the ESP back from steamcl. That
 # one rename is the whole switch: firstboot goes by which of the two is there.
-if [[ -e $esp/aurora/recovery ]] && ! same "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI"; then
+if [[ -n $again && -z $resumed ]]; then
   put "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI"
   say "installing over the SteamOS on this Mac"
 fi
@@ -175,19 +207,19 @@ say "downloading and rebuilding SteamOS onto ${dev[rootfs-A]} (about 4.5 GB)"
 progress=
 [[ -t 0 ]] && progress=/dev/tty
 DESYNC=$lib/desync VALVE_PROGRESS_TTY=$progress valve_extract "$bundle" "$store_url" "${dev[rootfs-A]}"
-# A new encrypted SteamOS gets new containers.
-if [[ -n $keys && ! -e $keys/unlock ]]; then
-  for name in "${encrypted[@]}"; do
-    luks_format "${dev[$name]}" "$keys/password" "$keys/recovery-key" || fail "could not encrypt $name"
-    open_container "$name" "$keys/password" --allow-discards --persistent
-  done
-fi
+# A new encrypted SteamOS gets new containers, and so does a damaged var.
+for name in "${new[@]}"; do
+  partition=${dev[$name]}
+  luks_format "$partition" "$keys/password" || fail "could not encrypt $name"
+  open_container "$name" "$keys/password" --allow-discards --persistent
+  luks_finish "$partition" "$keys/password" "$keys/recovery-key" || fail "could not add the recovery key to $name"
+done
 [[ -z $keys ]] || say "var-A, var-B and home are encrypted"
 for slot in A B; do
   mkfs.vfat -n "EFI-$slot" "${dev[efi-$slot]}" > /dev/null
   mkfs.ext4 -q -F -L "var-$slot" "${dev[var-$slot]}"
 done
-if [[ $(blkid -o value -s LABEL "${dev[home]}" 2> /dev/null) != home ]]; then
+if [[ -z $again && $(blkid -o value -s LABEL "${dev[home]}" 2> /dev/null) != home ]]; then
   mkfs.ext4 -q -F -L home -O casefold -T huge -m 0 "${dev[home]}"
 fi
 
