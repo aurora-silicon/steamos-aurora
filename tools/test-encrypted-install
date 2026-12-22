@@ -283,6 +283,12 @@ def first_boot(answer=None, name='firstboot', installs=True):
     return typed, report
 
 
+def console_keys():
+    """What the console's keys type. Not Shift+Tab, whose name SteamOS's kbd does not know."""
+    return [line for line in output('dumpkeys', '-C', '/dev/tty0').splitlines()
+            if not re.search(r'keycode +15 =|^string F246 ', line)]
+
+
 def starts(letter, number=None):
     """The count of starts in the slot's grubenv; set as its GRUB does before Linux."""
     with mounted(device(f'efi-{letter}')) as efi:
@@ -302,7 +308,7 @@ def esp_files():
 class Slot:
     """A SteamOS slot started as its initramfs does."""
 
-    def __init__(self, letter, answer=None):
+    def __init__(self, letter, answer=None, keymap=None):
         self.letter, self.efi = letter, part_uuid(f'efi-{letter}')
         with mounted(device(f'efi-{letter}'), '-o', 'ro') as efi:
             config = (efi / 'EFI/steamos/grub.cfg').read_text()
@@ -320,6 +326,10 @@ class Slot:
         tools('sh', '-c', 'cd /mnt && lsinitcpio -x .image > /dev/null && rm .image')
         tools.close()
         self.files = {str(p.relative_to(initramfs)) for p in initramfs.rglob('*')}
+        # KEYMAP instead of the saved one is a file its loadkeys refuses.
+        self.has_layout = keymap is None
+        if keymap:
+            (initramfs / 'usr/lib/steamos-aurora/unlock.keymap').write_text(keymap)
         self.run = new_run()
         self.initrd = System(initramfs, self.run, cmdline)
         self.initrd.start_udevd()
@@ -342,13 +352,24 @@ class Slot:
 
     def unlock(self, answer):
         """The unlock service, with systemd's own console agent on console 9."""
-        console = Console(9)
+        console, log = Console(9), work / 'unlock.log'
         shell('exec 3<> "$1"; stty sane < "$1"; printf "\\033c" > "$1"', console.tty)
+        # A new start has the kernel's keymap.
+        run('loadkeys', '-q', '-C', '/dev/tty0', input=kernel_keymap + '\n')
+        us = console_keys()
         agent = subprocess.Popen(self.initrd.command(
             'systemd-tty-ask-password-agent', '--watch', f'--console={console.tty}'), start_new_session=True)
         process = subprocess.Popen(self.initrd.command(
-            '/usr/lib/steamos-aurora/initrd/steamos-aurora-unlock', '/run/steamos-aurora/partsets', '/dev/disk'))
+            '/usr/lib/steamos-aurora/initrd/steamos-aurora-unlock', '/run/steamos-aurora/partsets', '/dev/disk'),
+            stderr=log.open('w'))
         console.wait('Disk password for SteamOS:', process)
+        refused = "could not load the Mac's keyboard layout" in log.read_text()
+        warned = 'the keys are those of a US keyboard' in console.text()
+        if self.has_layout:
+            check(not refused and not warned and console_keys() == layout != us,
+                  f"slot {self.letter}: the prompt has the Mac's keyboard layout {log.read_text().strip()}")
+        else:
+            check(refused and warned and console_keys() == us, f'slot {self.letter}: the prompt says that its keys are US ones')
         check(starts(self.letter) == '1', f'slot {self.letter}: this start is not counted at the prompt')
         if answer == 'off':
             process.kill()
@@ -470,6 +491,7 @@ def choose_password(console, process):
 
 
 work.mkdir(parents=True, exist_ok=True)
+kernel_keymap = output('dumpkeys', '-C', '/dev/tty0')
 run('modprobe', 'dm-crypt')
 run('modprobe', 'btrfs')
 subprocess.run(['systemctl', 'stop', 'systemd-udevd-control.socket', 'systemd-udevd-kernel.socket',
@@ -506,6 +528,14 @@ step('An install with encrypt=1')
 make_disk(1)
 recovery, report = first_boot(choose_password, 'encrypted')
 print(report)
+# The console still has the keys the password was typed with. Its own dumpkeys
+# writes them as disk-password did before it left out Backtab.
+layout = console_keys()
+system = System(firstboot_root, work / 'run')
+as_dumped = system('dumpkeys', '-C', '/dev/tty0', capture_output=True).stdout
+system.close()
+check('Backtab' in as_dumped and any(re.match(r'keycode +16 = \+?a\b', line) for line in layout),
+      "the console has the Mac's Belgian keys, and the first boot's kbd a name for Shift+Tab")
 bare = recovery.replace('-', '')
 check(PASSWORD not in report and recovery not in report, 'neither secret is in the report')
 types = {n: output('blkid', '-p', '-o', 'value', '-s', 'TYPE', device(n)) for n in ('var-A', 'var-B', 'home', 'rootfs-A')}
@@ -527,6 +557,9 @@ step('The Mac is switched off at the password')
 Slot('A', 'off').stop()
 check(starts('A') == '1', 'switching off at the password is no failed start')
 
+step("A keyboard layout that SteamOS's loadkeys refuses")
+Slot('A', 'off', keymap=as_dumped).stop()
+
 step('Slot A starts: a wrong password, then the recovery key in lower case')
 slot = Slot('A', wrong_then_recovery)
 system = slot.start()
@@ -542,6 +575,15 @@ run('dd', f'if={slot.links}/self/rootfs', f'of={slot.links}/other/rootfs', 'bs=1
 (slot.run / 'bundle').mkdir()
 shutil.copy(root / 'var/lib/steamos-atomupd/rootfs.caibx', slot.run / 'bundle/rootfs.img.caibx')
 one = which_layer()
+keymap = root / 'var/lib/steamos-aurora/unlock.keymap'
+saved = keymap.read_text()
+keymap.write_text(as_dumped)
+answer = system('env', 'RAUC_BUNDLE_MOUNT_POINT=/run/bundle', '/usr/lib/rauc/post-install.sh', capture_output=True, check=False)
+print(answer.stderr)
+check(answer.returncode != 0 and 'loadkeys refuses the keyboard layout' in answer.stderr
+      and not (slot.run / 'steamos-atomupd/reboot_for_update').exists(),
+      "a keyboard layout the new slot's loadkeys refuses leaves the update unfinished")
+keymap.write_text(saved)
 give_second_layer()
 system('env', 'RAUC_BUNDLE_MOUNT_POINT=/run/bundle', '/usr/lib/rauc/post-install.sh')
 check(output('blkid', '-p', '-o', 'value', '-s', 'TYPE', device('var-B')) == 'crypto_LUKS', 'var-B is still encrypted')
@@ -657,7 +699,8 @@ def reinstall_damaged(console, process):
     console.type(SECOND + '\r')
 
 
-step('var-B loses its header, and SteamOS is installed again')
+step("var-B loses its header and var-A's key slots are damaged, and SteamOS is installed again")
+run('dd', 'if=/dev/zero', f'of={device("var-A")}', 'bs=1K', 'seek=512', 'count=1024', 'conv=notrunc,fsync', 'status=none')
 run('dd', 'if=/dev/zero', f'of={device("var-B")}', 'bs=1M', 'count=16', 'conv=notrunc,fsync', 'status=none')
 _, report = first_boot(reinstall_damaged, 'damaged')
 print(report)
