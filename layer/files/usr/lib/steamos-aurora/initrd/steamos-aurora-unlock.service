@@ -2,10 +2,10 @@
 Description=Unlock SteamOS's encrypted partitions
 DefaultDependencies=no
 # The console agent asks on every console the kernel uses; systemd holds its
-# own status lines back meanwhile.
-Wants=systemd-ask-password-console.path
+# own status lines back meanwhile. Without steamos-partsets's names this can
+# still unlock: it needs the partition sets, which are there before the names.
+Wants=systemd-ask-password-console.path steamos-partsets.service
 After=systemd-ask-password-console.path steamos-partsets.service
-Requires=steamos-partsets.service
 Before=sysroot-var.mount initrd-fs.target
 
 [Service]

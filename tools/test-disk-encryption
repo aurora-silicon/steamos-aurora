@@ -68,7 +68,7 @@ cat > "$work/bin/dumpkeys" <<STUB
 #!/bin/bash
 printf 'keycode 15 = Tab Backtab\nkeycode 16 = +a\nstring Backtab = "\\\\033[Z"\n'; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
 STUB
-printf '#!/bin/bash\n' > "$work/bin/udevadm"
+printf '#!/bin/bash\n[[ $1 != wait ]] || echo "$*" >> "%s/waits"\n' "$work" > "$work/bin/udevadm"
 printf '#!/bin/bash\n[[ -z ${KEYMAP_REFUSED:-} ]]\n' > "$work/bin/loadkeys"
 cp "$work/bin/udevadm" "$work/bin/clear"
 chmod 755 "$work"/bin/*
@@ -255,12 +255,17 @@ names() { sed -n "s/.*$1.*SYMLINK+=\"disk.by-partsets.\([^\"]*\)\".*/\1/p" "$wor
 every="all/efi-A all/esp all/home all/rootfs-A all/var-A all/var-B other/efi other/rootfs other/var self/efi self/rootfs self/var shared/esp shared/home"
 for encrypted in 0 1; do
   (( encrypted )) && touch "$work/initrd/unlock.keymap"
+  : > "$work/waits"
+  touch "$work/links/by-partuuid"/{e0,e1,e2,r1,r2,v1,v2,h0}
   bash "$work/partsets.sh" || fail "steamos-partsets fails"
   raw=$every
   (( encrypted )) && raw="all/efi-A all/esp all/rootfs-A other/efi other/rootfs self/efi self/rootfs shared/esp"
   [[ $(names ID_PART_ENTRY_UUID) == "$raw" && $(names DM_NAME) == "$every" ]] || fail "encrypted=$encrypted names the partitions $(names ID_PART_ENTRY_UUID)"
+  # It waits for exactly the names that a partition gets.
+  [[ $(sed -n '$s/^wait --timeout=2 //p' "$work/waits" | tr ' ' '\n' | sed 's|.*/by-partsets/||' | sort | xargs) == "$raw" ]] \
+    || fail "encrypted=$encrypted waits for $(tail -n 1 "$work/waits")"
 done
-rm -rf -- "$work/links/by-partuuid/$efi"
+rm -rf -- "$work/links/by-partuuid/$efi" "$work/links/by-partuuid"/{e0,e1,e2,r1,r2,v1,v2,h0}
 
 # The initramfs, in slot A and in slot B. No secret stays in a variable.
 printf 'esp 0e\nhome 0c\n' > "$work/partsets/shared"
@@ -287,6 +292,16 @@ for self in 0a 0b; do
 done
 echo "${key//-/}" > "$work/answers"
 unlock || fail "the recovery key does not unlock"
+# Without a usable partition set it says so, and does not call var damaged.
+mv "$work/partsets/self" "$work/self"
+if unlock 2> "$work/said"; then fail "unlocks without a partition set"; fi
+grep -q "could not read this slot's partition set" "$work/said" && [[ ! -s $work/prompts ]] || fail "without a partition set it says $(< "$work/said")"
+for set in "" "efi 01"; do
+  echo "$set" > "$work/partsets/self"
+  if unlock 2> "$work/said"; then fail "unlocks without var in the partition set"; fi
+  grep -q "partition set names no var" "$work/said" && [[ ! -s $work/prompts ]] || fail "without var in the partition set it says $(< "$work/said")"
+done
+mv "$work/self" "$work/partsets/self"
 # GRUB's count of starts: one less while the prompt waits, so that switching
 # the Mac off there is no failed start, and as it was after it.
 grubenv=$work/links/by-partsets/self/efi/EFI/steamos/grubenv

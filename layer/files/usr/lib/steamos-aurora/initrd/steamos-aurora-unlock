@@ -37,7 +37,9 @@ partuuid() {  # SET NAME
   local name uuid
   while read -r name uuid; do [[ $name == "$2" ]] && echo "$uuid"; done < "$partsets/$1"
 }
+[[ -e $partsets/self ]] || { say "steamos-partsets could not read this slot's partition set"; exit 1; }
 self=$(partuuid self var)
+[[ -n $self ]] || { say "this slot's partition set names no var"; exit 1; }
 udevadm wait --timeout=60 "$links/by-partuuid/$self" || { say "the slot's var partition is not there"; exit 1; }
 # Only an encrypted slot's initramfs has this script: its var is a container.
 cryptsetup isLuks "$links/by-partuuid/$self" || { say "the slot's var ($self) is damaged: it has no LUKS header"; exit 1; }
