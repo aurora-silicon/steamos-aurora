@@ -42,3 +42,16 @@ aurora-audio            usr/share/pipewire/pipewire.conf.d/99-asahi.conf
 aurora-audio            usr/share/pipewire/pipewire-pulse.conf.d/99-asahi.conf
 aurora-audio            usr/share/wireplumber/scripts/
 aurora-audio            usr/share/wireplumber/wireplumber.conf.d/99-asahi.conf
+# macOS's Wi-Fi networks and Bluetooth devices, which macOS keeps in the Mac's
+# NVRAM. The units run only if the owner chose that in the Aurora installer
+# (their steamos-aurora.conf drop-ins).
+aurora-wifisync        usr/bin/aurora-wifisync
+aurora-wifisync        usr/lib/systemd/system/aurora-wifisync.service
+aurora-wifisync        usr/lib/udev/rules.d/96-aurora-wifisync.rules
+aurora-wifisync        usr/share/licenses/aurora-wifisync/
+aurora-btsync          usr/bin/aurora-btsync
+aurora-btsync          usr/lib/systemd/system/aurora-btsync.service
+aurora-btsync          usr/lib/systemd/system/aurora-btsync-connect.service
+aurora-btsync          usr/lib/systemd/system/aurora-btsync-resolve.service
+aurora-btsync          usr/lib/udev/rules.d/96-aurora-btsync.rules
+aurora-btsync          usr/share/licenses/aurora-btsync/
