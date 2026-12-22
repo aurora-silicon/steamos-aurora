@@ -1,0 +1,8 @@
+#!/bin/bash
+# Make room on a GitHub runner: drop toolchains these builds never use, then
+# make the work directory (WORK) and show what there is.
+set -euo pipefail
+sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/dotnet /usr/share/swift \
+  /usr/local/share/boost /opt/hostedtoolcache /usr/local/share/powershell /usr/lib/jvm /usr/lib/google-cloud-sdk
+mkdir -p "$WORK"
+df -h "$WORK"; free -h; nproc
