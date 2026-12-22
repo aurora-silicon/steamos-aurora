@@ -11,7 +11,7 @@ grep -q 'snd_soc_macaudio' "$kit/cmdline"
 if grep -q 'kit.audio' "$kit/cmdline"; then echo 'a kit with --audio'; exit 1; fi
 for file in "$repo"/kit/*; do
   name=${file##*/}
-  case $name in build-kit|cmdline|init|installer-esp|load|receive-report|README.md) continue ;; esac
+  case $name in build-kit|cmdline|init|installer-esp|load|receive-report|ssd_out.py|README.md) continue ;; esac
   diff -r "$file" "kit/$name"
 done
 echo "the kit's own files are this commit's: $(cat kit/version)"
@@ -49,5 +49,24 @@ holds "an update takes the slot's own layer first" grep -q '^for layer in /var/b
 for unit in speakerguardd-v2 aurora-speaker-upgrade; do
   holds "$unit is masked" test "$(readlink "kit/run/systemd/system/$unit.service")" = /dev/null
 done
+# Beside the kernel and the initramfs, for the computer that starts the kit.
+for file in load ssd_out.py receive-report README.md; do holds "this commit's $file" cmp "$repo/kit/$file" "$kit/$file"; done
+python3 -B - "$kit" <<'PY'
+import pathlib, sys
+kit = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(kit))
+import ssd_out
+out, without = [], []
+for tree in sorted((kit / 'dtbs').iterdir()):
+    blob = tree.read_bytes()
+    try:
+        assert ssd_out.SEP_HANDOFF.encode() not in ssd_out.take_out(blob), tree
+        out.append(tree.stem)
+    except ssd_out.Refused:
+        assert b'nvme-ans' not in blob and ssd_out.SEP_HANDOFF.encode() not in blob, tree
+        without.append(tree.stem)
+assert {'t8132-j773g', 't6030-j516s', 't6050-j714s'} <= set(out)
+print(f'load takes the SSD out of {len(out)} device trees; {len(without)} have none, and load refuses them')
+PY
 strings=$(LC_ALL=C grep -aoP '##aura_ver##\K[!-~]+' "$kit/aura.bin"); echo "aura: $strings"
 cd /; rm -rf -- "${look:?}"
