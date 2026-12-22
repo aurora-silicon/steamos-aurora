@@ -38,6 +38,8 @@ jobs:
           done
       - name: Steam's default compatibility tool
         run: tools/test-steam-compat-default
+      - name: No name for the speakers' PCM
+        run: tools/test-speaker-pcm
       - name: The partitions' names in the initramfs
         # As root: Ubuntu lets no other user mount in a namespace of its own.
         run: sudo tools/test-partsets
