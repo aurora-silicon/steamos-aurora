@@ -84,7 +84,7 @@ No partition, boot entry or file on the Mac is needed, and none may be made for 
 For Wi-Fi and Bluetooth, and a MacBook's trackpad, append the firmware the Aurora installer collected (`vendorfw/firmware.cpio` on the Mac's EFI system partition) to the initramfs:
 
 ```
-mkdir kit && cp firmware.cpio kit/ && printf 'kit\nkit/firmware.cpio\n' | cpio -o -H newc >> initramfs.img
+mkdir kit && cp firmware.cpio kit/ && echo kit/firmware.cpio | cpio -o -H newc -R 0:0 >> initramfs.img
 ```
 
 With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and so does the end result. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
