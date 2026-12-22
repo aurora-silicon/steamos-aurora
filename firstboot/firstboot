@@ -133,17 +133,17 @@ starts_steamos() {
 
 # The install. Everything it asks comes first.
 run_install() {
-  local keys="" home=""
+  local keys="" containers=()
   /usr/lib/steamos-aurora/keyboard "$espdir" || return
   if (( encrypt )); then
     keys=$work/keys
     mkdir -m 700 "$keys" || return
     # With a boot configuration SteamOS was installed before, and its home may
-    # hold files: install-steamos keeps it, so it must open.
+    # hold files: install-steamos keeps var-A, var-B and home, so they must open.
     if [[ -n $record && -e $espdir/SteamOS/conf/A.conf ]]; then
-      home=/dev/disk/by-partuuid/$(jq -r '.partitions[6] | ascii_downcase' "$record")
+      mapfile -t containers < <(jq -r '.partitions[2, 5, 6] | "/dev/disk/by-partuuid/" + ascii_downcase' "$record")
     fi
-    /usr/lib/steamos-aurora/disk-password "$keys" ${home:+"$home"} || return
+    /usr/lib/steamos-aurora/disk-password "$keys" "${containers[@]}" || return
   fi
   /usr/lib/steamos-aurora/network "$espdir" || return
   /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk" ${keys:+"$keys"}

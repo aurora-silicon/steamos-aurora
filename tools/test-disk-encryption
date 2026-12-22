@@ -116,10 +116,19 @@ status=0; opens "$work/first/keymap" "$password" || status=$?
 # Installing again over an encrypted SteamOS: its password or recovery key.
 mkdir "$work/again" "$work/stopped"
 printf '%s\n' wrong "${key,,}" > "$work/answers"
-first_boot "$work/again" "$device" > /dev/null || fail "disk-password does not take the recovery key"
+first_boot "$work/again" "$work"/links/by-partuuid/* > /dev/null || fail "disk-password does not take the recovery key"
 [[ $(cat "$work/again/unlock") == "$key" && ! -e $work/again/password ]] || fail "disk-password again saved something else"
 echo NO > "$work/answers"
-if first_boot "$work/stopped" "$device" > /dev/null; then fail "disk-password goes on without a password"; fi
+if first_boot "$work/stopped" "$work"/links/by-partuuid/* > /dev/null; then fail "disk-password goes on without a password"; fi
+# Only a password that opens all three, or the install would stop at the others.
+for only in 0a 0b 0c; do
+  cp -r "$work/links/by-partuuid" "$work/some"
+  printf 'only one' | cryptsetup luksAddKey --batch-mode --key-file "$work/first/password" --key-slot 3 "$work/some/$only" -
+  printf '%s\n' 'only one' NO > "$work/answers"
+  if first_boot "$work/stopped" "$work"/some/* > /dev/null; then fail "disk-password takes a password that opens only $only"; fi
+  [[ ! -s $work/answers && ! -e $work/stopped/unlock ]] || fail "a password that opens only $only is not asked again"
+  rm -rf -- "$work/some"
+done
 
 # The initramfs, in slot A and in slot B.
 printf 'esp 0e\nhome 0c\n' > "$work/partsets/shared"
