@@ -23,10 +23,13 @@ aurora-firmware        usr/lib/modprobe.d/aurora-firmware-order.conf
 aurora-firmware        usr/lib/systemd/system/aurora-peripherals.service
 aurora-firmware        usr/libexec/aurora/load-vendor-firmware
 aurora-firmware        usr/libexec/aurora/peripheral-firmware
-asahi-scripts          usr/lib/initcpio/hooks/asahi
-asahi-scripts          usr/lib/initcpio/install/asahi
-asahi-scripts          usr/lib/udev/hwdb.d/65-autosuspend-override-asahi-sdhci.hwdb
-asahi-scripts          usr/share/licenses/asahi-scripts/
+update-aura            usr/lib/initcpio/hooks/aurora
+update-aura            usr/lib/initcpio/install/aurora
+update-aura            usr/lib/udev/hwdb.d/65-autosuspend-override-aurora-sdhci.hwdb
+# The aurora initramfs hook adds both directories to the image.
+update-aura            usr/share/asahi-scripts/
+update-aura            usr/share/aurora-vendor-firmware/
+update-aura            usr/share/licenses/update-aura/
 # GNU cpio for the vendor firmware loader in the initramfs: SteamOS has only bsdcpio.
 extra/cpio              usr/bin/cpio
 # Audio: the Mac's headphone jack and microphones, as Aurora's distributions

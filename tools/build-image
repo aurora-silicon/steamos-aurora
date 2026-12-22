@@ -38,6 +38,8 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
 fi
 
 source "$root/image/sources"
+source "$root/layer/sources"
+grep -qF "/$AURORA_SNAPSHOT" "$root/image/pacman.conf" || { echo "image/pacman.conf is not at layer/sources' $AURORA_SNAPSHOT" >&2; exit 2; }
 work=$out/work
 sysroot=$work/root
 bundle=$out/bundle
