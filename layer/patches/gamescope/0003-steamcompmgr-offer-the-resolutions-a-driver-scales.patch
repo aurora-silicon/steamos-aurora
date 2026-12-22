@@ -1,0 +1,134 @@
+From 79e0b34318485ae30308b956f909dbab9b98cf79 Mon Sep 17 00:00:00 2001
+From: DjDeveloperr <hey@djdev.me>
+Date: Mon, 21 Dec 2026 23:38:28 -0500
+Subject: [PATCH] steamcompmgr: offer the resolutions a driver scales to an
+ internal panel
+
+An internal panel is treated as having one resolution, as a Steam Deck's
+does: Steam gets no mode list for it, and a mode saved for "Internal
+screen" is never read. Some display controllers scale other resolutions to
+the panel, and the driver lists them on the eDP connector.
+
+Publish those that fill the panel and are no larger than it, and apply the
+saved mode as for an external display. GAMESCOPE_DISPLAY_IS_EXTERNAL stays
+0. A panel with one resolution, or none that fits, is handled as before.
+
+Signed-off-by: DjDeveloperr <hey@djdev.me>
+---
+ src/Backends/DRMBackend.cpp |  5 +--
+ src/steamcompmgr.cpp        | 65 +++++++++++++++++++++++++++----------
+ 2 files changed, 51 insertions(+), 19 deletions(-)
+
+diff --git a/src/Backends/DRMBackend.cpp b/src/Backends/DRMBackend.cpp
+index e88a4aa0..3a5f1402 100644
+--- a/src/Backends/DRMBackend.cpp
++++ b/src/Backends/DRMBackend.cpp
+@@ -1581,11 +1581,12 @@ static bool setup_best_connector(struct drm_t *drm, bool force, bool initial)
+ 		mode = find_mode(best->GetModeConnector(), drm->preferred_width, drm->preferred_height, gamescope::ConvertmHzToHz( drm->preferred_refresh ));
+ 	}
+ 
+-	if (!mode && best->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL) {
++	if (!mode) {
+ 		saved_mode mode_info{};
+ 		if (get_saved_mode(description, mode_info))
+ 		{
+-			s_ExternalBroadcastRGBMode = mode_info.broadcast_mode;
++			if (best->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL)
++				s_ExternalBroadcastRGBMode = mode_info.broadcast_mode;
+ 			mode = find_mode(best->GetModeConnector(), mode_info.width, mode_info.height, mode_info.refresh);
+ 		}
+ 	}
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index cfa5ec59..c4363de5 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -10412,25 +10412,47 @@ void update_limiter_atoms(xwayland_ctx_t *root_ctx, bool force, bool* needs_flus
+ 	}
+ }
+ 
++// The modes Steam may switch the connector to: all of an external display's. An
++// internal panel has one resolution, unless its driver scales others to it.
++// Of those, only the ones that fill the panel and are no larger than it.
++static std::vector<gamescope::BackendMode> get_switchable_modes( gamescope::IBackendConnector *pConnector )
++{
++	const std::span<const gamescope::BackendMode> modes = pConnector->GetModes();
++	if ( pConnector->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL )
++		return { modes.begin(), modes.end() };
++
++	std::vector<gamescope::BackendMode> switchable;
++	bool bOtherResolution = false;
++	for ( const gamescope::BackendMode &mode : modes )
++	{
++		// The preferred mode, the panel's own, comes first.
++		const gamescope::BackendMode &native = modes.front();
++		if ( mode.uWidth > native.uWidth || mode.uHeight > native.uHeight )
++			continue;
++
++		// Drivers round scaled sizes: allow 1% off the panel's aspect ratio.
++		const int64_t lWidth = int64_t( mode.uWidth ) * native.uHeight;
++		const int64_t lHeight = int64_t( mode.uHeight ) * native.uWidth;
++		if ( std::abs( lWidth - lHeight ) * 100 > lWidth )
++			continue;
++
++		bOtherResolution |= mode.uWidth != native.uWidth || mode.uHeight != native.uHeight;
++		switchable.push_back( mode );
++	}
++
++	return bOtherResolution ? switchable : std::vector<gamescope::BackendMode>{};
++}
++
+ void update_mode_atoms(xwayland_ctx_t *root_ctx, bool* needs_flush = nullptr)
+ {
+ 	if (needs_flush)
+ 		*needs_flush = true;
+ 
+-	if ( GetBackend()->GetCurrentConnector() && GetBackend()->GetCurrentConnector()->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL )
+-	{
+-		XDeleteProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayModeListExternal);
+-
+-		uint32_t zero = 0;
+-		XChangeProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayIsExternal, XA_CARDINAL, 32, PropModeReplace,
+-			(unsigned char *)&zero, 1 );
+-		return;
+-	}
+-
+-	if ( !GetBackend()->GetCurrentConnector() )
++	gamescope::IBackendConnector *pConnector = GetBackend()->GetCurrentConnector();
++	if ( !pConnector )
+ 		return;
+ 
+-	auto connectorModes = GetBackend()->GetCurrentConnector()->GetModes();
++	const std::vector<gamescope::BackendMode> connectorModes = get_switchable_modes( pConnector );
+ 
+ 	char modes[4096] = "";
+ 	int remaining_size = sizeof(modes) - 1;
+@@ -10444,12 +10466,21 @@ void update_mode_atoms(xwayland_ctx_t *root_ctx, bool* needs_flush = nullptr)
+ 		len += mode_len;
+ 		remaining_size -= mode_len;
+ 	}
+-	XChangeProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayModeListExternal, XA_STRING, 8, PropModeReplace,
+-		(unsigned char *)modes, strlen(modes) + 1 );
+-	
+-	uint32_t one = 1;
++
++	const bool bExternal = pConnector->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL;
++	if ( bExternal || !connectorModes.empty() )
++	{
++		XChangeProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayModeListExternal, XA_STRING, 8, PropModeReplace,
++			(unsigned char *)modes, strlen(modes) + 1 );
++	}
++	else
++	{
++		XDeleteProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayModeListExternal);
++	}
++
++	uint32_t is_external = bExternal ? 1 : 0;
+ 	XChangeProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayIsExternal, XA_CARDINAL, 32, PropModeReplace,
+-		(unsigned char *)&one, 1 );
++		(unsigned char *)&is_external, 1 );
+ }
+ 
+ extern int g_nPreferredOutputWidth;
+-- 
+2.56.0
+
