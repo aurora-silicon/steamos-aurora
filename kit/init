@@ -8,6 +8,9 @@ export PATH=/usr/bin
 mountpoint -q /proc || mount -t proc proc /proc
 mountpoint -q /sys || mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+# Bash needs it for <(...). The kernel does not make it, and systemd, which does,
+# comes only after the test disk is made.
+[[ -e /dev/fd ]] || ln -s /proc/self/fd /dev/fd
 mkdir -p /run /k
 exec < /dev/console > /dev/console 2>&1
 set -uo pipefail

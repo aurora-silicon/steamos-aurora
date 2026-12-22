@@ -44,13 +44,14 @@ for device in "$sys"/block/*; do
   [[ $(readlink -f "$device") =~ /usb[0-9]+/ ]] && continue
   refuse "the disk $name is not a RAM disk, a loop device or on USB"
 done
-# What the kernel listed as partitions must agree.
+# What the kernel listed as partitions must agree. Read from the file itself: with
+# <(...) this looked at nothing where /dev/fd is missing, and still accepted.
 [[ -r $proc/partitions ]] || refuse "no $proc/partitions to look at"
 while read -r _ _ _ name; do
   case $name in
     nvme*|mmcblk*|mtdblock*) refuse "the kernel lists $name" ;;
   esac
-done < <(tail -n +3 "$proc/partitions" 2> /dev/null)
+done < "$proc/partitions"
 
 (( refused )) && exit 1
 echo "storage-guard: no internal storage can be reached"

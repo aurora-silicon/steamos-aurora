@@ -73,7 +73,12 @@ if [[ -n ${1:-} ]]; then
     echo "$2" > "$work/$1.arguments"
     timeout -s KILL 30 unshare --user --map-root-user --mount --pid --net --fork --kill-child bash -euc '
       cd "$1"; mkdir -p dev proc sys
-      mount --rbind /dev dev; mount -t proc proc proc; mount --rbind /sys sys
+      # As the kernel makes it on a Mac, without the links others add (/dev/fd).
+      mount -t tmpfs -o mode=755 tmpfs dev
+      for node in null zero random urandom tty console watchdog; do
+        if [[ -c /dev/$node ]]; then touch "dev/$node"; mount --bind "/dev/$node" "dev/$node"; fi
+      done
+      mount -t proc proc proc; mount --rbind /sys sys
       mount --bind "$2" proc/cmdline
       mount --bind dev/null proc/sysrq-trigger
       if [[ -e dev/watchdog ]]; then mount --bind dev/null dev/watchdog; fi
@@ -82,7 +87,7 @@ if [[ -n ${1:-} ]]; then
   stopped() { # LOG NAME REASON
     sed 's/^/        /' "$work/$1.log"
     if grep -q -- "$3" "$work/$1.log" && grep -q '^AURORA KIT: STOPPED' "$work/$1.log" \
-      && ! grep -qE 'watchdog|test-disk|mount the|Starting' "$work/$1.log"; then
+      && ! grep -qE 'watchdog|test-disk|mount the|Starting|/dev/fd/' "$work/$1.log"; then
       echo "ok    the kit's first program stops $2"
     else
       echo "FAIL  the kit's first program did not stop $2"; failed=1
