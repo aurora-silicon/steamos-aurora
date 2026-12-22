@@ -77,6 +77,16 @@ start=82316, size=16384
 start=98700, size=8388608
 TABLE
 loop=$(losetup --find --show --partscan --sector-size 4096 "$work/disk")
+# udevd can drop a reload without a word, and looks for changed rules by itself
+# only every 3 seconds: repeat it until the rule shows on the disk.
+if [[ -e $rule ]]; then
+  for (( try = 0; ; try++ )); do
+    [[ $(udevadm info --query=property --property=PARTITION_RACE --value "$loop") != 1 ]] || break
+    (( try < 6 )) || { echo "partition-race: udev does not take the rule $rule" >&2; exit 2; }
+    udevadm control --reload --timeout=2 || :
+    udevadm trigger --settle "$loop"
+  done
+fi
 kernel() { for path in /sys/class/block/"${loop#/dev/}"p*; do echo "$(< "$path/start") $(< "$path/size")"; done | sort -n; }
 table() { sfdisk -J "$loop" | jq -r '.partitiontable.partitions[] | "\(.start * 8) \(.size * 8)"' | sort -n; }
 broken() { echo "partition-race: round $round $1" >&2; exit 2; }
