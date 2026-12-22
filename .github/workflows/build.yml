@@ -202,29 +202,50 @@ jobs:
           ref: 0941b16483614897eaa40525ea19d15421e9be48 # v1.0.0b23.1
           path: aura
           persist-credentials: false
+      # Each by itself: one that fails must not hide the others.
+      - name: What the tests below need
+        if: always()
+        run: |
+          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio python3-serial python3-construct > /dev/null
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
       - name: What load sends to a Mac
         if: always()
-        run: |
-          sudo apt-get install -y -q python3-serial python3-construct > /dev/null
-          tests/kit-load aura/proxyclient "$WORK/kit"
-      - name: Every step of a reinstall, and the slots' GRUB
+        run: tests/kit-load aura/proxyclient "$WORK/kit"
+      - name: The unit tests
+        if: always()
+        run: python3 -B -m unittest discover -s tests
+      - name: What the kit says when it could not look
+        if: always()
+        run: tests/test-kit-safeguards
+      - name: What the GPU's drivers print for a fault
+        if: always()
+        run: tests/test-gpu-faults
+      - name: What a kernel unpacks of the kit's initramfs
         if: always()
         run: |
-          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio > /dev/null
-          python3 -B -m unittest discover -s tests
-          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
-          tests/test-kit-safeguards
-          tests/test-gpu-faults
           tests/uml "$RUNNER_TEMP/uml"
           tests/kit-unpack "$RUNNER_TEMP/uml" "$RUNNER_TEMP/unpack" "$WORK/kit"
-          tests/test-panel
+      - name: A MacBook's panel
+        if: always()
+        run: tests/test-panel
+      - name: Keys pressed on a keyboard that is none
+        if: always()
+        run: |
           sudo modprobe uinput || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null; sudo modprobe uinput; }
           sudo timeout 12 kit/panel-keys watch "$RUNNER_TEMP/keys.txt" &
           sleep 2; sudo kit/panel-keys press shift up; sudo kit/panel-keys press down; wait || :
           cat "$RUNNER_TEMP/keys.txt"
           diff <(cut -d' ' -f2- "$RUNNER_TEMP/keys.txt" | grep ^key) <(printf 'key shift+up\nkey down\n')
-          tools/test-reinstall
-          tools/test-boot-menu
-          tests/test-peripherals
-          tests/test-speakers kit/speakers
+      - name: Every step of a reinstall
+        if: always()
+        run: tools/test-reinstall
+      - name: The slots' GRUB
+        if: always()
+        run: tools/test-boot-menu
+      - name: The drivers that wait for firmware
+        if: always()
+        run: tests/test-peripherals
+      - name: The check of the speakers
+        if: always()
+        run: tests/test-speakers kit/speakers
 

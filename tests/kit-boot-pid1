@@ -11,6 +11,15 @@ mount --make-rprivate /
 mount -t proc proc /proc    # what is there belongs to the PID namespace that ended
 mount --bind "$tree" "$tree"
 mkdir -p "$tree"/{dev,proc,sys,run,oldroot}
+# Before that it sets the file systems read-only, /run/initramfs among them, and
+# a remount is for all of a file system's mounts. Here only the kit's own: its
+# system, and what is on the test disk.
+findmnt -rnuo TARGET,SOURCE,FSTYPE | tac | while read -r target source type; do
+  [[ $type == overlay || $source == /dev/loop* ]] || continue
+  mount --options-source disable -o remount,ro "$target" || echo "kit-boot: $target stays as it is"
+  case $target in /|/usr|/run/initramfs*) ;; *) umount "$target" || : ;; esac
+done
+[[ ! -w $tree ]] || { echo "kit-boot: $tree is not read-only, as systemd would leave it"; exit 1; }
 mount --rbind /dev "$tree/dev"
 # The last start's terminal, which is gone: nothing can be mounted over it.
 while umount "$tree/dev/console" 2> /dev/null; do :; done
@@ -23,4 +32,5 @@ mount --rbind /sys "$tree/sys"
 mount --bind /run "$tree/run"
 cd "$tree"
 pivot_root . oldroot
-exec chroot . /shutdown
+# With the signals that systemd blocks and ignores, and one of its arguments.
+exec env --block-signal=HUP,INT,USR1,USR2,TERM,WINCH,PWR --ignore-signal=PIPE chroot . /shutdown reboot
