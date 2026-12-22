@@ -2,8 +2,14 @@
 """Start the kit on a Mac where the kit's own aura (KIT_DIR/aura.bin) waits for
 its proxy over USB, with the proxy client's own Linux loader (tools/linux.py).
 That loader keeps 1 GiB for everything it loads, too little for the kit's
-initramfs: here it gets as much as the kit needs. Nothing on the Mac's disk is
-read or written.
+initramfs: here it gets as much as the kit needs.
+
+The Mac's internal SSD is never started, and no data on it is read or written.
+aura would do both while it prepares most of the kit's device trees for Linux,
+so the SSD is taken out of the tree first (ssd_out.py), and no option turns that
+off. On a Mac with an M4, aura still reads the SART registers of the SSD's
+controller, and switches on the power of PCIe with the SSD's part of it. Neither
+starts the SSD.
 
 usage: load PROXYCLIENT KIT_DIR DTB [ARGUMENT...] [-- LOADER_OPTION...]
   PROXYCLIENT    the proxyclient directory of aura's source, of the kit's version
@@ -19,7 +25,11 @@ import hashlib
 import re
 import runpy
 import sys
+import tempfile
 from pathlib import Path
+
+sys.dont_write_bytecode = True
+import ssd_out    # beside this file
 
 LIMIT = 2048    # COMMAND_LINE_SIZE of arm64's Linux, its last byte included
 # Nothing else of tools/linux.py: --bootargs, in any of the short forms it takes,
@@ -62,6 +72,10 @@ def main():
                  " as protection for the Mac's own speakers, which it is not (docs/speaker-test.md)")
     if len(line) >= LIMIT:
         sys.exit(f'load: {len(line)} characters of kernel arguments; Linux takes {LIMIT - 1}')
+    try:
+        tree = ssd_out.take_out((kit / 'dtbs' / dtb).read_bytes())
+    except ssd_out.Refused as reason:
+        sys.exit(f"load: cannot take the Mac's SSD out of {dtb}: {reason}")
     loader = client / 'tools/linux.py'
     if not loader.is_file() or not (client / 'aura/proxyutils.py').is_file():
         sys.exit(f"load: {client} is not aura's proxyclient directory")
@@ -86,11 +100,32 @@ def main():
         # In a trial start (aura-try) it runs on with a host there, for less than
         # sending the kit may take. The kit starts its own (init).
         proxy.wdt_disable()
+        prepare, boot, prepared = proxy.kboot_prepare_dt, proxy.kboot_boot, []
+
+        def prepare_dt(address):
+            # aura starts the SSD in here, if the tree lets it: look at the tree
+            # that is in the Mac's memory, whatever was sent.
+            there = self.iface.readmem(address, len(tree))
+            if there != tree or ssd_out.problems(there):
+                sys.exit("load: the Mac's memory has another device tree than the one without its SSD. Nothing was started")
+            print("load: the Mac's SSD is not in its device tree")
+            prepared.append(address)
+            return prepare(address)
+
+        def kboot_boot(address):
+            if not prepared:
+                sys.exit('load: tools/linux.py starts Linux in a way load does not know. Nothing was started')
+            return boot(address)
+
+        proxy.kboot_prepare_dt, proxy.kboot_boot = prepare_dt, kboot_boot
 
     utils.__init__ = init
-    sys.argv = [str(loader), str(kit / 'vmlinuz'), str(kit / 'dtbs' / dtb), str(kit / 'initramfs.img'),
-                *options, '--compression', 'none', '--bootargs', line]
-    runpy.run_path(str(loader), run_name='__main__')
+    with tempfile.TemporaryDirectory(prefix='aurora-kit-') as directory:
+        changed = Path(directory) / dtb
+        changed.write_bytes(tree)
+        sys.argv = [str(loader), str(kit / 'vmlinuz'), str(changed), str(kit / 'initramfs.img'),
+                    *options, '--compression', 'none', '--bootargs', line]
+        runpy.run_path(str(loader), run_name='__main__')
 
 
 main()

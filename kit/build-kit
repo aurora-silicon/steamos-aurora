@@ -16,9 +16,9 @@
 #
 # Runs in the CI's builder container on arm64, without root, as build-image does.
 # OUTPUT_DIR gets vmlinuz, initramfs.img, cmdline, dtbs/ (every Mac's device
-# tree), aura.bin (the aura that starts them), SHA256SUMS, and kit/load and
-# kit/receive-report for the computer that starts it. The kit holds no SteamOS: the first boot downloads that from Valve,
-# or from kit.mirror=.
+# tree), aura.bin (the aura that starts them), SHA256SUMS, and kit/load with
+# ssd_out.py, and kit/receive-report, for the computer that starts it. The kit
+# holds no SteamOS: the first boot downloads that from Valve, or from kit.mirror=.
 set -euo pipefail
 trap 'echo "build-kit failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
@@ -136,5 +136,5 @@ truncate -s %4 "$out/initramfs.img"
 chmod -R u+w "$work"
 rm -rf --one-file-system -- "${work:?}"
 ( cd "$out" && sha256sum vmlinuz initramfs.img cmdline aura.bin dtbs/* > SHA256SUMS )
-cp "$root"/kit/{load,receive-report,README.md} "$out/"
+cp "$root"/kit/{load,ssd_out.py,receive-report,README.md} "$out/"
 echo "Kit for Linux $kernel with aura $aura in $out: initramfs $(( $(stat -c %s "$out/initramfs.img") / 1048576 )) MiB"
