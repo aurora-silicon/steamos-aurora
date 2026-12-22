@@ -14,9 +14,10 @@
 # Stops when the release changes a SteamOS file the layer is written against
 # (layer/valve-interfaces), when the layer would replace a SteamOS file not in
 # layer/overrides or layer/masked, when a unit or udev rule running Steam
-# Frame or VR code is neither masked nor reviewed (layer/kept), when a unit
-# that is meant to start has no link in the layer, or when an ELF file in it
-# does not run on the release.
+# Frame or VR code is neither masked nor reviewed (layer/kept), when Aurora's
+# UCM profiles could still name the speakers' PCM, when a unit that is meant to
+# start has no link in the layer, or when an ELF file in it does not run on the
+# release.
 import fnmatch
 import hashlib
 import io
@@ -34,6 +35,7 @@ from pathlib import Path
 repo = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo / 'lib'))
 import aurora_layer  # noqa: E402
+import speaker_pcm  # noqa: E402
 
 
 def fail(message):
@@ -108,6 +110,10 @@ def main():
     for development in ('usr/include', 'usr/lib/pkgconfig'):
         shutil.rmtree(tree / development, ignore_errors=True)
     shutil.copytree(repo / 'layer/files/usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
+    ucm = 'usr/share/alsa/ucm2'
+    problems = speaker_pcm.problems(work / 'alsa-ucm-conf-aurora' / ucm, tree / ucm)
+    if problems:
+        fail('PipeWire could open the speakers\' PCM:\n  {}'.format('\n  '.join(problems)))
     wants = tree / 'usr/lib/systemd/system/multi-user.target.wants'
     wants.mkdir(parents=True, exist_ok=True)
     (wants / 'aurora-peripherals.service').symlink_to('../aurora-peripherals.service')
