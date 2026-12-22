@@ -17,6 +17,8 @@ ExecStart=/usr/bin/mkdir -p /run/extensions/steamos-aurora
 ExecStart=/usr/bin/mount --bind /sysroot/var/boot/steamos-aurora/extension /run/extensions/steamos-aurora
 ExecStart=/usr/bin/mount --rbind --make-rslave /run /sysroot/run
 ExecStart=/usr/bin/systemd-sysext merge --root=/sysroot
-ExecStart=/usr/bin/umount --recursive /sysroot/run
+# The whole tree in one step: other units' mounts in /run come and go meanwhile,
+# and unmounting one after the other fails when one of them does.
+ExecStart=/usr/bin/umount --lazy /sysroot/run
 # merge succeeds when no extension fits the release.
 ExecStart=/usr/bin/test -e /sysroot/usr/lib/extension-release.d/extension-release.steamos-aurora

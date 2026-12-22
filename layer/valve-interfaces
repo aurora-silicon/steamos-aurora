@@ -3,11 +3,11 @@
 # release changes one of them: review the change, adapt the layer, then
 # update the digest here.
 #
-# post-install.sh: the layer replaces it (layer/files/usr/lib/rauc/post-install.sh)
-# and must take over every step it does.
+# The layer replaces these two (layer/files/usr/lib/rauc/) and must take over
+# every step they do.
 9940aaa40423cfded9507a585a0b89a6e0e264965e95682645de015fe2f8324c  /usr/lib/rauc/post-install.sh
-# Called by RAUC and by the layer's post-install.sh.
 71ff6dd8a0c52a66abf21de676f30a561d200c84f1ef8cb446d07aae6f6894e6  /usr/lib/rauc/pre-install.sh
+# Called by RAUC and by the layer's post-install.sh.
 8370a0fc223a4b739f149884a91ca28f1a580b5deac0c7ec7532a2d02d114f1b  /usr/lib/rauc/bootloader-custom-backend.sh
 59c8109c15282104f8f23898eb3b3bf726dfb98a010a3d02f0c7ff3c9aa327cf  /usr/bin/steamos-chroot
 f0db5cfc8fb5fd142056e4a700a0c9b0375c5f694de861e1425f2fef526cc392  /usr/bin/steamos-finalize-install

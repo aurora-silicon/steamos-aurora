@@ -4,7 +4,8 @@
 
 # The EFI flavour of SteamOS's boot configuration tool, for steamcl on the ESP.
 /usr/bin/steamos-bootconf
-# The update's post-install step (see the file).
+# The update's steps before and after SteamOS is written (see the files).
+/usr/lib/rauc/pre-install.sh
 /usr/lib/rauc/post-install.sh
 # Mesa: Aurora's GL, EGL, GBM and DRI drivers in place of SteamOS's.
 /usr/lib/libEGL_mesa.so*

@@ -14,10 +14,9 @@ set -euo pipefail
 log() { echo "steamos-aurora post-install: $*" >&2; }
 fail() { log "$*"; exit 1; }
 here=/usr/lib/steamos-aurora
-source "$here/layer.conf"
 partsets=/dev/disk/by-partsets
 
-# SteamOS's pre-install handler stopped the active timers for the update.
+# pre-install.sh stopped the active timers for the update.
 if [[ -e /run/rauc/active-timers ]]; then
   while read -r timer; do
     [[ -n $timer ]] && systemctl start "$timer"
@@ -44,7 +43,7 @@ cleanup() {
   for mount in /mnt/var /mnt "$work/efi"; do
     mountpoint -q "$mount" && umount "$mount"
   done
-  rm -rf -- "$work"
+  rm -rf -- "$work" /run/steamos-aurora/update-layer
 }
 trap cleanup EXIT
 
@@ -79,28 +78,9 @@ rm -f /mnt/var/lib/steamos-atomupd/rootfs.caibx
 cp "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img.caibx" /mnt/var/lib/steamos-atomupd/rootfs.caibx \
   || log "warning: no rootfs seed index for the next update"
 
-# FILE: a file of the new build's layer, from Aurora.
-download() {
-  local status
-  status=$(curl -sSfL --proto '=https' -w '%{http_code}' -o "$layer/$1" "$url/$1" 2> "$work/curl.txt") && return
-  [[ $1 != layer.json || $status != 404 ]] \
-    || fail "no Aurora layer for SteamOS $build at $url; the update stays unfinished"
-  fail "the download of $url/$1 failed ($(< "$work/curl.txt")); the update stays unfinished"
-}
-# The Aurora layer for the new build: the one this slot runs if the build is
-# the same, otherwise Aurora's, downloaded. slot-setup checks its signature.
+# The Aurora layer for the new build, which pre-install.sh already got.
 build=$(. /mnt/usr/lib/os-release && echo "$BUILD_ID")
-layer=/var/boot/steamos-aurora/layer
-if [[ $(jq -r .steamos_build_id "$layer/layer.json" 2> /dev/null) != "$build" ]]; then
-  layer=$work/layer
-  mkdir "$layer"
-  url=$LAYER_URL/$build
-  download layer.json
-  download layer.json.sig
-  archive=$(jq -er .archive "$layer/layer.json")
-  [[ $archive == "${archive##*/}" ]] || fail "the layer manifest names a path: $archive"
-  download "$archive"
-fi
+layer=$("$here/fetch-layer" "$build") || fail "the update stays unfinished"
 "$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi"
 umount /mnt/var /mnt "$work/efi"
 

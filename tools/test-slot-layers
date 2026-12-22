@@ -5,10 +5,10 @@
 #
 # At the restart after an update SteamOS copies the old slot's /var over the
 # new one's once more. holo-sync-var and the script that runs it then are
-# SteamOS's own, from ROOTFS. So are, from this repository, post-install.sh,
-# slot-setup and the commands of the initramfs unit that merges the layer, with
-# this machine's systemd-sysext. The slots are directories; the disk, the feed,
-# the boot files' build and SteamOS's other tools are stand-ins.
+# SteamOS's own, from ROOTFS. The updater's two handlers, slot-setup and the
+# commands of the initramfs unit that merges the layer are this repository's,
+# with this machine's systemd-sysext. The slots are directories; the disk, the
+# feed, RAUC, the boot files' build and SteamOS's other tools are stand-ins.
 #
 # usage: test-slot-layers ROOTFS    a SteamOS root filesystem, mounted or
 #                                   unpacked; needs no root, disk or network
@@ -40,6 +40,21 @@ stand_in steamos-bootconf <<< '[[ $1 != this-image ]] || cat /run/slot'
 stand_in steamos-chroot <<'SH'
 [[ $4 != cat ]] || (. "/slots/$2/rootfs/usr/lib/os-release"; printf '{"buildid": "%s", "version": "%s"}\n' "$BUILD_ID" "$VERSION_ID")
 SH
+# As RAUC does: its handlers, and between them the write of the other slot.
+stand_in rauc <<'SH'
+export RAUC_BUNDLE_MOUNT_POINT=/slots/bundle
+/usr/lib/rauc/pre-install.sh || exit 1
+cp /slots/bundle/os-release "/slots/$(tr AB BA < /run/slot)/rootfs/usr/lib/"
+/usr/lib/rauc/post-install.sh
+SH
+stand_in systemctl <<'SH'
+if [[ $1 == list-units ]]; then
+  printf '%s.timer loaded active waiting\n' one two three
+else
+  echo "$1 $2" >> /run/timers
+  [[ $* != "stop $(cat /slots/stuck 2> /dev/null)" ]]
+fi
+SH
 stand_in curl <<'SH'
 while [[ $1 != -o ]]; do shift; done
 [[ $3 != */layer.json ]] || echo feed >> /run/feed
@@ -66,7 +81,7 @@ for unit in steamos-partsets steamos-aurora-sysext steamos-aurora-restart aurora
 done > "$2/initramfs.txt"
 SH
 
-# BUILD NAME: the layer NAME for a SteamOS build, on the feed.
+# BUILD NAME [LAYOUT]: the layer NAME for a SteamOS build, on the feed.
 openssl genpkey -algorithm ed25519 -out "$work/key.pem"
 layer() {
   local out=$slots/feed/$1 tree=$work/tree file
@@ -74,22 +89,23 @@ layer() {
   mkdir -p "$out" "$tree"/usr/{lib/{extension-release.d,rauc,"modules/7-$2"},share/steamos-aurora/grub.d}
   cp -r "$repo/layer/files/usr/lib/steamos-aurora" "$tree/usr/lib/"
   # The slots' partitions are directories here.
-  sed 's/\[\[ -b /[[ -d /' "$repo/layer/files/usr/lib/rauc/post-install.sh" > "$tree/usr/lib/rauc/post-install.sh"
-  chmod +x "$tree/usr/lib/rauc/post-install.sh"
+  cp "$repo"/layer/files/usr/lib/rauc/*.sh "$tree/usr/lib/rauc/"
+  sed -i 's/\[\[ -b /[[ -d /' "$tree/usr/lib/rauc/post-install.sh"
   openssl pkey -in "$work/key.pem" -pubout > "$tree/usr/lib/steamos-aurora/layer-key.pub"
   printf 'ID=steamos\nVERSION_ID=%s\nSTEAMOS_BUILD_ID=%s\n' "0.$1" "$1" > "$tree/usr/lib/extension-release.d/extension-release.steamos-aurora"
   echo "$2" | tee "$tree/usr/share/which-layer" > "$tree/usr/lib/modules/7-$2/vmlinuz"
   : > "$tree/usr/share/steamos-aurora/grub.d/test.cfg"
   tar -C "$tree" -c usr | zstd -q > "$out/layer.tar.zst"
   jq -n --arg build "$1" --arg name "$2" --arg sum "$(sha256sum < "$out/layer.tar.zst" | cut -d' ' -f1)" \
-    --argjson bytes "$(stat -c %s "$out/layer.tar.zst")" \
-    '{version: $name, archive: "layer.tar.zst", bytes: $bytes, sha256: $sum, steamos_build_id: $build}' > "$out/layer.json"
+    --argjson bytes "$(stat -c %s "$out/layer.tar.zst")" --argjson layout "${3-2}" \
+    '{layout: $layout, version: $name, archive: "layer.tar.zst", bytes: $bytes, sha256: $sum, steamos_build_id: $build}' > "$out/layer.json"
   openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$out/layer.json" -out "$out/layer.json.sig"
 }
-# SLOT BUILD: what SteamOS's updater writes before the handler runs.
-write_rootfs() {
-  printf 'ID=steamos\nVERSION_ID=%s\nBUILD_ID=%s\n' "0.$2" "$2" > "$slots/$1/rootfs/usr/lib/os-release"
-  echo "index of $2" > "$slots/bundle/rootfs.img.caibx"
+# BUILD: Valve's bundle with the next update.
+bundle() {
+  printf 'ID=steamos\nVERSION_ID=%s\nBUILD_ID=%s\n' "0.$1" "$1" > "$slots/bundle/os-release"
+  echo "index of $1" > "$slots/bundle/rootfs.img.caibx"
+  printf '[update]\ncompatible=steamos-aarch64\nversion=%s\nbuild=test\n\n[image.rootfs]\nversion=none\n' "$1" > "$slots/bundle/manifest.raucm"
 }
 
 # SLOT < COMMANDS: a start of the slot, up to the merged layer, then COMMANDS
@@ -123,20 +139,20 @@ mount -t overlay overlay -o "ro,lowerdir=$stand_ins:\$layers:$valve:/usr" "$root
 mount --bind "$slots/$slot/var" "$root/var"
 mount --bind "$slots/$slot/efi" "$root/efi"
 mount --bind "$slots/esp" "$root/esp"
+mkdir "$root/run/rauc"
 echo $slot > "$root/run/slot"
 cp "$work/commands" "$root/tmp/commands"
-chroot "$root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 RAUC_BUNDLE_MOUNT_POINT=/slots/bundle /bin/bash -euo pipefail -s <<'RUNNING'
+chroot "$root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 /bin/bash -euo pipefail -s <<'RUNNING'
 echo "layer: \$(< /usr/share/which-layer)"
 echo "sysext: \$(systemd-sysext status --root=/sysroot --json=short | jq -c '.[] | select(.hierarchy == "/usr").extensions')"
 . /tmp/commands
-[[ ! -e /run/feed ]] || echo "downloaded a layer"
+[[ ! -e /run/feed ]] || echo "downloaded a layer: \$(wc -l < /run/feed)"
+[[ ! -e /run/timers ]] || echo "timers: \$(tr '\n' ' ' < /run/timers)"
 # holo-post-update-shutdown.service and its condition.
 [[ ! -e /run/steamos-atomupd/holo-booted-slot-sync-trigger ]] || /usr/lib/steamos/holo-post-update-shutdown
 RUNNING
 START
 }
-update="/usr/lib/rauc/post-install.sh"
-
 # Every check builds on the starts before it, so the first that fails is the last.
 checks=0
 check() { # WHAT COMMAND...
@@ -161,7 +177,8 @@ own() { (cd "$slots/$1/var/boot" && find . -type f -print0 | sort -z | xargs -0 
 layer 1 one
 layer 2 two
 layer 3 three
-write_rootfs A 1
+bundle 1
+cp "$slots/bundle/os-release" "$slots/A/rootfs/usr/lib/"
 var=$slots/A/var
 mkdir -p "$var"/lib/{overlays/etc/{upper,work},steamos-aurora,steamos-atomupd} "$slots/A/efi/SteamOS/partsets"
 echo keymap > "$var/lib/steamos-aurora/unlock.keymap"
@@ -182,14 +199,16 @@ PATH=$stand_ins/bin:$PATH "$tree/usr/lib/steamos-aurora/slot-setup" "$slots/feed
 check "slot A, installed: starts with layer one" has A one
 
 # An update, and what the owner changes between it and the restart.
-write_rootfs B 2
-check "slot A: updates slot B to a new build" run A <<RUN
-$update
+bundle 2
+check "slot A: updates slot B to a new build" run A <<'RUN'
+rauc install
+[[ ! -e /run/steamos-aurora/update-layer ]]
 rm /var/lib/steamos-aurora/macos-wireless
 echo renamed > /var/lib/overlays/etc/upper/hostname
 echo saved > /var/lib/a-program
 RUN
-check "  with the layer from the feed" grep -qx "downloaded a layer" "$work/log"
+check "  with the layer from the feed, downloaded once" grep -qx "downloaded a layer: 1" "$work/log"
+check "  and without timers during it" grep -qx "timers: $(printf '%s.timer ' "stop "{one,two,three} "start "{one,two,three})" "$work/log"
 check "slot B, updated: starts with layer two" has B two
 check "  and its own index for the next update" is "$slots/B/var/lib/steamos-atomupd/rootfs.caibx" "index of 2"
 check "  and the owner's last changes" eval 'is "$slots/B/var/lib/a-program" saved && is "$slots/B/var/lib/overlays/etc/upper/hostname" renamed \
@@ -202,39 +221,68 @@ check "back to slot A: starts with layer one" has A one
 check "  and leaves slot B's alone" [ "$(own B)" = "$own_b" ]
 check "slot B again: starts with layer two" has B two
 
-write_rootfs A 3
+bundle 3
 own_b=$(own B)
-check "slot B: updates slot A to a newer build" run B <<< "$update"
+check "slot B: updates slot A to a newer build" run B <<< "rauc install"
 check "slot A, updated: starts with layer three" has A three
 check "  and slot B keeps its own" [ "$(own B)" = "$own_b" ]
 check "back to slot B: starts with layer two" has B two
 
-# No layer for the build yet, and downloads that fail.
-unfinished() { # MESSAGE
-  run B <<< "if $update; then exit 1; fi; [[ ! -e /run/steamos-atomupd ]]" \
-    && grep -F "$1" "$work/log" | grep -qF "; the update stays unfinished" || { cat "$work/log"; return 1; }
+# No layer for the build yet, downloads that fail, and layers that would not
+# start: the update is refused before anything is written. An earlier update
+# that waits for its restart still does.
+refused() { # MESSAGE [TIMERS]
+  run B <<'RUN' && grep -F "$1" "$work/log" > /dev/null && [[ $(sed -n 's/^timers: //p' "$work/log") == "${2:-}" ]] \
+    && grep -q "; the other slot stays as it is" "$work/log" || { cat "$work/log"; return 1; }
+mkdir /run/steamos-atomupd
+echo earlier > /run/steamos-atomupd/reboot_for_update
+if rauc install; then exit 1; fi
+[[ $(< /run/steamos-atomupd/reboot_for_update) == earlier && ! -e /run/rauc/active-timers && ! -e /run/steamos-aurora/update-layer ]]
+RUN
 }
 no_layer() { grep -q "no Aurora layer" "$work/log"; }
-write_rootfs A 4
-own_b=$(own B)
-check "slot B: a build without a layer stays unfinished, and says why" unfinished "no Aurora layer for SteamOS 4 at https://"
+bundle 4
+own_a=$(own A) own_b=$(own B)
+check "slot B: refuses a build without a layer, and says why" refused "no Aurora layer for SteamOS 4 at https://"
 for answer in "6 000 Could not resolve host: aurorasilicon.org" "22 503 The requested URL returned error: 503"; do
   echo "$answer" > "$slots/feed/answer"
-  check "  so does a download that fails (${answer#* * })" unfinished "/4/layer.json failed (curl: (${answer%% *}) ${answer#* * })"
+  check "  so with a download that fails (${answer#* * })" refused "/4/layer.json failed (curl: (${answer%% *}) ${answer#* * })"
   check "    and it doesn't say there is no layer" eval '! no_layer'
 done
 rm "$slots/feed/answer"
 layer 4 four
 rm "$slots/feed/4/layer.tar.zst"
-check "  and a layer without its archive" unfinished "/4/layer.tar.zst failed (curl: (22) The requested URL returned error: 404)"
+check "  and with a layer without its archive" refused "/4/layer.tar.zst failed (curl: (22) The requested URL returned error: 404)"
 check "    also without saying there is no layer" eval '! no_layer'
+layer 4 four 3
+check "  and with another slot layout" refused "the layer's slot layout is 3, but this version of Aurora sets up layout 2; the slot would not start"
+layer 4 four null
+check "  and without a layout" refused "the layer's slot layout is none, but this version of Aurora sets up layout 2"
+layer 4 four
+echo >> "$slots/feed/4/layer.json"
+check "  and with a changed manifest" refused "the layer manifest's signature does not verify"
+layer 4 four
+echo >> "$slots/feed/4/layer.tar.zst"
+check "  and with a changed archive" refused "does not match its manifest"
+layer 4 four
+echo two.timer > "$slots/stuck"
+check "  and when a timer doesn't stop, but starts those it stopped" refused "pre-install: two.timer does not stop" "stop one.timer stop two.timer start one.timer "
+rm "$slots/stuck"
+check "slot A still has the build before: starts with layer three" has A three
+check "  and its own layer" [ "$(own A)" = "$own_a" ]
 check "slot B starts as before" has B two
 check "  and has its own layer" [ "$(own B)" = "$own_b" ]
 
+# A bundle that doesn't name its build: the new slot does, once it is written.
+layer 4 four
+sed -i '/^version=4/d' "$slots/bundle/manifest.raucm"
+check "slot B: updates slot A to a build the bundle doesn't name" run B <<< "rauc install"
+check "slot A: starts with layer four" has A four
+
 # The same build again: the signed layer this slot keeps, without the feed.
-write_rootfs A 2
+bundle 2
 rm -r "$slots/feed"
-check "slot B: writes its own build to slot A, without a feed" run B <<< "$update"
+check "slot B: writes its own build to slot A, without a feed" run B <<< "rauc install"
 check "slot A: starts with layer two" has A two
 
 echo "test-slot-layers: all $checks checks passed"

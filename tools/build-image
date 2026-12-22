@@ -32,6 +32,8 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
     || { echo "$layer is not an assemble-layer output" >&2; exit 2; }
   [[ $(jq -r .steamos_build_id "$layer/layer.json") == "$(source "$release" && echo "$BUILD_ID")" ]] \
     || { echo "the layer is not for release $1" >&2; exit 2; }
+  [[ $(jq -r .layout "$layer/layer.json") == "$(source "$root/layer/files/usr/lib/steamos-aurora/layer.conf" && echo "$LAYER_LAYOUT")" ]] \
+    || { echo "the layer has another slot layout than layer.conf" >&2; exit 2; }
   mkdir -p "$out"
   export STEAMOS_AURORA_IN_NAMESPACE=1
   exec unshare --map-auto --map-root-user --mount --pid --fork --kill-child "$0" "$@"
@@ -107,7 +109,7 @@ install -Dm755 -t "$lib" "$root/firstboot/firstboot" "$root/firstboot/install-st
 install -Dm644 "$root/lib/valve-bundle.sh" "$lib/valve-bundle.sh"
 install -Dm644 "$root/firstboot/partitions.conf" "$lib/partitions.conf"
 install -Dm644 -t "$sysroot/usr/share/steamos-aurora" "$root/layer/files/usr/share/steamos-aurora/macos-keyboards"
-install -Dm644 "$layer/layer-key.pub" "$lib/layer-key.pub"
+install -Dm644 -t "$lib" "$layer/layer-key.pub" "$root/layer/files/usr/lib/steamos-aurora/layer.conf"
 install -Dm644 -t "$lib/initrd" "$root"/firstboot/initrd/*.service "$root"/firstboot/initrd/*.mount
 install -Dm755 -t "$lib/initrd" "$root/firstboot/initrd/steamos-firstboot-root"
 install -Dm644 -t "$sysroot/usr/lib/systemd/system" "$root"/firstboot/units/*

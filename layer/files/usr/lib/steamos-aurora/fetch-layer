@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Print the folder of the Aurora layer for the SteamOS build that an update
+# installs, checked: the running slot's if the build is the same, otherwise
+# Aurora's, downloaded. Both of the update's handlers run it. pre-install.sh
+# does before the other slot is written, so that an update without a layer
+# leaves the slot alone; post-install.sh then finds the same download.
+#
+# usage: fetch-layer BUILD
+set -euo pipefail
+fail() { echo "steamos-aurora fetch-layer: $*" >&2; exit 1; }
+here=/usr/lib/steamos-aurora
+source "$here/layer.conf"
+build=$1
+downloaded=/run/steamos-aurora/update-layer
+url=$LAYER_URL/$build
+
+usable() { # LAYER_DIR
+  [[ $(jq -r .steamos_build_id "$1/layer.json" 2> /dev/null) == "$build" ]] && "$here/slot-setup" --check "$1" "$build"
+}
+for layer in /var/boot/steamos-aurora/layer "$downloaded"; do
+  if usable "$layer"; then echo "$layer"; exit; fi
+done
+
+rm -rf -- "$downloaded"
+mkdir -p "$downloaded"
+trap 'rm -rf -- "$downloaded"' EXIT
+download() { # FILE
+  local status
+  status=$(curl -sSfL --proto '=https' -w '%{http_code}' -o "$downloaded/$1" "$url/$1" 2> "$downloaded/curl.txt") && return
+  [[ $1 != layer.json || $status != 404 ]] || fail "no Aurora layer for SteamOS $build at $url"
+  fail "the download of $url/$1 failed ($(< "$downloaded/curl.txt"))"
+}
+download layer.json
+download layer.json.sig
+archive=$(jq -er .archive "$downloaded/layer.json")
+[[ $archive == "${archive##*/}" ]] || fail "the layer manifest names a path: $archive"
+download "$archive"
+"$here/slot-setup" --check "$downloaded" "$build"
+trap - EXIT
+echo "$downloaded"
