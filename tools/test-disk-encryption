@@ -271,6 +271,53 @@ lacks "$work/first/keymap" 'é' 'é' 1
 mkdir "$work/typed"
 cp "$work/asked" "$work/typed/first"
 modifiers "$work/asked" || fail "disk-password: a modifier can stay pressed"
+# The stand-in for dialog hands on every character, the real one doesn't.
+[[ $(grep -c "Choose the password .* It can have .*, but no keys such as Tab, the arrows or Ctrl\." "$work/prompts") == 5 ]] \
+  || fail "a question for a new password does not name the keys that can't be part of it: $(cat "$work/prompts")"
+mkdir "$work/real"
+ln -s "$dialog" "$work/real/dialog"
+PATH=$work/real:$PATH python3 -I - "$work/lib/disk-password" "$work" <<'PY' || fail "docs/design.md and PASSWORD_KEYS don't fit the real dialog"
+import fcntl, os, pty, re, select, signal, struct, sys, tempfile, termios
+script, work = sys.argv[1:]
+def saved(key):
+    """The password after ab, KEY and cd at the first boot, or None if it is refused."""
+    signal.alarm(60)  # for a dialog that goes on asking
+    keys = tempfile.mkdtemp(dir=work)
+    child, console = pty.fork()
+    if not child:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('4H', 25, 80, 0, 0))
+        os.environ['TERM'] = 'linux'
+        os.execv(script, [script, keys, 'German'])
+    shown = b''
+    def wait(*words):
+        nonlocal shown
+        while True:
+            screen = re.sub(rb'\x1b\[[0-9;]*m|[\x0e\x0f]', b'', shown)
+            for word in words:
+                if word in screen:
+                    shown = b''
+                    return word
+            if not select.select([console], [], [], 20)[0]:
+                sys.exit(f'no {words} on the screen after {key}: {screen}')
+            shown += os.read(console, 65536)
+    def type_it():
+        os.write(console, b'ab')
+        wait(b'*')
+        os.write(console, key + b'cd\r')
+    wait(b'Choose')
+    type_it()
+    if wait(b'again', b'lost') == b'again':
+        type_it()
+        wait(b'wrote')
+        os.write(console, b'\t\r')
+        os.waitpid(child, 0)
+        return open(f'{keys}/password', 'rb').read()
+    os.close(console)
+    os.waitpid(child, 0)
+for name, key, expected in (('Tab', b'\t', b'ab'), ('the left arrow key', b'\x1b[D', b'acdb'), ('Ctrl+Space', b'\0', b'abcd'), ('Ctrl+A', b'\x01', None)):
+    if (got := saved(key)) != expected:
+        sys.exit(f'with {name} between ab and cd the first boot saves {got}, not {expected}')
+PY
 [[ $(grep -c -- --passwordbox "$work/prompts") == 7 && $(grep -c 'Keyboard layout: German 0 0$' "$work/prompts") == 7 ]] \
   || fail "a question for a password does not name the layout: $(cat "$work/prompts")"
 [[ $(grep -o -e "can't be empty" -e "an arrow key" -e "too long" -e "passwords differ" "$work/prompts" | xargs -d '\n') == "can't be empty an arrow key too long passwords differ" ]] \
@@ -711,7 +758,7 @@ done
 # One that the prompt at the start can't type, with its layout and characters.
 refuses() { # PASSWORD LAYOUT CHARACTERS
   if change "$password" "$1" "$1" 2> "$work/said"; then fail "changed to $1, which the $2 layout can't type"; fi
-  grep -q "you type the password with the $2 keyboard layout" "$work/said" && grep -qF "The $2 keyboard layout has no key for \"$3\"" "$work/said" \
+  grep -q "you type the new password with the $2 keyboard layout\. It can have .*, but no keys such as Tab, the arrows or Ctrl\." "$work/said" && grep -qF "The $2 keyboard layout has no key for \"$3\"" "$work/said" \
     || fail "a password the $2 layout can't type: $(< "$work/said")"
 }
 before=$(sha256sum "${containers[@]}")
