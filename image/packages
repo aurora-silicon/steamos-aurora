@@ -7,7 +7,7 @@ aurora-boot
 aurora-firmware
 aura
 uboot-aurora
-asahi-scripts
+update-aura
 grub
 mkinitcpio
 iw

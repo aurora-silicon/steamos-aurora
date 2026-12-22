@@ -5,9 +5,11 @@ Description=Merge the Aurora layer into SteamOS's /usr before it starts
 DefaultDependencies=no
 After=sysroot-var.mount steamos-etc-overlay.service
 Requires=sysroot-var.mount
-Before=initrd-fs.target
+Before=initrd-fs.target initrd-cleanup.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/systemd-sysext merge --root=/sysroot
+# merge succeeds when no extension fits the release.
+ExecStart=/usr/bin/test -e /sysroot/usr/lib/extension-release.d/extension-release.steamos-aurora
