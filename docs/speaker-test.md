@@ -16,9 +16,24 @@ systemd.unit=multi-user.target systemd.mask=speakerguardd-v2.service systemd.mas
 
 The first boot stops if it cannot use the file. Every slot that is set up later gets the arguments too, so the file stays there until the end of the test. Where SteamOS is already installed, the file changes nothing by itself: there, also add the line to the end of the arguments after `linux /aurora/vmlinuz` in `/efi/EFI/steamos/grub.cfg`, and restart.
 
-`multi-user.target` starts neither Game Mode nor Steam, and stays until the test is over. Log in on the console as `steamos`, which has no password yet. `cat /proc/cmdline` must end with that line; otherwise turn the Mac off. As root, make the rest last:
+**An installed SteamOS without the speakers yet** gets them with an update, and the layer that is running does that update. If `grep steamos-cmdline /usr/lib/steamos-aurora/slot-setup` prints nothing, that layer ignores the file: the new slot would start Game Mode without the arguments. So before that update, as root:
 
 ```
+systemctl mask speakerguardd-v2.service aurora-speaker-upgrade.service
+```
+
+systemd says that it does not know them yet; the update keeps the masks. Install the update, but do not restart. First add the line to the new slot as well:
+
+```
+mount /dev/disk/by-partsets/other/efi /mnt
+```
+
+There it goes to the end of the arguments after `linux /aurora/vmlinuz` in `/mnt/EFI/steamos/grub.cfg`. Then `umount /mnt`, and restart.
+
+`multi-user.target` starts neither Game Mode nor Steam, and stays until the test is over. Log in on the console as `steamos`, which has no password yet. `cat /proc/cmdline` must end with that line; otherwise turn the Mac off. As root, make the rest last. Always stop the two before masking them: a mask does not stop a service that runs.
+
+```
+systemctl stop speakerguardd-v2.service aurora-speaker-upgrade.service
 systemctl mask speakerguardd-v2.service aurora-speaker-upgrade.service
 systemctl --global mask pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service speakerguardd-v2-session.service
 ```
@@ -42,6 +57,7 @@ systemctl start aurora-speaker-upgrade.service
 - `systemctl is-active speakerguardd-v2.service` says `active`, or the journal says why this Mac's speakers are refused. Then `ls /run/speakerguardd-graph/pipewire` finds nothing and the test ends here.
 - The speakers' PCM is closed: `cat /proc/asound/Apple*/pcm1p/sub0/status` says `closed`. Look again after each of the following.
 - After `systemctl kill --kill-whom=main -s KILL speakerguardd-v2.service` it is active again within seconds, and `ls /run/speakerguardd-graph/pipewire` still finds the graph.
+- After `systemctl stop speakerguardd-v2.service` the graph goes within a minute. After `systemctl start speakerguardd-v2.service` it is back.
 - When it cannot start again, the graph goes within three minutes, and `systemctl is-failed steamos-aurora-speakers-off.service` does not say `failed`:
 
   ```
@@ -50,7 +66,11 @@ systemctl start aurora-speaker-upgrade.service
   systemctl daemon-reload; systemctl restart speakerguardd-v2.service
   ```
 
-  Without that file, after `systemctl daemon-reload` and `systemctl restart speakerguardd-v2.service`, the graph is back.
+  Without that file the graph is back after this. systemd counts the failed starts of the last two minutes, and refuses another one until they are forgotten:
+
+  ```
+  systemctl daemon-reload; systemctl reset-failed speakerguardd-v2.service; systemctl restart speakerguardd-v2.service
+  ```
 
 ## 3. With PipeWire, the amplifiers not connected
 
@@ -76,9 +96,10 @@ Only with the go-ahead of whoever is responsible for that Mac. From here on ever
 
 These steps leave a Mac whose speakers stay silent. The order matters: masking a service does not stop one that runs, and Game Mode must not start before that is certain.
 
-1. As root, mask everything of step 1 again, and restart:
+1. As root, stop the two services, mask everything of step 1 again, and restart:
 
    ```
+   systemctl stop speakerguardd-v2.service aurora-speaker-upgrade.service
    systemctl mask speakerguardd-v2.service aurora-speaker-upgrade.service
    systemctl --global mask pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service speakerguardd-v2-session.service
    systemctl reboot
@@ -87,4 +108,4 @@ These steps leave a Mac whose speakers stay silent. The order matters: masking a
 2. See that nothing is left. `pgrep -a pipewire` and `pgrep -af speakerguardd` print nothing, `systemctl is-active speakerguardd-v2.service` says `inactive`, `ls /run/speakerguardd-graph/pipewire` finds nothing, and the speakers' PCM is closed.
 3. Only then take the arguments out. Delete `systemd.unit=multi-user.target` from `/efi/EFI/steamos/grub.cfg`: removing the file on the ESP does not change a slot that is already set up. Leave the two `systemd.mask=` in `/esp/aurora/steamos-cmdline` if the Mac has to stay silent, so that a new installation does too; otherwise remove the file. Restart. Game Mode starts, without any sound.
 
-**PipeWire again needs its own go-ahead** from whoever is responsible for that Mac. With PipeWire's units unmasked, and `speakerguardd-v2-session.service` still masked, the built-in speakers stay silent, but Steam and every other program can play through HDMI and DisplayPort, the headphone jack, USB and Bluetooth, at the volume saved for each. **An update of SteamOS does the same:** it keeps the two services masked, but not PipeWire's units (`/etc/systemd/user` is not on SteamOS's list of files to keep). So mask those again before Game Mode starts in the new slot: with `systemd.unit=multi-user.target` in `/esp/aurora/steamos-cmdline` before the update, it does not start by itself.
+**PipeWire again needs its own go-ahead** from whoever is responsible for that Mac. With PipeWire's units unmasked, and `speakerguardd-v2-session.service` still masked, the built-in speakers stay silent, but Steam and every other program can play through HDMI and DisplayPort, the headphone jack, USB and Bluetooth, at the volume saved for each. **An update of SteamOS does the same:** it keeps the two services masked, but not PipeWire's units (`/etc/systemd/user` is not on SteamOS's list of files to keep). So mask those again before Game Mode starts in the new slot: with `systemd.unit=multi-user.target` in `/esp/aurora/steamos-cmdline` before the update, it does not start by itself. That needs a running layer that knows the file (step 1).

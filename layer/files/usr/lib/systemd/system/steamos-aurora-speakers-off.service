@@ -1,9 +1,9 @@
 [Unit]
 Description=Remove the speakers when speakerguardd v2 does not protect them
 # After each start of speakerguardd v2, whether it runs, was refused or never
-# got that far, at each of its ends (speakerguardd-v2.service.d and
-# speakerguardd-v2-sleep.service.d/50-steamos-aurora.conf), and when the speakers
-# are linked or dropped (steamos-aurora-speakers-off.path). It has no condition:
+# got that far, and at each of its ends (50-steamos-aurora.conf in the folders of
+# its units, steamos-aurora-speakers-end.service), and when the speakers are
+# linked or dropped (steamos-aurora-speakers-off.path). It has no condition:
 # only the script can tell whether PipeWire may still have the speakers.
 # As in speakerguardd-v2.service: without the default dependencies
 # multi-user.target does not wait for this, nor for the supervisor before it.
@@ -13,6 +13,8 @@ Conflicts=shutdown.target
 Before=shutdown.target
 # Each crash of the supervisor calls this.
 StartLimitIntervalSec=0
+# As in steamos-aurora-speakers-off.path.
+IgnoreOnIsolate=yes
 
 [Service]
 Type=oneshot

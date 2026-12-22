@@ -11,7 +11,7 @@
 #
 # usage: speakers-off       wait for how the supervisor's start ends, then decide
 #        speakers-off now   decide at once: that run was killed or timed out
-#        speakers-off ended  the supervisor's unit has ended: have it looked at
+#        speakers-off ended  the supervisor has ended: have it looked at
 set -uo pipefail
 graph=/run/speakerguardd-graph
 unit=speakerguardd-v2.service
@@ -23,12 +23,20 @@ blocked=/run/steamos-aurora-speakers-off
 linked=/run/steamos-aurora-speakers-linked
 # steamos-aurora-speakers-off.path starts this script while it exists.
 ended=/run/steamos-aurora-supervisor-ended
+# speakerguardd makes it before the Mac sleeps, and removes it afterwards.
+hold=/run/speakerguardd-sleep/hold
 
 if [[ ${1:-} == ended ]]; then
-  # Stopped on request, by root or by speakerguardd before the Mac sleeps, it
-  # leaves the speakers listed. systemd then has a job of that kind for it. Every
-  # other end counts, and so does one that systemd says nothing about.
-  [[ $(timeout -k 2 10 systemctl list-jobs --no-legend "$unit") != *" stop "* ]] || exit 0
+  # Before a sleep speakerguardd unlinks the speakers and stops the supervisor
+  # itself, and starts it again afterwards. After a wake that was killed its
+  # file is still there, so its unit has to be at work as well. Every other end
+  # counts, also a stop on request, and one that systemd says nothing about.
+  if [[ -e $hold ]]; then
+    case $(timeout -k 2 10 systemctl show -P ActiveState speakerguardd-v2-sleep.service) in
+      activating | active | deactivating) exit 0 ;;
+    esac
+  fi
+  [[ $(timeout -k 2 10 systemctl is-system-running) != stopping ]] || exit 0
   : > "$ended"
   exit
 fi
@@ -98,6 +106,8 @@ echo "$unit is $state: removing the speakers from the session"
 : > "$blocked" || fail "cannot block speakerguardd's units"
 # Longer than systemd waits before it kills them.
 timeout -k 5 100 systemctl stop "${units[@]}"
+# That end was this script's doing. One that is still to come leaves its own mark.
+rm -f -- "$ended"
 stopped || fail "speakerguardd's units were not seen to stop"
 # From here on a PipeWire that starts has no speakers.
 rm -f -- /run/speakerguardd-graph/pipewire/*.conf
