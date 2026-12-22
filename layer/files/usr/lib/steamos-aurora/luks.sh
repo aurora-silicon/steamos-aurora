@@ -81,6 +81,21 @@ luks_whole() {
   luks_has_slot "$1" "$LUKS_RECOVERY_SLOT"
 }
 
+# What the prompt at each start can't take in a new PASSWORD, as a sentence, or
+# nothing. systemd-ask-password loses control characters: before systemd 259
+# some of them, since then all, so an update could lock an owner out. Of a
+# password over 2047 bytes it hands on nothing. The limit is that of
+# cryptsetup's own prompt, for whoever opens the disk with another system.
+# usage: password_flaw PASSWORD
+password_flaw() {
+  local LC_ALL=C.UTF-8
+  if [[ $1 == *[[:cntrl:]]* ]]; then
+    echo "The password has a character from Tab, an arrow key or Ctrl, which would be lost when SteamOS starts."
+  elif LC_ALL=C; (( ${#1} > 512 )); then
+    echo "The password is too long: it can have 512 bytes."
+  fi
+}
+
 # Put the saved KEYMAP on CONSOLE with everything it says and nothing from
 # before: a file without combinations for its dead keys would leave the ones the
 # console had. The password is chosen and asked for with this one command, so
