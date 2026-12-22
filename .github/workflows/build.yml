@@ -68,15 +68,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # With this branch's rule and check: all steps pass.
-          - kit: rule
-            files: kit/start kit/checks
-          # As it was built, without either: the update has to fail.
+          # This branch's: all steps pass.
+          - kit: this-branch
+            files: kit/test-disk kit/start kit/checks
+          # Without the rule and the check for it: the update has to fail.
+          - kit: no-rule
+            files: kit/test-disk
+          # The check has to find that the rule is missing.
+          - kit: check-only
+            files: kit/test-disk kit/checks
+          # As it was built: udevadm does nothing, and kit-boot has to say so.
           - kit: as-built
             files: ''
-          # The check alone: it has to find that the rule is missing.
-          - kit: check-only
-            files: kit/checks
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -97,7 +100,7 @@ jobs:
           ( cd "$WORK/kit" && sha256sum --strict -c --quiet SHA256SUMS )
           mkdir "$WORK/files"
           zstd -dcf "$WORK/kit/initramfs.img" | sudo bsdtar -C "$WORK/files" -xf -
-          for file in kit/start kit/checks; do
+          for file in kit/test-disk kit/start kit/checks; do
             if sudo cmp -s "$WORK/files/$file" "$file"; then echo "$file is the same: nothing to test"; exit 1; fi
           done
           if [[ -n $FILES ]]; then
@@ -135,8 +138,9 @@ jobs:
           steps=$WORK/kit-boot/steps.txt
           sudo cat "$steps"
           case $KIT in
-            rule) [[ $BOOT == success ]] ;;
-            as-built) sudo grep -E '^2\. A: checks +PASS$' "$steps"; sudo grep -E '^3\. A: update +FAIL' "$steps" ;;
+            this-branch) [[ $BOOT == success ]] ;;
+            as-built) [[ $BOOT == failure ]]; sudo grep -a 'Running in chroot, ignoring' "$WORK/kit-boot/console.log" ;;
+            no-rule) sudo grep -E '^2\. A: checks +PASS$' "$steps"; sudo grep -E '^3\. A: update +FAIL' "$steps" ;;
             check-only) sudo grep -E "^2\. A: checks +FAIL: udev does not know sd[a-z]1 as the system's$" "$steps"
               sudo grep -E "Steam's rule for USB drives started for sd" "$steps" ;;
           esac
