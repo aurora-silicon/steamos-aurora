@@ -19,6 +19,14 @@ import time
 import uuid
 from pathlib import Path
 
+# Its mounts stay its own: on a shared one, a copy of /dev stays behind below
+# each root that is closed.
+if 'OUTSIDE' not in os.environ:
+    os.environ['OUTSIDE'] = os.readlink('/proc/self/ns/mnt')
+    os.execvp('unshare', ['unshare', '--mount', '--propagation', 'private', sys.executable, __file__, *sys.argv[1:]])
+if os.readlink('/proc/self/ns/mnt') == os.environ['OUTSIDE']:
+    raise SystemExit('test-encrypted-install: no mount namespace of its own')
+
 bundle, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 image = json.loads((bundle / 'image.json').read_text())
 disk = work / 'disk.img'
@@ -51,6 +59,16 @@ def output(*command, **options):
 
 def shell(script, *arguments, **options):
     return run('bash', '-euo', 'pipefail', '-c', script, '_', *arguments, **options)
+
+
+def remove_tree(path):
+    """Never through a mount: /dev is mounted in each root."""
+    mounted = [line.split()[4] for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+    below = [m for m in mounted if Path(m).is_relative_to(path.resolve())]
+    if below:
+        raise SystemExit(f'test-encrypted-install: still mounted: {below}')
+    if path.exists():
+        shutil.rmtree(path)
 
 
 class Console:
@@ -159,7 +177,7 @@ def new_run():
         run('dmsetup', 'remove', '--retry', '--noudevsync', name.name)
     for name in Path('/dev/mapper').glob('luks-*'):
         name.unlink()
-    shutil.rmtree('/dev/disk/by-partsets', ignore_errors=True)
+    remove_tree(Path('/dev/disk/by-partsets'))
     run('mount', '-t', 'tmpfs', '-o', 'mode=755', 'tmpfs', directory)
     for name in ('systemd/resolve', 'lock', 'udev'):
         (directory / name).mkdir(parents=True)
@@ -292,7 +310,7 @@ class Slot:
         check(f'steamos.efi=PARTUUID={self.efi}' in cmdline, f'slot {letter} boots its own efi partition')
         # Unpacked with the first-boot system's mkinitcpio, run with nothing else.
         initramfs = work / 'initramfs'
-        shutil.rmtree(initramfs, ignore_errors=True)
+        remove_tree(initramfs)
         initramfs.mkdir()
         tools = System(firstboot_root, work / 'run')
         for name, target in (('initramfs', 'mnt'),):
