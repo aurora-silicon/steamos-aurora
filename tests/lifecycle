@@ -265,7 +265,7 @@ refused first
 
 # SteamOS says that a start worked only some seconds after it. One that is cut off
 # before counts as failed, and three of those in a row are another test.
-confirmed='for _ in $(seq 120); do grep -q ^tries= /efi/EFI/steamos/grubenv || break; sleep 1; done'
+confirmed='for _ in $(seq 120); do env=$(< /efi/EFI/steamos/grubenv) && [[ -n $env && $env != *tries=* ]] && break; sleep 1; done'
 # An update that ends with the power going, at one of kit/slot-cut's moments.
 cut_off() { # NAME MOMENT
   local killer

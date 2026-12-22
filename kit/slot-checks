@@ -65,7 +65,7 @@ mkdir -p "$out"
   # SteamOS marks the start as good, and the layer then clears what the slot's
   # GRUB counted: after three starts without that, the other slot starts.
   for _ in $(seq 120); do
-    env=$(< /efi/EFI/steamos/grubenv) && [[ $env != *tries=* ]] && echo "start: confirmed" && break
+    env=$(< /efi/EFI/steamos/grubenv) && [[ -n $env && $env != *tries=* ]] && echo "start: confirmed" && break
     sleep 1
   done
   # SteamOS writes its boot configuration there. (Opening it mounts it.)
