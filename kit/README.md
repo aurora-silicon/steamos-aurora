@@ -64,6 +64,8 @@ Once the serial device is back, start the kit:
 
 `load` refuses to start on any other aura: an older one may hand the kernel over in a way it does not know, and newer ones leave starting Linux to the second stage. It checks the kit against its `SHA256SUMS` and hands it to the proxy client's own `tools/linux.py`, with more memory for the initramfs than that takes by default. After `--` it passes `--tty=DEVICE` on to `tools/linux.py`, and refuses its other options, which could replace the kit's arguments. Use no other loader: the device tree has to be changed first, as above, and without all of `cmdline` the kit stops.
 
+[tests/kit-load](../tests/kit-load) does the same with this client and a kit you name, without a Mac: it only keeps a list of what `load` would write where, and checks it. Try that before you take a new kit to a Mac.
+
 Do both without a break. An aura that waits with no computer talking to it restarts the Mac after 178 seconds, and that goes for this one too, until `load` talks to it.
 
 An aura installed as Stage 1 looks for its next stage on the internal SSD, so its own log, which `chainload.py` prints, has lines that start with `nvme:`. `nvme: ANS powered off` must come before `Running proxy...`. If any such line comes later, or anywhere while `load` runs, stop.

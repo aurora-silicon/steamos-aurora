@@ -313,6 +313,19 @@ jobs:
           path: ${{ runner.temp }}/silence
           if-no-files-found: ignore
           retention-days: 14
+      # The version whose client kit/README.md says to use, which the kit has too.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: always()
+        with:
+          repository: aurora-silicon/aura
+          ref: 0941b16483614897eaa40525ea19d15421e9be48 # v1.0.0b23.1
+          path: aura
+          persist-credentials: false
+      - name: What load sends to a Mac
+        if: always()
+        run: |
+          sudo apt-get install -y -q python3-serial python3-construct > /dev/null
+          tests/kit-load aura/proxyclient "$WORK/kit"
       - name: Every step of a reinstall, and the slots' GRUB
         if: always()
         run: |
