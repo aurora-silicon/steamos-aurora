@@ -122,7 +122,7 @@ gpu=$(ls /dev/dri 2>/dev/null | tr '\n' ' ')
 installed=0
 if (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdline; then
   echo
-  if /usr/lib/steamos-aurora/keyboard "$espdir" && /usr/lib/steamos-aurora/network \
+  if /usr/lib/steamos-aurora/keyboard "$espdir" && /usr/lib/steamos-aurora/network "$espdir" \
     && /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk"; then
     installed=1
   else

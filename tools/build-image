@@ -99,7 +99,7 @@ pacman --root "$sysroot" --dbpath "$sysroot/var/lib/pacman" --config "$root/imag
 # slot setup it shares with the Aurora layer, which trusts the layer's key.
 lib=$sysroot/usr/lib/steamos-aurora
 install -Dm755 -t "$lib" "$root/firstboot/firstboot" "$root/firstboot/install-steamos" "$root/firstboot/network" \
-  "$root/firstboot/keyboard" "$root/firstboot/mac-settings" \
+  "$root/firstboot/keyboard" "$root/firstboot/mac-settings" "$root/firstboot/macos-wifi" \
   "$root/layer/files/usr/lib/steamos-aurora/slot-setup" "$root/layer/files/usr/lib/steamos-aurora/keyboard-setup"
 install -Dm644 "$root/lib/valve-bundle.sh" "$lib/valve-bundle.sh"
 install -Dm644 "$root/firstboot/partitions.conf" "$lib/partitions.conf"
@@ -121,7 +121,8 @@ echo steamos-installer > "$sysroot/etc/hostname"
 # locale on the console.
 install -Dm644 "$root/firstboot/00-steamos-installer.preset" "$sysroot/etc/systemd/system-preset/00-steamos-installer.preset"
 chroot "$sysroot" systemctl preset-all
-chroot "$sysroot" systemctl mask first-boot.service systemd-firstboot.service
+# Nor macOS's Wi-Fi networks without the owner's choice: network reads that.
+chroot "$sysroot" systemctl mask first-boot.service systemd-firstboot.service aurora-wifisync.service
 chroot "$sysroot" systemctl set-default multi-user.target
 install -Dm644 "$root/firstboot/mkinitcpio.conf" "$sysroot/etc/steamos-aurora/mkinitcpio.conf"
 mkdir -p "$sysroot/boot/efi/EFI/BOOT" "$sysroot/boot/grub"

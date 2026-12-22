@@ -11,6 +11,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
 - `tools/test-mac-settings`: check which computer name and time zone the first boot gives SteamOS.
+- `tools/test-macos-wifi`: check the Wi-Fi networks from macOS that the first boot gives iwd.
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
 - `tools/assemble-payload INSTALLER BUNDLE DIR`: turn the bundle into the installer payload with the installer's own assembler.
 - `tools/macos-developer-build INSTALLER PAYLOAD_DIR DIR`: on macOS, build an ad-hoc developer installer that trusts a throwaway test key and installs the local payload.
@@ -33,6 +34,6 @@ tools/vm-test OUT/image/bundle QEMU_EFI.fd OUT/vm
 1. On Linux: build the image as above, then `tools/assemble-payload ~/aurora-installer OUT/image/bundle OUT/payload`. The installer checkout must be on a revision that knows `steamos-gamemode` (aurora-installer#224).
 2. Copy `OUT/payload` and this repository to the Mac's macOS.
 3. In macOS, with Xcode and `brew install openssl@3`: `PATH="/opt/homebrew/opt/openssl@3/bin:$PATH" tools/macos-developer-build ~/aurora-installer ~/payload ~/steamos-dev`, then install the `.pkg` it prints.
-4. Run Aurora Installer, choose Aurora SteamOS and install. After the reboot into Linux, the first boot checks the Mac, asks for a Wi-Fi network if there is no wired one, downloads SteamOS from Valve and installs it, then restarts into SteamOS. It writes `aurora/steamos-firstboot-report.txt` to the ESP either way; macOS can read it with `diskutil mount` on the ESP.
+4. Run Aurora Installer, choose Aurora SteamOS and install. After the reboot into Linux, the first boot checks the Mac, asks for a Wi-Fi network if there is no wired one and none from macOS gets it online, downloads SteamOS from Valve and installs it, then restarts into SteamOS. It writes `aurora/steamos-firstboot-report.txt` to the ESP either way; macOS can read it with `diskutil mount` on the ESP.
 
 Build roots are owned by the account's subordinate IDs; remove them with `unshare --map-auto --map-root-user rm -r -- DIR`.

@@ -12,6 +12,8 @@ grub
 mkinitcpio
 iw
 iwd
+# macOS's saved Wi-Fi networks, from the Mac's NVRAM.
+aurora-wifisync
 # The console menus (Wi-Fi, keyboard layout) and the layouts' names.
 dialog
 xkeyboard-config

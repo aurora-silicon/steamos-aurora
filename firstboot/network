@@ -2,9 +2,14 @@
 # SPDX-License-Identifier: MIT
 # Bring the first-boot system online for the download from Valve: a wired
 # link (USB Ethernet) through systemd-networkd at once, otherwise Wi-Fi
-# through iwd, chosen from a menu with the arrow keys. Only a passphrase is
-# typed, with the keyboard layout firstboot set.
+# through iwd: a network macOS saved, if the owner chose to bring those along
+# (macos_wireless=1 in the Aurora installer's omarchy/install.conf), or one
+# chosen from a menu with the arrow keys. Only a passphrase is typed, with the
+# keyboard layout firstboot set.
+#
+# usage: network [ESP_MOUNT]
 set -uo pipefail
+esp=${1:-}
 
 online() { /usr/lib/systemd/systemd-networkd-wait-online --any --ipv4 --timeout="$1" > /dev/null 2>&1; }
 # Any answer from Valve's image host, or the mirror install-steamos will use,
@@ -34,6 +39,30 @@ settle() {
   dialog --backtitle "Install SteamOS" --infobox "Looking for Wi-Fi networks…" 3 40 > /dev/tty
   for _ in {1..60}; do scanning || return 0; sleep 0.5; done
 }
+
+# macOS's networks come from the Mac's NVRAM and stay in RAM, like everything
+# this system writes. iwd joins one in range by itself, after its next scan.
+# When none gets online they go again, so the menu asks for each password as
+# usual.
+if [[ -n $esp ]] && grep -qx 'macos_wireless=1' "$esp/omarchy/install.conf"; then
+  profiles=$(mktemp -d /run/steamos-firstboot/macos-wifi.XXXXXX)
+  udevadm wait --timeout=10 /dev/mtd/by-name/nvram 2> /dev/null
+  aurora-wifisync sync --config "$profiles/networks" --state "$profiles/state" > /dev/null 2>&1
+  count=$(/usr/lib/steamos-aurora/macos-wifi "$profiles/networks" /var/lib/iwd)
+  rm -rf -- "$profiles"
+  echo "network: ${count:-0} Wi-Fi network(s) from macOS"
+  if (( ${count:-0} )); then
+    dialog --backtitle "Install SteamOS" --infobox "Joining a Wi-Fi network from macOS…" 3 44 > /dev/tty
+    busctl call net.connman.iwd "$station" net.connman.iwd.Station Scan > /dev/null 2>&1
+    if online 45 && reachable; then
+      clear > /dev/tty
+      echo "network: online on a Wi-Fi network from macOS"
+      exit 0
+    fi
+    echo "network: no Wi-Fi network from macOS got online"
+    rm -f -- /var/lib/iwd/*.psk /var/lib/iwd/*.open
+  fi
+fi
 
 settle
 while :; do
