@@ -13,8 +13,9 @@ mount --bind "$tree" "$tree"
 mkdir -p "$tree"/{dev,proc,sys,run,oldroot}
 # Before that it sets the file systems read-only, /run/initramfs among them, and
 # a remount is for all of a file system's mounts. Here only the kit's own: its
-# system, and what is on the test disk.
-findmnt -rnuo TARGET,SOURCE,FSTYPE | tac | while read -r target source type; do
+# system, and what is on the test disk. The last first (sed): tac would need a
+# file in /tmp, and nothing can be written there any more.
+findmnt -rnuo TARGET,SOURCE,FSTYPE | sed '1!G;h;$!d' | while read -r target source type; do
   [[ $type == overlay || $source == /dev/loop* ]] || continue
   mount --options-source disable -o remount,ro "$target" || echo "kit-boot: $target stays as it is"
   case $target in /|/usr|/run/initramfs*) ;; *) umount "$target" || : ;; esac
