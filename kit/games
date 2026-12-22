@@ -16,7 +16,8 @@ for log in "$home"/steam-*.log; do [[ -e $log ]] && { echo "-- $log"; grep -aiE 
 echo "== crashes"
 coredumpctl --no-pager --no-legend list 2>&1 | tail -n 20
 echo "== GPU"
-if dmesg | grep -iE '(asahi|agx|gpu).*(fault|timeout|hang|crash)'; then
+messages=$(dmesg) && [[ -n $messages ]] || { echo "the kernel's messages could not be read"; exit 1; }
+if grep -iE '(asahi|agx|gpu).*(fault|timeout|hang|crash)' <<< "$messages"; then
   echo "the GPU driver reported a fault while the games ran"
   exit 1
 fi

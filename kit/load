@@ -22,6 +22,7 @@ AURADEVICE names the serial device, as for every proxy tool. When another aura
 runs on the Mac, this says so, and how to start the kit's in its place.
 """
 import hashlib
+import mmap
 import re
 import runpy
 import sys
@@ -36,6 +37,44 @@ LIMIT = 2048    # COMMAND_LINE_SIZE of arm64's Linux, its last byte included
 # would replace the kit's arguments, and --u-boot start another program first.
 OPTIONS = r'--tty=\S+'
 VERSION = re.compile(rb'##aura_ver##([!-~]+)\0')
+FIRMWARE = b'kit/firmware.cpio'
+
+
+def archived(data):
+    """The files in an uncompressed cpio archive, which must fill all of data."""
+    at = 0
+    while True:
+        if data[at:at + 6] != b'070701':
+            raise ValueError('no file follows')
+        size, length = int(data[at + 54:at + 62], 16), int(data[at + 94:at + 102], 16)
+        name = data[at + 110:at + 110 + length - 1]
+        at += (110 + length + 3 & ~3) + (size + 3 & ~3)
+        if name == b'TRAILER!!!':
+            if data[at:].strip(b'\0'):
+                raise ValueError('something follows')
+            return
+        yield name
+
+
+def firmware_follows(path, digest):
+    """Whether the file is the kit's initramfs with the Mac's Wi-Fi firmware behind
+    it (kit/README.md), and nothing else. What keeps the Mac's storage out of
+    reach is in there, and an archive that follows can replace every file."""
+    if not path.stat().st_size:
+        return False    # which mmap does not take
+    with path.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        kit, hashed, at = hashlib.sha256(), 0, data.find(b'070701')
+        while at >= 0:
+            if at % 4 == 0:
+                kit.update(data[hashed:at])
+                hashed = at
+                if kit.hexdigest() == digest:
+                    try:
+                        return list(archived(data[at:])) == [FIRMWARE]
+                    except ValueError:
+                        return False
+            at = data.find(b'070701', at + 1)
+    return False
 
 
 def main():
@@ -46,16 +85,21 @@ def main():
     if len(arguments) < 3:
         sys.exit(__doc__)
     client, kit, dtb = Path(arguments[0]).resolve(), Path(arguments[1]).resolve(), arguments[2]
-    for line in (kit / 'SHA256SUMS').read_text().splitlines():
-        digest, name = line.split(maxsplit=1)
-        with (kit / name).open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
-                # The Mac's Wi-Fi firmware may follow the initramfs (kit/README.md).
-                if name != 'initramfs.img':
-                    sys.exit(f'load: {name} is not the one SHA256SUMS names')
-                print('load: initramfs.img was changed since the kit was built')
     if not (kit / 'dtbs' / dtb).is_file():
         sys.exit(f'load: no {dtb} in {kit}/dtbs')
+    sums = dict(reversed(line.split(maxsplit=1)) for line in (kit / 'SHA256SUMS').read_text().splitlines())
+    for name in ('vmlinuz', 'initramfs.img', 'cmdline', 'aura.bin', f'dtbs/{dtb}'):
+        if name not in sums:
+            sys.exit(f'load: SHA256SUMS does not name {name}')
+    for name, digest in sums.items():
+        with (kit / name).open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() == digest:
+                continue
+        if name != 'initramfs.img':
+            sys.exit(f'load: {name} is not the one SHA256SUMS names')
+        if not firmware_follows(kit / name, digest):
+            sys.exit("load: initramfs.img is not the kit's, nor the kit's with only the Mac's firmware behind it (README.md)")
+        print("load: the Mac's Wi-Fi firmware is in the kit")
     for argument in arguments[3:]:
         if not re.fullmatch(r'kit\.[a-z]+=\S+', argument):
             sys.exit(f'load: {argument} is not a kit.NAME=VALUE argument')

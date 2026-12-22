@@ -109,6 +109,7 @@ if (( step > 0 )); then
     [[ ${found:-} == A ]] || { echo "FAIL: after this step's update, the disk starts '${found:-}', not A" > "$out/result"; finish "FAIL (${plan[step - 1]})"; }
   fi
 fi
+[[ $starts == [1-9] ]] || finish "STOPPED: how many starts there are could not be read"
 (( step < starts )) || finish "PASS"
 /kit/storage-guard /sys /proc || finish "STOPPED: this Mac's own storage could be reached"
 
@@ -142,15 +143,12 @@ fi
 
 # What the kit adds to the system it starts, all of it in /run: the test disk
 # holds only what an installation does.
-/kit/fill-run /next/run "$expected" "$(argument audio)" || { echo "FAIL: the kit's own files are not in place" > "$out/result"; finish "FAIL (${plan[step]})"; }
+{ /kit/fill-run /next/run "$expected" "$(argument audio)" && { [[ -z $(argument report) ]] || cp -a /kit/run-report/. /next/run/; }; } || { echo "FAIL: the kit's own files are not in place" > "$out/result"; finish "FAIL (${plan[step]})"; }
 printf '%s %s\n' "$expected" "$task" > /next/run/kit-task
 # With kit.report= there may be nobody at the Mac: signs of life, and a first
 # boot that waits for its network and then fails. Without iwd its Wi-Fi menu
 # cannot open either when the network goes away later.
-if [[ -n $(argument report) ]]; then
-  cp -a /kit/run-report/. /next/run/
-  [[ $expected != firstboot ]] || ln -s /dev/null /next/run/systemd/system/iwd.service
-fi
+if [[ -n $(argument report) && $expected == firstboot ]]; then ln -s /dev/null /next/run/systemd/system/iwd.service; fi
 # A test disk on USB is the system's here, as a Mac's own is. The layer marks
 # only that one (80-steamos-aurora-internal-disk.rules): it would mount the ext4
 # partitions of this one for Steam, slot B's var too, and an update could not

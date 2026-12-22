@@ -28,7 +28,7 @@ good() {
 }
 check() {
   local expected=$1 name=$2 output status=0
-  output=$("$root/kit/storage-guard" "$sys" "$proc") || status=$?
+  output=$("$root/kit/storage-guard" "$sys" "$proc" 2>&1) || status=$?
   if [[ $expected == accept && $status == 0 ]] || { [[ $expected != accept && $status == 1 ]] && grep -qF -- "$expected" <<< "$output"; }; then
     echo "ok    $name"
   else
@@ -58,6 +58,7 @@ good; ln -s ../devices/platform/soc/gone/nvme0n1 "$sys/block/nvme0n1"; check "di
 good; echo ' 259 0 1 nvme0n1' >> "$proc/partitions"; check "kernel lists nvme0n1" "a disk only /proc/partitions has"
 good; rm -r "$sys/block"; check "no $sys/block" "no list of disks"
 good; rm "$proc/partitions"; check "no $proc/partitions" "no list of partitions"
+good; rm "$proc/partitions"; mkdir "$proc/partitions"; check "no $proc/partitions" "a list of partitions that cannot be read"
 
 # The kit's own initramfs, from its first program, on this machine. It must stop
 # before the watchdog, and before it touches a module or makes a disk. It then

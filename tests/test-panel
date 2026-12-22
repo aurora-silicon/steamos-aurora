@@ -42,6 +42,7 @@ case $name in
 esac
 SH
 stand_in journalctl <<'SH'
+[[ $CASE != no-journal ]] || exit 1
 case "$*" in
   *--show-cursor*) echo "-- cursor: $(wc -l < "$MAC/log")" ;;
   *--after-cursor*-k*|*-k*--after-cursor*) cat "$MAC/kernel" ;;
@@ -142,6 +143,7 @@ check good sleep 'ok the Mac slept (s2idle) and woke' 'ok after sleep the screen
 check sleep-drops-size sleep 'FAIL the screen ran at 2764x1788@120 before sleep and at 3456x2234@120 after'
 check no-sleep sleep 'FAIL the Mac did not sleep: '
 check no-kind sleep "FAIL this Mac's kernel has no s2idle sleep"
+check no-journal sleep "FAIL gamescope's log could not be read" 'ok the Mac slept (s2idle) and woke'
 check sleep-ends-session sleep 'FAIL Game Mode did not survive sleep'
 if (( bad )); then echo "test-panel: $bad of $number cases failed"; exit 1; fi
 echo "test-panel: all $number cases passed"

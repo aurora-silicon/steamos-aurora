@@ -41,7 +41,7 @@ The RAM disk is compressed and may take at most 60% of the memory. SteamOS's roo
 The Mac needs:
 
 - A screen. A Mac without one of its own needs one connected before the start; without it there is no Game Mode to check.
-- A wired network with DHCP for the 4.5 GB from Valve: the Mac's Ethernet, or a USB adapter with a Realtek, ASIX or Aquantia chip or one that speaks CDC. On a MacBook that takes a second USB-C port, next to the one with the cable that starts the kit. A Thunderbolt cable to another Mac or PC does too, if that one gives out addresses by DHCP and leads to the internet; no Mac has tried that with the kit yet.
+- A wired network with DHCP for the 4.5 GB from Valve: the Mac's Ethernet, or a USB adapter with a Realtek, ASIX or Aquantia chip or one that speaks CDC. On a MacBook that takes a second USB-C port, next to the one with the cable that starts the kit. On a desktop Mac, use a Thunderbolt port for it, and for a USB drive too: the other ports of some of them need firmware from the Mac's own disk, which the kit does not have. A Thunderbolt cable to another Mac or PC does too, if that one gives out addresses by DHCP and leads to the internet; no Mac has tried that with the kit yet.
 - Wi-Fi may do instead, though not with `kit.report=`, but someone has to choose the network at the Mac (type the password as on a Belgian keyboard, the layout this test sets), and it needs the Mac's own Wi-Fi firmware, which is normally on its disk; see below. It has not been tried, least of all with the N1 chip of the newest Macs.
 
 ## Starting it
@@ -74,7 +74,7 @@ These may follow the device tree:
 
 | Argument | Meaning |
 | --- | --- |
-| `kit.report=http://ADDRESS:PORT` | send the report there after each step and at the end, and do not wait for a person; [see below](#with-nobody-at-the-mac) |
+| `kit.report=http://ADDRESS:PORT` | send the report there after each step and at the end, and do not wait for a person; [see below](#with-nobody-at-the-mac). ADDRESS is an IP address, not a name: at the end nothing looks names up |
 | `kit.disk=usb:SERIAL` | use this USB drive instead of RAM. SERIAL is the USB device's: the first line of `udevadm info -a /dev/sdX \| grep 'ATTRS{serial}'`. `lsblk` may show another one, that of the SSD inside |
 | `kit.mirror=http://ADDRESS:PORT` | get SteamOS from a `tools/valve-mirror` on the network; its signature is checked all the same |
 | `kit.stages=install` | end after the first checks in slot A |
@@ -90,6 +90,8 @@ For Wi-Fi and Bluetooth, and a MacBook's trackpad, append the firmware the Auror
 ```
 mkdir kit && cp firmware.cpio kit/ && echo kit/firmware.cpio | cpio -o -H newc -R 0:0 >> initramfs.img
 ```
+
+`load` refuses an `initramfs.img` that was changed in any other way.
 
 With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and so does the end result. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
 

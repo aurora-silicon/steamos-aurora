@@ -25,8 +25,9 @@ stop() {
   sleep infinity
 }
 echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
+arguments=$(< /proc/cmdline) && [[ -n $arguments ]] || stop "the kernel arguments could not be read"
 # As kit/build-kit and kit/load do, whatever started this one.
-[[ " $(< /proc/cmdline)" != *" kit.audio="* ]] || stop "a kit with --audio counts \"0 and muted\" as protection for a Mac's own speakers, which it is not (docs/speaker-test.md)"
+[[ " $arguments" != *" kit.audio="* ]] || stop "a kit with --audio counts \"0 and muted\" as protection for a Mac's own speakers, which it is not (docs/speaker-test.md)"
 /kit/storage-guard /sys /proc || stop "this Mac's own storage could be reached"
 
 # From here a hang restarts the Mac: the watchdog runs until the next program
@@ -50,11 +51,11 @@ mount -t squashfs -o ro,loop /k/system.sqfs /k/system || fatal "the first-boot s
 mount -t overlay -o lowerdir=/k/system,upperdir=/k/rw,workdir=/k/work overlay /k/root || fatal "no overlay"
 new=/k/root
 mkdir -p "$new"/{kit,bundle,oldroot,report}
-for file in /kit/*; do [[ $file == /kit/bundle ]] || cp -r "$file" "$new/kit/"; done
+for file in /kit/*; do [[ $file == /kit/bundle ]] || cp -r "$file" "$new/kit/" || fatal "the kit's own files could not be copied"; done
 ln -s kit/start "$new/shutdown"
 echo "$memory" > "$new/kit/memory"
-mount --bind /kit/bundle "$new/bundle"
-for fs in dev proc sys run; do mount --rbind "/$fs" "$new/$fs"; done
+mount --bind /kit/bundle "$new/bundle" || fatal "the kit's image is not in its system"
+for fs in dev proc sys run; do mount --rbind "/$fs" "$new/$fs" || fatal "the kit's system has no /$fs"; done
 chroot "$new" /kit/test-disk create || {
   echo "AURORA KIT: STOPPED: the test disk could not be made" > "$new/report/summary.txt"
   chroot "$new" /kit/last-report 0-summary &
