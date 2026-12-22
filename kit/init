@@ -16,27 +16,32 @@ exec < /dev/console > /dev/console 2>&1
 set -uo pipefail
 
 # Out of this, the Mac restarts as after any other start: nothing of it changed.
-stop() {
+# There is no network yet. Each reason waits for a time of its own, so that a
+# computer that sees no more than the Mac's restart knows it too (the table in
+# kit/README.md). A watchdog that runs is fed until then.
+feeder=
+stop() { # SECONDS REASON
   echo
-  echo "AURORA KIT: STOPPED: $*"
-  echo "Nothing was started or written. The Mac restarts in 60 seconds."
-  sleep 60
+  echo "AURORA KIT: STOPPED: $2"
+  echo "This Mac is as it was before. It restarts in $1 seconds."
+  sleep "$1"
+  [[ -z $feeder ]] || kill "$feeder"
   echo b > /proc/sysrq-trigger
   sleep infinity
 }
 echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
-arguments=$(< /proc/cmdline) && [[ -n $arguments ]] || stop "the kernel arguments could not be read"
+arguments=$(< /proc/cmdline) && [[ -n $arguments ]] || stop 60 "the kernel arguments could not be read"
 # As kit/build-kit and kit/load do, whatever started this one.
-[[ " $arguments" != *" kit.audio="* ]] || stop "a kit with --audio counts \"0 and muted\" as protection for a Mac's own speakers, which it is not (docs/speaker-test.md)"
-/kit/storage-guard /sys /proc || stop "this Mac's own storage could be reached"
+[[ " $arguments" != *" kit.audio="* ]] || stop 80 "a kit with --audio counts \"0 and muted\" as protection for a Mac's own speakers, which it is not (docs/speaker-test.md)"
+/kit/storage-guard /sys /proc || stop 100 "this Mac's own storage could be reached"
 
 # From here a hang restarts the Mac: the watchdog runs until the next program
-# takes it over, and that one keeps it fed.
-exec {watchdog}> /dev/watchdog || stop "there is no watchdog"
-( while echo >&"$watchdog"; do sleep 5; done ) &
+# takes it over, and that one keeps it fed. A program here that never ends must
+# not keep the Mac: nothing takes nearly as long as 15 minutes.
+exec {watchdog}> /dev/watchdog || stop 120 "there is no watchdog"
+( while (( SECONDS < 900 )) && echo >&"$watchdog"; do sleep 5; done ) &
 feeder=$!
 
-fatal() { kill "$feeder"; stop "$*"; }
 modprobe -a loop zram squashfs overlay ext4 vfat btrfs nls_cp437 nls_iso8859-1 nls_ascii 2> /dev/null
 
 # The first-boot system out of the image's Boot, in a file system of its own:
@@ -44,22 +49,22 @@ modprobe -a loop zram squashfs overlay ext4 vfat btrfs nls_cp437 nls_iso8859-1 n
 memory=$(( $(sed -n 's/^MemTotal: *\([0-9]*\) kB/\1/p' /proc/meminfo) * 1024 ))
 mount -t tmpfs -o size=90%,mode=755 tmpfs /k
 mkdir /k/{system,rw,work,kit,root,boot}
-mount -t ext4 -o ro,loop /kit/bundle/boot.img /k/boot || fatal "the kit's Boot image does not mount"
+mount -t ext4 -o ro,loop /kit/bundle/boot.img /k/boot || stop 140 "the kit's Boot image does not mount"
 cp /k/boot/steamos/system.sqfs /k/system.sqfs
 umount /k/boot
-mount -t squashfs -o ro,loop /k/system.sqfs /k/system || fatal "the first-boot system does not mount"
-mount -t overlay -o lowerdir=/k/system,upperdir=/k/rw,workdir=/k/work overlay /k/root || fatal "no overlay"
+mount -t squashfs -o ro,loop /k/system.sqfs /k/system || stop 160 "the first-boot system does not mount"
+mount -t overlay -o lowerdir=/k/system,upperdir=/k/rw,workdir=/k/work overlay /k/root || stop 180 "no overlay"
 new=/k/root
 mkdir -p "$new"/{kit,bundle,oldroot,report}
-for file in /kit/*; do [[ $file == /kit/bundle ]] || cp -r "$file" "$new/kit/" || fatal "the kit's own files could not be copied"; done
+for file in /kit/*; do [[ $file == /kit/bundle ]] || cp -r "$file" "$new/kit/" || stop 200 "the kit's own files could not be copied"; done
 ln -s kit/start "$new/shutdown"
 echo "$memory" > "$new/kit/memory"
-mount --bind /kit/bundle "$new/bundle" || fatal "the kit's image is not in its system"
-for fs in dev proc sys run; do mount --rbind "/$fs" "$new/$fs" || fatal "the kit's system has no /$fs"; done
+mount --bind /kit/bundle "$new/bundle" || stop 200 "the kit's image is not in its system"
+for fs in dev proc sys run; do mount --rbind "/$fs" "$new/$fs" || stop 200 "the kit's system has no /$fs"; done
 chroot "$new" /kit/test-disk create || {
   echo "AURORA KIT: STOPPED: the test disk could not be made" > "$new/report/summary.txt"
   chroot "$new" /kit/last-report 0-summary &
-  fatal "the test disk could not be made"
+  stop 220 "the test disk could not be made"
 }
 for fs in run sys proc dev; do umount -R -l "${new:?}/$fs"; done
 umount "$new/bundle"

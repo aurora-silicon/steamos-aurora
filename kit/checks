@@ -17,8 +17,8 @@ before=${#failures[@]}
 gates=(sound-gate)
 [[ $(argument audio) != 1 ]] || gates=(sound-card sound-gate)
 for gate in "${gates[@]}"; do
-  if [[ ! -e $out/$gate-failures.txt ]]; then fail "there is no result of the $gate check"; continue; fi
-  while read -r line; do [[ -z $line ]] || fail "$line"; done < "$out/$gate-failures.txt"
+  if [[ ! -e $out/$gate-failures.txt ]]; then stop "there is no result of the $gate check"; continue; fi
+  while read -r line; do [[ -z $line ]] || stop "$line"; done < "$out/$gate-failures.txt" || stop "the result of the $gate check could not be read"
 done
 if (( ${#failures[@]} > before )); then finish_step; exit; fi
 
@@ -56,12 +56,13 @@ results() { # SCRIPT ARGUMENT...
   done < <(bash "$kit/$1" "${@:2}" 2>> "$1-errors.txt"; echo "ended $?")
   [[ $status == 0 ]] || fail "kit/$1 $2 broke off, exit status ${status:-unknown} ($1-errors.txt)"
 }
-# One that prints only what is wrong. When it dies, that may be nothing.
+# One about updates, which prints only what is wrong. When it dies, that may be
+# nothing.
 complaints() { # WHAT SCRIPT ARGUMENT...
-  local lines line status=0
+  local lines status=0
   lines=$(bash "$kit/$2" "${@:3}" 2>&1) || status=$?
   [[ $status == 0 || -n $lines ]] || lines="kit/$2 broke off, exit status $status"
-  while read -r line; do [[ -z $line ]] || fail "$1: $line"; done <<< "$lines"
+  [[ -z $lines ]] || stop "$1: ${lines//$'\n'/; }"
 }
 
 session() {
@@ -90,13 +91,11 @@ session() {
 }
 
 graphics() {
-  local messages
   ls -l /dev/dri > graphics.txt 2>&1
   for tool in 'vulkaninfo --summary' 'glxinfo -B'; do echo "== $tool"; as_user $tool; done >> graphics.txt 2>&1
   if ! compgen -G '/dev/dri/renderD*' > /dev/null; then fail "no GPU driver (no render node)"; fi
-  messages=$(dmesg) && [[ -n $messages ]] || fail "the kernel's messages could not be read"
-  grep -iE 'asahi|agx|drm|dcp' <<< "$messages" > graphics-kernel.txt
-  if grep -qiE 'gpu.*(fault|timeout|hang|crash|panic)|\*\*\* .*gpu' graphics-kernel.txt; then fail "the kernel reports a GPU fault (graphics-kernel.txt)"; fi
+  # (Faults: kit/lib's kernel_check, in every step.)
+  dmesg | grep -iE 'asahi|agx|drm|dcp' > graphics-kernel.txt
 }
 
 sound() {
@@ -141,7 +140,7 @@ failed_units() {
       if [[ $name == "$unit" && $condition =~ ^($when)$ ]]; then why=$reason; fi
     done < <(cat "$kit/failed-units" "$kit/other-kernel" 2> /dev/null)
     if [[ -n $why ]]; then pass "$unit failed, as expected: $why"; else fail "$unit failed (failed-units.txt)"; fi
-  done < failed-units.txt
+  done < failed-units.txt || fail "the failed units could not be read"
   (( ${#failures[@]} > before )) || pass "no other unit failed"
 }
 
@@ -149,7 +148,7 @@ failed_units() {
 # drives (99-steamos-aurora-automount.rules) must not start for its partitions:
 # it would mount those that are ext4.
 usb_disk() {
-  local node names since journal mounts at before=${#failures[@]}
+  local node names since journal mounts before=${#failures[@]}
   case $(< "$kit/disk") in
     ram*) return ;;
     usb*) ;;
@@ -162,12 +161,12 @@ usb_disk() {
   journal=$(journalctl -b --since "$since" -o short-precise --no-pager) && [[ -n $journal ]] || fail "the journal could not be read"
   mounts=$(findmnt -rvno SOURCE,TARGET) && [[ -n $mounts ]] || fail "what is mounted could not be read"
   { lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS "$(jq -r .partitiontable.device disk.json)"
-    grep -E 'block-device-event|steamos-automount|udisks' <<< "$journal"; } > usb-disk.txt 2>&1
+    printf '%s\n' "$mounts" "$journal" | grep -E 'block-device-event|steamos-automount|udisks|/run/media/'; } > usb-disk.txt 2>&1
   [[ $since == @[0-9]* && -n $names ]] || fail "the test disk's partitions could not be checked"
   for node in $names; do
     udevadm info -q property "/dev/$node" | grep -qx UDISKS_SYSTEM=1 || fail "udev does not know $node as the system's"
     ! grep -qE "block-device-event\.sh add $node\.?\$" usb-disk.txt || fail "Steam's rule for USB drives started for $node (usb-disk.txt)"
-    while read -r at; do [[ $at != "/dev/$node /run/media/"* ]] || fail "$node is mounted at ${at#* }"; done <<< "$mounts"
+    [[ $'\n'$mounts != *$'\n'"/dev/$node /run/media/"* ]] || fail "$node is mounted below /run/media (usb-disk.txt)"
   done
   (( ${#failures[@]} > before )) || pass "Steam's rule for USB drives left the test disk alone"
 }
@@ -196,9 +195,9 @@ confirmed() {
 # disk for that).
 cut_update() { # MOMENT
   complaints "a cut-off update" slot-cut "$out/cut" "$(rauc_url)" "$1" systemctl kill --signal=KILL rauc.service
-  grep -qx 'rauc exit [1-9][0-9]*' cut/rauc.txt || fail "the update that was cut off does not say that it failed (cut/rauc.txt)"
+  grep -qx 'rauc exit [1-9][0-9]*' cut/rauc.txt || stop "the update that was cut off does not say that it failed (cut/rauc.txt)"
   if [[ $(cat cut/starts.txt) == tries=3 ]]; then pass "the update that was cut off ($1) left slot B no starts"
-  else fail "after a cut-off update, slot B's count of starts says '$(cat cut/starts.txt)'"; fi
+  else stop "after a cut-off update, slot B's count of starts says '$(cat cut/starts.txt)'"; fi
 }
 
 rauc_url() {
@@ -233,7 +232,7 @@ case $task in
       kill "$watcher"
       panel person
       results peripherals used "$out/peripherals"
-      bash /run/initramfs/kit/games > games.txt 2>&1 || fail "$(tail -n 1 games.txt)"
+      bash /run/initramfs/kit/games > games.txt 2>&1
       [[ -e $kit/other-kernel ]] || sound -after-games
     fi
     failed_units
@@ -253,14 +252,14 @@ case $task in
   update)
     confirmed
     bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
-    grep -qx 'rauc exit 0' rauc.txt || fail "the update failed (rauc.txt, rauc-journal.txt)"
-    [[ $(tail -n 1 bootconf.txt) == "$other" ]] || fail "after the update, SteamOS does not start slot $other (bootconf.txt)"
-    [[ $(cat starts.txt) == all ]] || fail "after the update, slot B's count of starts says '$(cat starts.txt)'"
+    grep -qx 'rauc exit 0' rauc.txt || stop "the update failed (rauc.txt, rauc-journal.txt)"
+    [[ $(tail -n 1 bootconf.txt) == "$other" ]] || stop "after the update, SteamOS does not start slot $other (bootconf.txt)"
+    [[ $(cat starts.txt) == all ]] || stop "after the update, slot B's count of starts says '$(cat starts.txt)'"
     # At the restart SteamOS copies this slot's /var over slot B's once more. Both
     # have the same layer, so slot B's gets a mark to know it by.
     mount /dev/disk/by-partsets/B/var /mnt \
       && touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/kit-updated /mnt/boot/steamos-aurora/layer/kit-updated \
-      || fail "slot B's layer is not in its /var/boot"
+      || stop "slot B's layer is not in its /var/boot"
     umount /mnt
     [[ -e $kit/other-kernel ]] || { sound ''; panel saved; }
     failed_units ;;
@@ -270,7 +269,7 @@ case $task in
     refused_updates no-layer mounted no-count
     failed_units
     steamos-bootconf --image "$other" set-mode reboot || fail "slot $other could not be asked for" ;;
-  *) fail "no task $task" ;;
+  *) stop "no task $task" ;;
 esac
 usb_disk
 finish_step

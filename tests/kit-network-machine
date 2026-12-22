@@ -18,7 +18,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "${work:?}"' EXIT
 tree=$work/tree
 
-mkdir -p "$tree/var/lib/pacman" "$work/uml"
+mkdir -p "$tree/var/lib/pacman" "$work"/{uml,packages}
 "$root/tests/uml" "$work/uml"
 pacman --root "$tree" --cachedir "$work/packages" --noconfirm --noprogressbar -Sy bash coreutils grep sed gawk findutils \
   util-linux procps-ng kmod systemd systemd-sysvcompat dbus-broker-units jq curl tar gzip iproute2 networkmanager \
@@ -37,7 +37,8 @@ useradd --root "$tree" -m -u 1000 steamos
 
 # The kit's own first files (kit/build-kit's initramfs), for this processor.
 early=$out/early
-mkdir -p "$early"/{usr/bin,usr/lib/modules,kit/bundle}
+# (kit/build-kit's has these empty directories from mkinitcpio.)
+mkdir -p "$early"/{usr/bin,usr/lib/modules,kit/bundle,dev,proc,run,sys,sysroot,tmp}
 ln -s bin "$early/usr/sbin"; ln -s usr/bin "$early/bin"; ln -s usr/bin "$early/sbin"; ln -s usr/lib "$early/lib"; ln -s usr/lib "$early/lib64"; ln -s lib "$early/usr/lib64"
 tools=(bash mount umount mountpoint mkdir cp cat ln sleep sed uname readlink tail chroot modprobe switch_root)
 for tool in "${tools[@]}"; do cp -L "$tree/usr/bin/$tool" "$early/usr/bin/"; done

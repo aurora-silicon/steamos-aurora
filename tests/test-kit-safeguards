@@ -77,13 +77,29 @@ theirs() { cp "$source/kit/$1" "kit/$1"; }    # not a stand-in for this script
 dies='kill -9 $$'
 
 # What runs in it.
+gate=''
 checks() { # TASK
   mkdir "report/5-$1"; echo "A $1" > run/kit-task
-  echo > "report/5-$1/sound-gate-failures.txt"
+  [[ $gate == none ]] || echo "$gate" > "report/5-$1/sound-gate-failures.txt"
   echo '{"partitiontable": {"device": "/dev/sda", "partitions": [{"node": "/dev/sda1"}]}}' > "report/5-$1/disk.json"
   inside bash /kit/checks
-  sed 's/^/RESULT /' "report/5-$1/result"
+  ended "5-$1"
 }
+ended() { # STEP: its result on one line, and what the test does after it
+  local result
+  mapfile -t result < "report/$1/result"
+  echo "RESULT ${result[*]}, $(if [[ -e report/$1/goes-on ]]; then echo 'the test goes on'; else echo 'the test stops'; fi)"
+}
+failed_unit() { stand_in systemctl <<< '[[ $* != "--failed "* ]] || echo "x.service loaded failed failed X"'; }
+kernel_says() { printf '%s\n' 'asahi: a GPU' "$@" > messages; stand_in dmesg <<< 'cat /messages'; checks checks; }
+first_boot() { # THE REPORT'S LAST LINE, WHAT IS BROKEN
+  mkdir report/5-install run/steamos-firstboot; echo 'firstboot install' > run/kit-task
+  echo "$1" > run/steamos-firstboot/report.txt
+  "${2:-:}"
+  inside bash /kit/after-firstboot
+  ended 5-install
+}
+no_network() { echo 'no network after two minutes' > report/5-install/no-network.txt; }
 partsets() {
   theirs partsets
   local set
@@ -98,8 +114,8 @@ partsets() {
   inside bash /kit/partsets /tmp/partsets.txt && echo RESULT PASS
 }
 no_devices() { stand_in jq <<< '[[ $* != *startswith* ]] || exit 5; exec /realbin/jq "$@"'; }
+no_partition() { : > run/udev/rules.d/90-steamos-partsets-self.rules; }
 no_rule() { echo 'ENV{ID_PART_ENTRY_UUID}=="self-1", SYMLINK+="disk/by-partsets-of/self/rootfs"' > run/udev/rules.d/90-steamos-partsets-self.rules; }
-games() { inside bash /kit/games && echo RESULT PASS; }
 slot_refused() {
   theirs slot-refused
   local part
@@ -142,27 +158,56 @@ attach() {
   stand_in losetup <<< "case \$* in *-j*) $1 ;; -d*) echo cannot detach \$2; exit 1 ;; *) echo RESULT /dev/loop1 ;; esac"
   inside bash /kit/test-disk attach
 }
-start() { # STARTS: after the last start of the plan
+start() { # STEP STARTS WHAT IS BROKEN: after that step of the plan
   local number=0 name
   for name in install checks update checks-and-back checks-and-cut cut-before-starts update checks-after-cuts; do
-    number=$(( number + 1 )); mkdir "report/$number-$name"; echo PASS > "report/$number-$name/result"
+    number=$(( number + 1 )); (( number <= $1 )) || break
+    mkdir "report/$number-$name"; echo PASS > "report/$number-$name/result"; : > "report/$number-$name/goes-on"
+    [[ " ${fails:-} " != *" $number "* ]] || echo 'FAIL: x' > "report/$number-$name/result"
   done
-  echo 'ram zram1' > kit/disk
+  echo 'ram zram1' > kit/disk; echo "$1" > kit/step; echo "$2" > kit/starts
   stand_in mountpoint <<< 'exit 1'
-  echo 2 > kit/step; echo "$1" > kit/starts
+  mkdir -p sys/firmware/devicetree/base/chosen
+  # A disk that starts what the plan expects.
+  in_kit test-disk <<< 'echo /dev/sda'
+  stand_in sfdisk <<< 'echo "{}"'
+  in_kit fill-run <<< 'mkdir -p "$1"/{udev/rules.d,systemd/system}'
+  in_kit boot-disk <<'DISK'
+step=$(< /kit/step) plan=(- firstboot A A B A A A B)
+[[ $1 == unpack ]] || { echo "RESULT step $step starts" > /report/started; exit; }
+mkdir "$3"; uname -r > "$3/kernel"; echo quiet > "$3/cmdline"; echo "${plan[step]}"
+DISK
+  "${3:-:}"
   inside bash /kit/start
-  sed 's/^RESULT: /RESULT /' report/summary.txt; cat dev/console
+  if [[ -e report/started ]]; then cat report/started; else sed 's/^RESULT: /RESULT /' report/summary.txt; fi
+  cat dev/console
 }
+stop() { rm report/2-checks/goes-on; }
+broke_off() { rm report/2-checks/*; }
+other_slot() { sed -i 's/"\${plan\[step\]}"/B/' kit/boot-disk; }
+no_guard() { in_kit storage-guard <<< 'exit 1'; }
 init() { # WHAT IS BROKEN
   mkdir k/boot k/boot/steamos; : > k/boot/steamos/system.sqfs
   stand_in mkdir <<< '[[ $1 != /k/* ]] || set -- -p "$@"; exec /realbin/mkdir "$@"'
-  "${1:-:}"
+  # How long it waits after a stop, and whether the watchdog is fed until then:
+  # by the first program's other child.
+  stand_in sleep <<< '[[ $1 != infinity ]] || kill -9 "$PPID"
+    (( $1 >= 60 )) || exec /realbin/sleep 0.1; fed "$PPID" "waits $1 s"'
+  stand_in fed <<< 'read -ra children < "/real/$1/task/$1/children"; shift
+    if (( ${#children[@]} > 1 )); then echo "$*, the watchdog is fed"; else echo "$*, nobody feeds the watchdog"; fi >> /dev/console'
+  "${@:-:}"
   inside bash /init
-  sed -e 's/^AURORA KIT: /RESULT /' -e 's/^the first-boot/RESULT &/' dev/console
+  echo "RESULT $(tr '\n' ' ' < dev/console)"
 }
 no_cmdline() { rm proc/cmdline; mkdir proc/cmdline; }
+no_watchdog() { rm dev/watchdog; mkdir dev/watchdog; }
 no_copy() { stand_in cp <<< '[[ $* != */kit/lib\ * ]] || exit 1; exec /realbin/cp "$@"'; }
-no_sys() { stand_in mount <<< '[[ $* != *" /sys "* ]]'; }
+no_mount() { stand_in mount <<< "[[ \" \$* \" != *'$1'* ]]"; }
+hangs() { # A program of the kit's, for longer than it feeds the watchdog.
+  sed -i 's/SECONDS < 900/SECONDS < 1/' init
+  stand_in chroot <<< '/realbin/sleep 2; fed "$PPID" it hangs; exec sleep infinity'
+}
+no_disk() { stand_in chroot <<< '[[ $* != *create* ]]'; }
 modules() { # WHAT IS BROKEN
   mkdir -p tmp/{modules,files}
   echo 'alias of:N*T*Capple,t8103-nvme-ans2 nvme_apple' > tmp/modules/modules.alias
@@ -175,34 +220,46 @@ inside() { chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux "$@" < /dev/
 
 # NAME, what the log must have, how the system differs, what runs in it.
 cases=(
-  'checks, all is well|^RESULT PASS$||checks checks'
+  'checks, all is well|^RESULT PASS, the test goes on$||checks checks'
   '  the journal cannot be read|the journal could not be read|stand_in journalctl <<< "exit 1"|checks checks'
   '  nor for the session|journal has nothing of gamescope|stand_in journalctl <<< "exit 1"|checks checks'
   '  no list of crashes|crashes could not be listed|stand_in coredumpctl <<< "$dies"|checks checks'
-  "  no kernel messages|kernel's messages could not be read|stand_in dmesg <<< '\$dies'|checks checks"
-  '  nothing runs as the user|open could not be looked at|stand_in runuser <<< "exit 1"|checks checks'
-  '  the user can open a sound device|user can open /dev/snd/pcmC0D0p|chmod 600 dev/snd/pcmC0D0p|checks checks'
-  "  PipeWire's devices cannot be listed|sound devices could not be listed|no_devices|checks checks"
-  '  the panel check dies|kit/panel sizes broke off|in_kit panel <<< "echo ok one thing; $dies"|checks checks'
+  "  no kernel messages|kernel's messages could not be read.*, the test stops$|stand_in dmesg <<< '\$dies'|checks checks"
+  '  nothing runs as the user|open could not be looked at.*, the test stops$|stand_in runuser <<< "exit 1"|checks checks'
+  '  the user can open a sound device|user can open /dev/snd/pcmC0D0p.*, the test stops$|chmod 600 dev/snd/pcmC0D0p|checks checks'
+  "  PipeWire's devices cannot be listed|sound devices could not be listed.*, the test stops$|no_devices|checks checks"
+  "  the sound gate says no|^RESULT FAIL: a card it may use, the test stops$|gate='a card it may use'|checks checks"
+  "  it did not run|no result of the sound-gate check, the test stops$|gate=none|checks checks"
+  "  the Mac's storage could be reached|^RESULT FAIL: REFUSED, the test stops$|in_kit storage-guard <<< 'echo REFUSED; exit 1'|checks checks"
+  '  the panel check dies|kit/panel sizes broke off.*, the test goes on$|in_kit panel <<< "echo ok one thing; $dies"|checks checks'
   '  the check of the peripherals is not there|kit/peripherals check broke off|rm kit/peripherals|checks checks'
+  '  a unit failed|x.service failed .failed-units.txt., the test goes on$|failed_unit|checks checks'
   '  no list of failed units|units could not be listed|stand_in systemctl <<< "[[ \$1 != --failed ]]"|checks checks'
   '  what the test disk is, is not known|test disk is could not be read|: > kit/disk|checks checks'
   '  what is mounted is not known|mounted could not be read|stand_in findmnt <<< "exit 1"|checks checks'
-  "  the test disk is mounted for Steam|sda1 is mounted at /run/media/x|stand_in findmnt <<< 'echo \"/dev/sda1 /run/media/x\"'|checks checks"
-  'refused updates, all is well|^RESULT PASS$||checks checks-and-back'
-  '  the check dies|kit/slot-refused broke off|in_kit slot-refused <<< "$dies"|checks checks-and-back'
-  '  the check finds something|refused .*: it says so|in_kit slot-refused <<< "echo it says so; exit 1"|checks checks-and-back'
-  'a cut-off update, all is well|^RESULT PASS$||checks checks-and-cut'
+  "  the test disk is mounted for Steam|sda1 is mounted below /run/media.*, the test goes on$|stand_in findmnt <<< 'echo \"/dev/sda1 /run/media/x\"'|checks checks"
+  'kernel messages without a fault|^RESULT PASS, the test goes on$||kernel_says "asahi: gpu: the default has changed" "DEBUG: 1" "usb 1-1: timed out"'
+  '  a bug|kernel reports a fault.*, the test stops$||kernel_says "BUG: Bad page state in process x"'
+  '  an oops|kernel reports a fault.*, the test stops$||kernel_says "Internal error: Oops: 0000000096000004 [#1]"'
+  '  a GPU fault|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: GPU fault nya~!!!!!"'
+  '  a GPU timeout|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: ** GPU timeout nya~!!!!! **"'
+  "  the GPU's firmware|kernel reports a fault.*, the test stops$||kernel_says 'asahi 1.gpu: GPU firmware crashed, failing all jobs'"
+  'refused updates, all is well|^RESULT PASS, the test goes on$||checks checks-and-back'
+  '  the check dies|kit/slot-refused broke off.*, the test stops$|in_kit slot-refused <<< "$dies"|checks checks-and-back'
+  '  the check finds something|refused .*: it says so; and more, the test stops$|in_kit slot-refused <<< "echo it says so; echo and more; exit 1"|checks checks-and-back'
+  'a cut-off update, all is well|^RESULT PASS, the test goes on$||checks checks-and-cut'
   '  the check dies|kit/slot-cut broke off|(cat kit/slot-cut; echo "$dies") > kit/new; mv kit/new kit/slot-cut|checks checks-and-cut'
-  '  no word from RAUC|does not say that it failed|echo "rm \"\$1/rauc.txt\"" >> kit/slot-cut|checks checks-and-cut'
-  'an update, all is well|^RESULT PASS$||checks update'
-  "  SteamOS's boot configuration cannot be read|does not start slot B|echo ': > bootconf.txt' >> kit/slot-update|checks update"
+  '  no word from RAUC|does not say that it failed.*, the test stops$|echo "rm \"\$1/rauc.txt\"" >> kit/slot-cut|checks checks-and-cut'
+  'an update, all is well|^RESULT PASS, the test goes on$||checks update'
+  "  SteamOS's boot configuration cannot be read|does not start slot B.*, the test stops$|echo ': > bootconf.txt' >> kit/slot-update|checks update"
   '  the count of starts is not there|did not confirm this start|rm efi/EFI/steamos/grubenv|checks update'
   '  the count of starts is empty|did not confirm this start|: > efi/EFI/steamos/grubenv|checks update'
+  'the first boot, all is well|^RESULT PASS, the test goes on$||first_boot "RESULT: SteamOS installed; restarting into it"'
+  '  the installer failed|^RESULT FAIL: FAIL  no disk, the test stops$||first_boot "FAIL  no disk"'
+  '  no network|^RESULT FAIL: no network after two minutes, the test stops$||first_boot "" no_network'
   'partition names, all is well|^RESULT PASS$||partsets'
+  '  rules without a partition|^partitions without their link.*partsets-self||partsets no_partition'
   '  a rule in another form|^partitions without their link.*partsets-self||partsets no_rule'
-  'games, all is well|^RESULT PASS$||games'
-  "  no kernel messages|kernel's messages could not be read|stand_in dmesg <<< 'exit 1'|games"
   'an update that must be refused, all is well|^RESULT PASS$||slot_refused'
   '  what was written cannot be read|^not .mounted: the other slot is as it was||slot_refused no_stat'
   '  no word from RAUC|^not .mounted: refused||slot_refused no_rauc'
@@ -214,12 +271,30 @@ cases=(
   '  it has a partition|/dev/sda is not empty||lay_out_disk true "echo sda; echo sda1"'
   'the test disk again, all is well|^RESULT /dev/loop1$||attach :'
   '  whether it is in use is not known|cannot detach||attach "exit 1"'
-  'the end, all is well|^RESULT PASS, without the update||start 2'
-  '  how many starts there are is not known|^RESULT STOPPED: how many starts||start ""'
-  'the first program, all is well|^RESULT the first-boot system starts||init'
-  '  no kernel arguments|^RESULT STOPPED: the kernel arguments could not||init no_cmdline'
-  "  a file of the kit is not copied|^RESULT STOPPED: the kit's own files||init no_copy"
-  "  its system has no /sys|^RESULT STOPPED: the kit's system has no /sys||init no_sys"
+  'after a step that passed, all is well|^RESULT step 3 starts$||start 2 8'
+  '  the step has to stop the test|^RESULT FAIL .2\. A: checks.$|fails="2"|start 2 8 stop'
+  '  the step broke off|^2\. A: checks *FAIL: the system ended before|fails="2"|start 2 8 broke_off'
+  "  the disk starts another slot|^3\. A: update *FAIL: the disk starts 'B', not A||start 2 8 other_slot"
+  "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached$||start 2 8 no_guard"
+  'after a step whose checks failed, all is well|^RESULT step 3 starts$|fails="2"|start 2 8'
+  "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached .failed before: 2\. A: checks.$|fails=2|start 2 8 no_guard"
+  'after a cut-off update, all is well|^RESULT step 6 starts$||start 5 8'
+  "  the disk starts another slot|after this step's update, the disk starts 'B', not A$|fails=5|start 5 8 other_slot"
+  'the end after failed checks, all is well|^RESULT FAIL .2\. A: checks, 4\. B: checks-and-back.$|fails="2 4"|start 4 4'
+  'the end, all is well|^RESULT PASS, without the update||start 2 2'
+  '  how many starts there are is not known|^RESULT STOPPED: how many starts||start 2 ""'
+  'the first program, all is well|the first-boot system starts||init'
+  '  no kernel arguments|STOPPED: the kernel arguments could not.* waits 60 s, nobody feeds the watchdog||init no_cmdline'
+  '  a kit with --audio|STOPPED: a kit with --audio.* waits 80 s, nobody feeds the watchdog|echo kit.audio=1 > proc/cmdline|init'
+  "  the Mac's storage could be reached|STOPPED: this Mac's own.* waits 100 s, nobody feeds the watchdog||init no_guard"
+  '  no watchdog|STOPPED: there is no watchdog.* waits 120 s, nobody feeds the watchdog||init no_watchdog'
+  "  its image does not mount|STOPPED: the kit's Boot image.* waits 140 s, the watchdog is fed||init no_mount boot.img"
+  '  the first-boot system does not mount|STOPPED: the first-boot system.* waits 160 s, the watchdog is fed||init no_mount system.sqfs'
+  '  no overlay|STOPPED: no overlay.* waits 180 s, the watchdog is fed||init no_mount overlay'
+  "  a file of the kit is not copied|STOPPED: the kit's own files.* waits 200 s, the watchdog is fed||init no_copy"
+  "  its system has no /sys|STOPPED: the kit's system has no /sys.* waits 200 s, the watchdog is fed||init no_mount ' /sys '"
+  '  no test disk|STOPPED: the test disk could not.* waits 220 s, the watchdog is fed||init no_disk'
+  '  a program that hangs|it hangs, nobody feeds the watchdog||init hangs'
   "the kernel's modules, all is well|^RESULT PASS$||modules :"
   '  no list of what is built in|modules.builtin||modules "rm modules/modules.builtin"'
   '  an empty one|does not say what is built in||modules ": > modules/modules.builtin"'

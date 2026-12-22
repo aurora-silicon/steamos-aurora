@@ -1,15 +1,21 @@
 #!/bin/bash
-# The first program in tests/kit-network's machine: what is there before the
-# kit's own, on a Mac. The image comes from the computer outside.
+# The first program in tests/kit-network's machine: what a Mac's kernel has and
+# this one lacks, a watchdog and a device tree. The image comes from the computer
+# outside. The rest is left as the kernel makes it: /proc and /dev are not
+# mounted, and /dev has only the kernel's own nodes.
 export PATH=/usr/bin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 mount -t hostfs none /kit/bundle -o "hostfs=$(sed -n 's/.*test\.bundle=\([^ ]*\).*/\1/p' /proc/cmdline)"
-# The kernel's own watchdog needs a program outside; this one needs none.
-modprobe softdog
-ln -sf watchdog0 /dev/watchdog
+# A watchdog that restarts the machine after 30 seconds, as a Mac's does. The one
+# this kernel has built in needs a program outside, and has the name.
+modprobe softdog soft_margin=30
+watchdog=(/sys/class/watchdog/*)
+for name in watchdog watchdog0; do [[ ${watchdog##*/} == "$name" ]] || ln -sf "${watchdog##*/}" "/dev/$name"; done
 mount -t tmpfs tmpfs /sys/firmware
 mkdir -p /sys/firmware/devicetree/base/chosen
 printf 'aurora,test\0' > /sys/firmware/devicetree/base/compatible
+umount -l /dev /proc
+export -n PATH PWD OLDPWD SHLVL
 exec /init

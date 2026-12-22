@@ -133,14 +133,14 @@ CASES = {
     # Longer than the installer's own 20 seconds, once for each reason.
     'late-dhcp': {'without': ['no-dhcp'], 'events': [(INSTALLER + '|^Waiting for a network', 75, 'dhcp')], 'result': 'PASS, without the update and slot B'},
     'late-adapter': {'adapter': False, 'events': [(INSTALLER + '|^Waiting for a network', 45, 'plug')], 'result': 'PASS, without the update and slot B'},
-    'no-adapter': {'adapter': False, 'result': 'FAIL (firstboot install)', 'reason': SENTENCE + 'no Ethernet port', 'reports': []},
-    'no-dhcp': {'without': ['no-dhcp'], 'result': 'FAIL (firstboot install)', 'reason': SENTENCE + 'no address by DHCP on ', 'reports': []},
+    'no-adapter': {'adapter': False, 'result': 'FAIL (1. firstboot: install)', 'reason': SENTENCE + 'no Ethernet port', 'reports': []},
+    'no-dhcp': {'without': ['no-dhcp'], 'result': 'FAIL (1. firstboot: install)', 'reason': SENTENCE + 'no address by DHCP on ', 'reports': []},
     # The receiver is in reach here, SteamOS is not.
-    'no-internet': {'without': ['internet'], 'result': 'FAIL (firstboot install)', 'reason': SENTENCE + 'there is an address', 'reports': ['1-install', '1-summary']},
+    'no-internet': {'without': ['internet'], 'result': 'FAIL (1. firstboot: install)', 'reason': SENTENCE + 'there is an address', 'reports': ['1-install', '1-summary']},
     # The menu must not open after the kit's own look at the network either.
-    'gone-before-installer': {'events': [(INSTALLER, 1, 'no-cable'), (SUMMARY, 20, 'cable')], 'result': 'FAIL (firstboot install)',
+    'gone-before-installer': {'events': [(INSTALLER, 1, 'no-cable'), (SUMMARY, 20, 'cable')], 'result': 'FAIL (1. firstboot: install)',
                               'reason': 'network: FAIL no wired network and no Wi-Fi device', 'reports': ['1-summary']},
-    'back-for-the-summary': {'without': ['no-dhcp'], 'events': [(SUMMARY, 15, 'dhcp')], 'result': 'FAIL (firstboot install)', 'reason': SENTENCE, 'reports': ['1-summary']},
+    'back-for-the-summary': {'without': ['no-dhcp'], 'events': [(SUMMARY, 15, 'dhcp')], 'result': 'FAIL (1. firstboot: install)', 'reason': SENTENCE, 'reports': ['1-summary']},
     # networkd asks for an address less and less often: after 62 seconds, then after 124.
     'gone-in-step-2': {'wait': 200, 'events': [(STEP.format(2), 0, 'no-cable'), (SUMMARY, 70, 'cable')], 'result': 'PASS, without the update and slot B', 'reports': ['1-install', '2-summary'],
                        'screen': 'has not arrived'},
@@ -148,9 +148,11 @@ CASES = {
     'no-receiver': {'without': ['receiver'], 'result': 'PASS, without the update and slot B', 'reports': [], 'screen': 'has not arrived'},
     # One try takes two minutes.
     'receiver-hangs': {'wait': 200, 'events': [(STEP.format(2), 0, 'receiver-hangs')], 'result': 'PASS, without the update and slot B', 'reports': ['1-install'], 'screen': 'has not arrived'},
-    'step-fails': {'arguments': 'test.case=step-fails', 'result': 'FAIL (A checks)', 'reason': 'a check that fails', 'reports': ['1-install', '2-checks', '2-summary']},
-    'emergency': {'arguments': 'test.case=emergency', 'result': 'FAIL (A checks)', 'reason': 'the system stopped in emergency mode', 'reports': ['1-install', '2-summary']},
-    'disk-gone': {'arguments': 'test.case=disk-gone', 'result': 'FAIL (firstboot install)', 'reason': 'the test disk did not come back', 'reports': ['1-summary']},
+    # One failed check does not cost the other steps. What has to stop the test does.
+    'check-fails': {'arguments': 'kit.stages=all test.case=check-fails', 'result': 'FAIL (2. A: checks)', 'reason': 'a check that fails', 'alive': range(1, 9)},
+    'step-stops': {'arguments': 'kit.stages=all test.case=step-stops', 'result': 'FAIL (2. A: checks)', 'reason': 'a check to stop for', 'reports': ['1-install', '2-checks', '2-summary']},
+    'emergency': {'arguments': 'test.case=emergency', 'result': 'FAIL (2. A: checks)', 'reason': 'the system stopped in emergency mode', 'reports': ['1-install', '2-summary']},
+    'disk-gone': {'arguments': 'test.case=disk-gone', 'result': 'FAIL (1. firstboot: install)', 'reason': 'the test disk did not come back', 'reports': ['1-summary']},
     # The kit's own RAM disk, which it makes before any systemd has run.
     'real-disk': {'arguments': 'test.case=real-disk', 'result': 'PASS, without the update and slot B', 'disk': 'Aurora test: another system'},
     'no-drive': {'arguments': 'kit.disk=usb:NONE', 'stopped': 'no USB drive with the serial number NONE', 'reports': ['0-summary']},
@@ -241,8 +243,8 @@ def play(name, machine, kit, work, memory, limit):
     outside = Outside(work, kit, case)
     arguments = [(kit / 'cmdline').read_text().split('\n')]
     arguments = [word for line in arguments[0] if not line.startswith('#') for word in line.replace(',@AUDIO@', '').split()]
-    arguments += [f'kit.mirror=http://{HERE_ADDRESS}:8080', f'kit.wait={case.get("wait", 120)}', *case.get('arguments', 'kit.stages=install').split()]
-    if 'test.case' in case.get('arguments', ''):
+    arguments += [f'kit.mirror=http://{HERE_ADDRESS}:8080', f'kit.wait={case.get("wait", 120)}', *case.get('arguments', '').split()]
+    if 'kit.stages' not in ' '.join(arguments):
         arguments.append('kit.stages=install')
     if case.get('report', True):
         arguments.append(f'kit.report=http://{HERE_ADDRESS}:8099')
@@ -289,10 +291,10 @@ def play(name, machine, kit, work, memory, limit):
     machine_runs.wait()
     if outside.receiver:
         outside.receiver.kill()
-    return check(name, case, work, lines, menu, time.monotonic() - started, limit)
+    return check(case, work, lines, menu, time.monotonic() - started, limit)
 
 
-def check(name, case, work, lines, menu, took, limit):
+def check(case, work, lines, menu, took, limit):
     wrong = []
     text = '\n'.join(line for _, line in lines)
 
@@ -308,6 +310,9 @@ def check(name, case, work, lines, menu, took, limit):
         if case['stopped'] not in text or not when('^AURORA KIT: STOPPED'):
             wrong.append(f'the screen does not say "{case["stopped"]}"')
         summary = 'AURORA KIT: STOPPED'
+        # The time tells the reason (kit/README.md). The watchdog has 30 seconds.
+        if when('^AURORA KIT: STOPPED') and not 219 < took - when('^AURORA KIT: STOPPED') < 235:
+            wrong.append(f'it restarted {took - when("^AURORA KIT: STOPPED"):.0f} seconds after the stop, not 220')
     else:
         summary = f'RESULT: {case["result"]}'
         if f'\n{summary}\n' not in text:
@@ -321,6 +326,9 @@ def check(name, case, work, lines, menu, took, limit):
         wrong.append(f'the screen does not say "{case["reason"]}"')
     if case.get('screen') and case['screen'] not in text:
         wrong.append(f'the screen does not say that the report {case["screen"]}')
+    # The watchdog, 30 seconds as on a Mac, is fed at every moment that lasts.
+    if 'Initiating system reboot' in text:
+        wrong.append('the watchdog restarted the machine')
     # The kernel's own /dev has no /dev/fd: what needs it looks at nothing.
     if '/dev/fd/' in text:
         wrong.append('something needs /dev/fd before it is there')
@@ -328,7 +336,8 @@ def check(name, case, work, lines, menu, took, limit):
     archives = sorted((work / 'report').glob('*.tar.gz')) if (work / 'report').exists() else []
     names = [re.sub(r'^[0-9TZ]*-|\.tar\.gz$', '', archive.name) for archive in archives]
     wanted = case.get('reports', ['1-install', '2-checks', '2-summary'])
-    if name == 'all-steps':
+    every_step = len(case.get('alive', ())) == 8
+    if every_step:
         wanted = ['1-install', '2-checks', '3-update', '4-checks-and-back', '5-checks-and-cut', '6-cut-before-starts', '7-update', '8-checks-after-cuts', '8-summary']
     if names != wanted:
         wrong.append(f'the receiver got {names}, not {wanted}')
@@ -344,7 +353,7 @@ def check(name, case, work, lines, menu, took, limit):
                 wrong.append("the last report has no kernel messages")
             if 'disk' in case and case['disk'] not in last.extractfile('./2-checks/disk.json').read().decode():
                 wrong.append('the last report does not have the test disk')
-            if name == 'all-steps' and 'the disk starts A,' not in last.extractfile('./8-checks-after-cuts/next-start.txt').read().decode():
+            if every_step and 'the disk starts A,' not in last.extractfile('./8-checks-after-cuts/next-start.txt').read().decode():
                 wrong.append('the last report does not say what the disk starts')
         if 'The report has arrived' not in text and 'stopped' not in case:
             wrong.append('the screen does not say that the report arrived')

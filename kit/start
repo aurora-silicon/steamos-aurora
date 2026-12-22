@@ -10,8 +10,12 @@ mount --make-rprivate /
 report=/report
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
 
+# How long the summary stays. Nothing else here takes nearly as long as 15
+# minutes: after that, the watchdog is no longer fed.
+wait=$(( $(argument wait) + 0 ))
+(( wait )) || wait=600
 exec {watchdog}> /dev/watchdog
-( while echo >&"$watchdog"; do sleep 5; done ) &
+( while (( SECONDS < wait + 900 )) && echo >&"$watchdog"; do sleep 5; done ) &
 feeder=$!
 release() { kill "$feeder"; wait "$feeder" 2> /dev/null; exec {watchdog}>&-; }
 
@@ -49,9 +53,8 @@ to_drive() {
   return 1
 }
 
-finish() {
-  local result=$1 number=0 line out wait=$(( $(argument wait) + 0 )) end saved=''
-  (( wait )) || wait=600
+finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
+  local result=$1 failed='' outcome number=0 line out end saved=''
   dmesg > "$report/dmesg.txt"
   tail -n +1 /sys/block/zram*/mm_stat > "$report/ram-disk.txt" 2> /dev/null
   {
@@ -63,8 +66,13 @@ finish() {
     for line in "${plan[@]}"; do
       number=$(( number + 1 ))
       out=$report/$number-${line#* }/result
-      printf '%-28s %s\n' "$number. ${line/ /: }" "$(cat "$out" 2> /dev/null || echo 'not run')"
+      outcome=$(cat "$out" 2> /dev/null || echo 'not run')
+      printf '%-28s %s\n' "$number. ${line/ /: }" "$outcome"
+      # A step that did not run is no reason, except where all of them should have.
+      [[ $outcome == PASS* || ( $outcome == 'not run' && ( $result != PASS || $number -gt $starts ) ) ]] || failed+=", $number. ${line/ /: }"
     done
+    if [[ $result == STOPPED* ]]; then result+="${failed:+ (failed before: ${failed#, })}"
+    elif [[ -n $failed || $result != PASS ]]; then result="FAIL (${failed#, })"; fi
     [[ $result != PASS ]] || (( starts == ${#plan[@]} )) || result='PASS, without the update and slot B'
     [[ $result != PASS* ]] || ! grep -q 'not tried' "$report"/*/result || result+=', but not everything was tried (above)'
     echo "RESULT: $result"
@@ -98,7 +106,8 @@ if (( step > 0 )); then
   out=$report/$step-$task
   mkdir -p "$out"
   [[ -s $out/result ]] || echo "FAIL: $(cat "$report/deadline" 2> /dev/null || echo 'the system ended before its checks did')" > "$out/result"
-  [[ $(< "$out/result") == PASS* ]] || finish "FAIL (${plan[step - 1]})"
+  # Only kit/lib knows that a failure is none that the test has to stop for.
+  [[ $(< "$out/result") == PASS* || -e $out/goes-on ]] || finish FAIL
   # After an update that was cut off, and after the last, from slot B.
   if [[ $task == *cut* ]]; then
     rm -rf /next
@@ -106,7 +115,11 @@ if (( step > 0 )); then
     disk=$(/kit/test-disk attach 2>> "$look") && found=$(/kit/boot-disk unpack "$disk" /next 2>> "$look" | tail -n 1)
     cat "$look"
     echo "the disk starts ${found:-nothing}, kernel $(cat /next/kernel 2> /dev/null), arguments $(cat /next/cmdline 2> /dev/null)" >> "$look"
-    [[ ${found:-} == A ]] || { echo "FAIL: after this step's update, the disk starts '${found:-}', not A" > "$out/result"; finish "FAIL (${plan[step - 1]})"; }
+    if [[ ${found:-} != A ]]; then
+      outcome=$(< "$out/result")
+      { [[ $outcome == PASS* ]] || echo "$outcome"; echo "FAIL: after this step's update, the disk starts '${found:-}', not A"; } > "$out/result"
+      finish FAIL
+    fi
   fi
 fi
 [[ $starts == [1-9] ]] || finish "STOPPED: how many starts there are could not be read"
@@ -115,20 +128,21 @@ fi
 
 read -r expected task <<< "${plan[step]}"
 echo "$(( step + 1 ))" > /kit/step
+rm -f "$report/deadline"
 out=$report/$(( step + 1 ))-$task
 mkdir -p "$out"
 rm -rf /next
-disk=$(/kit/test-disk attach) || { echo "FAIL: the test disk did not come back" > "$out/result"; finish "FAIL (${plan[step]})"; }
+disk=$(/kit/test-disk attach) || { echo "FAIL: the test disk did not come back" > "$out/result"; finish FAIL; }
 sfdisk -J "$disk" > "$out/disk.json"
 found=$(/kit/boot-disk unpack "$disk" /next | tail -n 1)
 if [[ $found != "$expected" ]]; then
   echo "FAIL: the disk starts '$found', not $expected" > "$out/result"
-  finish "FAIL (${plan[step]})"
+  finish FAIL
 fi
 # (tests/kit-boot, without a Mac, says that its kernel is another.)
 if [[ ! -e /kit/other-kernel && $(< /next/kernel) != "$(uname -r)" ]]; then
   echo "FAIL: $found has the kernel $(< /next/kernel), but the kit runs $(uname -r)" > "$out/result"
-  finish "FAIL (${plan[step]})"
+  finish FAIL
 fi
 
 # The test disk's ESP in the device tree, where m1n1 names the real one.
@@ -143,7 +157,7 @@ fi
 
 # What the kit adds to the system it starts, all of it in /run: the test disk
 # holds only what an installation does.
-{ /kit/fill-run /next/run "$expected" "$(argument audio)" && { [[ -z $(argument report) ]] || cp -a /kit/run-report/. /next/run/; }; } || { echo "FAIL: the kit's own files are not in place" > "$out/result"; finish "FAIL (${plan[step]})"; }
+{ /kit/fill-run /next/run "$expected" "$(argument audio)" && { [[ -z $(argument report) ]] || cp -a /kit/run-report/. /next/run/; }; } || { echo "FAIL: the kit's own files are not in place" > "$out/result"; finish FAIL; }
 printf '%s %s\n' "$expected" "$task" > /next/run/kit-task
 # With kit.report= there may be nobody at the Mac: signs of life, and a first
 # boot that waits for its network and then fails. Without iwd its Wi-Fi menu
