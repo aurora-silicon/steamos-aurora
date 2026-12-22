@@ -43,7 +43,17 @@ SH
 stand_in curl <<'SH'
 while [[ $1 != -o ]]; do shift; done
 [[ $3 != */layers/*/layer.json ]] || echo feed >> /run/feed
-exec cp "/slots/feed/${3##*/layers/}" "$2"
+file=/slots/feed/${3##*/layers/} status=0 code=200 reason=
+if [[ -e /slots/feed/answer ]]; then
+  read -r status code reason < /slots/feed/answer
+elif [[ ! -e $file ]]; then
+  status=22 code=404 reason='The requested URL returned error: 404'
+else
+  cp "$file" "$2"
+fi
+echo -n "$code"
+(( status == 0 )) || echo "curl: ($status) $reason" >&2
+exit "$status"
 SH
 # slot-setup's build of the boot files.
 stand_in unshare <<'SH'
@@ -194,6 +204,28 @@ check "slot B: updates slot A to a newer build" run B <<< "$update"
 check "slot A, updated: starts with layer three" has A three
 check "  and slot B keeps its own" [ "$(own B)" = "$own_b" ]
 check "back to slot B: starts with layer two" has B two
+
+# No layer for the build yet, and downloads that fail.
+unfinished() { # MESSAGE
+  run B <<< "if $update; then exit 1; fi; [[ ! -e /run/steamos-atomupd ]]" \
+    && grep -F "$1" "$work/log" | grep -qF "; the update stays unfinished" || { cat "$work/log"; return 1; }
+}
+no_layer() { grep -q "no Aurora layer" "$work/log"; }
+write_rootfs A 4
+own_b=$(own B)
+check "slot B: a build without a layer stays unfinished, and says why" unfinished "no Aurora layer for SteamOS 4 at https://"
+for answer in "6 000 Could not resolve host: aurorasilicon.org" "22 503 The requested URL returned error: 503"; do
+  echo "$answer" > "$slots/feed/answer"
+  check "  so does a download that fails (${answer#* * })" unfinished "/4/layer.json failed (curl: (${answer%% *}) ${answer#* * })"
+  check "    and it doesn't say there is no layer" eval '! no_layer'
+done
+rm "$slots/feed/answer"
+layer 4 four
+rm "$slots/feed/4/layer.tar.zst"
+check "  and a layer without its archive" unfinished "/4/layer.tar.zst failed (curl: (22) The requested URL returned error: 404)"
+check "    also without saying there is no layer" eval '! no_layer'
+check "slot B starts as before" has B two
+check "  and has its own layer" [ "$(own B)" = "$own_b" ]
 
 # The same build again: the signed layer this slot keeps, without the feed.
 write_rootfs A 2
