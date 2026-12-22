@@ -31,6 +31,7 @@ mkdir -p "$work"
 
 sector=$(blockdev --getss "$disk")
 record=$esp/aurora/replaced-root.json
+planned=$esp/aurora/planned-partitions.json
 source "$lib/partitions.conf"
 mib=$(( 1048576 / sector ))
 efi_sectors=$(( EFI_MIB * mib ))
@@ -57,6 +58,11 @@ rootfs_bytes=$(valve_manifest "$bundle" image.rootfs.size)
 rootfs_sectors=$(( (rootfs_bytes + mib * sector - 1) / (mib * sector) * mib ))
 say "SteamOS $BUILD_ID verified: root filesystem $(( rootfs_bytes / 1048576 )) MiB"
 
+# sectors FROM TO FIRST COUNT: copied in one write, on the disk on return.
+sectors() {
+  dd if="$1" of="$2" bs=1M skip=$(( $3 * sector )) seek=$(( $3 * sector )) count=$(( $4 * sector )) \
+    iflag=fullblock,skip_bytes,count_bytes oflag=seek_bytes conv=notrunc,fsync status=none
+}
 # Root's extent and, once recorded, the partitions that replace it.
 table() { sfdisk -J "$disk"; }
 part_by_uuid() { table | jq -r --arg u "${1^^}" '.partitiontable.partitions[] | select((.uuid | ascii_upcase) == $u)'; }
@@ -85,9 +91,6 @@ if [[ -n $old ]]; then
   # The extent: Root, unchanged since the Aurora installer wrote it.
   start=$(jq -r .start <<< "$old")
   size=$(jq -r .size <<< "$old")
-  node=$(jq -r .node <<< "$old")
-  # Still the placeholder the image wrote, not anything else in its place.
-  [[ $(blkid -o value -s UUID "$node") == "$ROOT_UUID" ]] || fail "the recorded Root $node is not the placeholder $ROOT_UUID"
   # macOS ends its container, and so places the installation after it, on a
   # 4 KiB boundary only: SteamOS's partitions start at Root's first MiB.
   first=$(( (start + mib - 1) / mib * mib ))
@@ -106,16 +109,58 @@ if [[ -n $old ]]; then
     echo "start=$at, size=$length, type=$linux_type, uuid=${uuids[i]}, name=${names[i]}" >> "$layout"
     at=$(( at + length ))
   done
-  number=$(jq -r .node <<< "$old" | grep -o '[0-9]*$')
-  say "replacing Root (partition $number, $(( size / mib )) MiB) with SteamOS's partitions"
+  jq -Rn --arg root "$root_uuid" --argjson start "$start" --argjson size "$size" \
+    '{schema: 1, root: $root, start: $start, size: $size, layout: [inputs]}' "$layout" > "$work/planned.json"
+  put "$work/planned.json" "$planned"
+fi
+# With Root gone but not replaced, the plan on the ESP says where it was.
+if [[ -n $old ]] || [[ -s $planned && -z $(part_by_uuid "${uuids[0]}") ]]; then
+  [[ $(jq -r .root "$planned") == "$root_uuid" ]] || fail "aurora/planned-partitions.json is not for the recorded Root"
+  read -r start size < <(jq -r '"\(.start) \(.size)"' "$planned")
+  layout=$work/layout.sfdisk
+  jq -r '.layout[]' "$planned" > "$layout"
   # udev probes every partition when a writer closes the disk, and the kernel
   # refuses to drop a partition that is open. Hold the disk's lock, as udev
   # asks partitioning tools to, so it probes only once the table is final.
   exec {lock}< "$disk"
   flock "$lock"
-  sfdisk -q --no-reread --no-tell-kernel --delete "$disk" "$number"
-  sfdisk -q --no-reread --no-tell-kernel --append "$disk" < "$layout"
-  partx --delete --nr "$number" "$disk"
+  table > "$work/table.json"
+  # Root's space as the Aurora installer left it: nothing in it but Root, and
+  # at its start still the placeholder the image wrote.
+  inside=$(jq -r --argjson start "$start" --argjson size "$size" '.partitiontable.partitions[]
+    | select(.start < $start + $size and .start + .size > $start) | "\(.uuid | ascii_upcase) \(.start) \(.size)"' "$work/table.json")
+  [[ -z $inside || $inside == "${root_uuid^^} $start $size" ]] || fail "Root's space holds other partitions: $inside"
+  [[ $(blkid -p -O $(( start * sector )) -S $(( size * sector )) -o value -s UUID "$disk") == "$ROOT_UUID" ]] \
+    || fail "Root's space does not start with the placeholder $ROOT_UUID"
+  say "replacing Root ($(( size / mib )) MiB) with SteamOS's partitions"
+  # sfdisk writes the table once to delete and once to add, and a power cut in
+  # between would leave neither. It changes a copy of the table instead.
+  read -r head tail < <(jq -r '.partitiontable | "\(.firstlba) \(.lastlba + 1)"' "$work/table.json")
+  end=$(( $(blockdev --getsize64 "$disk") / sector ))
+  (( head * sector <= 1048576 && (end - tail) * sector <= 1048576 )) || fail "$disk's partition table is not at its two ends"
+  copy=$work/table.img
+  rm -f -- "$copy"
+  truncate -s $(( end * sector )) "$copy"
+  sectors "$disk" "$copy" 0 "$head"
+  sectors "$disk" "$copy" "$tail" $(( end - tail ))
+  number=$(jq -r .node <<< "${old:-null}" | grep -o '[0-9]*$' || :)
+  [[ -z $number ]] || sfdisk -q --sector-size "$sector" --delete "$copy" "$number"
+  sfdisk -q --sector-size "$sector" --append "$copy" < "$layout"
+  sfdisk -J --sector-size "$sector" "$copy" > "$work/new-table.json"
+  # Every other partition, macOS's too, is as it was, and the new ones fit.
+  jq -en --slurpfile old "$work/table.json" --slurpfile new "$work/new-table.json" --slurpfile record "$record" \
+    --argjson start "$start" --argjson size "$size" '
+    def ours: (.uuid | ascii_upcase) as $u | $record[0] | [.root, .partitions[]] | index($u) != null;
+    def others: .partitiontable | [.id, .firstlba, .lastlba, (.partitions[] | select(ours | not) | .node |= capture("(?<n>[0-9]+)$").n)];
+    ($old[0] | others) == ($new[0] | others)
+    and ([$new[0].partitiontable.partitions[] | select(ours)] | length == ($record[0].partitions | length)
+      and all(.start >= $start and .start + .size <= $start + $size))' > /dev/null \
+    || fail "the new partition table would change more than Root"
+  # The backup table first, then the one that is read: at every moment that
+  # one has Root or all of SteamOS's partitions.
+  sectors "$copy" "$disk" "$tail" $(( end - tail ))
+  sectors "$copy" "$disk" 1 $(( head - 1 ))
+  [[ -z $number ]] || partx --delete --nr "$number" "$disk"
   partx --add "$disk" 2> /dev/null || :
   partx --update "$disk"
   exec {lock}<&-
@@ -128,6 +173,10 @@ for i in "${!names[@]}"; do
   udevadm wait --timeout=60 "$link"
   dev[${names[i]}]=$(realpath "$link")
 done
+if [[ -e $planned ]]; then
+  rm -- "$planned"
+  sync -f "$esp/aurora"
+fi
 (( $(blockdev --getsize64 "${dev[rootfs-A]}") >= rootfs_bytes )) || fail "rootfs-A is too small for SteamOS $BUILD_ID"
 
 # Once SteamOS was installed, home holds somebody's games and files, and they
