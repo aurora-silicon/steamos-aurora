@@ -61,10 +61,11 @@ answer=\$(head -n 1 "$work/answers"); sed -i 1d "$work/answers"
 [[ \$answer != NO ]] || exit 1
 printf '%s' "\$answer" >&3
 STUB
-# A console whose keymap loads back as it was saved, unless KEYMAP_BROKEN.
+# A console whose keymap loads back as it was saved, unless KEYMAP_BROKEN. Kbd
+# 2.10.0 names Shift+Tab as here; SteamOS's kbd does not know the name.
 cat > "$work/bin/dumpkeys" <<STUB
 #!/bin/bash
-echo "keycode 16 = +a"; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
+printf 'keycode 15 = Tab Backtab\nkeycode 16 = +a\nstring Backtab = "\\\\033[Z"\n'; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
 STUB
 printf '#!/bin/bash\n' > "$work/bin/udevadm"
 cp "$work/bin/udevadm" "$work/bin/loadkeys"
@@ -102,7 +103,7 @@ key=$(cat "$work/first/recovery-key")
 grep -qF "$key" "$work/prompts" || fail "disk-password did not show the recovery key"
 [[ ! -s $work/answers ]] || fail "disk-password asked fewer questions than expected"
 [[ -z $(find "$work/first" -type f ! -perm 600) ]] || fail "key files others can read"
-[[ -s $work/first/keymap ]] || fail "disk-password saved no keymap"
+[[ $(cat "$work/first/keymap") == $'keycode 15 = Tab Tab\nkeycode 16 = +a' ]] || fail "disk-password saved the keymap $(cat "$work/first/keymap")"
 mkdir "$work/none"
 if KEYMAP_BROKEN=1 first_boot "$work/none" > /dev/null; then fail "a keymap that does not load back is accepted"; fi
 
