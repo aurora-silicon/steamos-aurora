@@ -11,6 +11,7 @@ mkdir -p "$out"
 {
   echo "slot: $(steamos-bootconf this-image), kernel $(uname -r)"
   echo "hostname: $(hostname)"
+  zone=$(readlink /etc/localtime); echo "time zone: ${zone##*/zoneinfo/}"
   grep -E '^(BUILD_ID|VERSION_ID)=' /etc/os-release
   systemd-sysext status
   ls /usr/lib/modules

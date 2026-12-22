@@ -42,7 +42,7 @@ cmp "$steam/valve-steamos-ca.pem" "$root/keys/valve-steamos-ca.pem"
 unsquashfs -q -no-xattrs -d "$work/system" "$steam/system.sqfs" usr/lib/steamos-aurora usr/share/steamos-aurora \
   etc/systemd/system > /dev/null
 lib=$work/system/usr/lib/steamos-aurora
-for file in firstboot/{firstboot,install-steamos,network,keyboard,recovery,partitions.conf} lib/valve-bundle.sh \
+for file in firstboot/{firstboot,install-steamos,network,keyboard,mac-settings,recovery,partitions.conf} lib/valve-bundle.sh \
   layer/files/usr/lib/steamos-aurora/{slot-setup,grub-config,grubenv,keyboard-setup}; do
   cmp "$root/$file" "$lib/${file##*/}"
 done

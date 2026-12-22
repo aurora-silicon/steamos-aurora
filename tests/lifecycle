@@ -198,7 +198,7 @@ check_slot() {
   local line checks=$work/test/$2/$1/checks.txt
   finished "$2"
   echo "-- slot $1 ($2)"; cat "$checks"
-  for line in "slot: $1, kernel $(uname -r)" "hostname: aurora-test" "BUILD_ID=$BUILD_ID" \
+  for line in "slot: $1, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" "BUILD_ID=$BUILD_ID" \
     "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed" "home: kept" "steam client: loads"; do
     grep -qxF -- "$line" "$checks" || fail "slot $1 ($2) lacks '$line'"
   done

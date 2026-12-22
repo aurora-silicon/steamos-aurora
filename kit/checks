@@ -65,7 +65,7 @@ sound() {
 slot_checks() {
   bash /run/initramfs/kit/slot-checks "$out"
   local checks=$out/$slot/checks.txt line
-  local lines=("slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed"
+  local lines=("slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed"
     "steam client: loads")
   # A layer without its compiled packages, which only a test without a Mac may
   # have, has no FEX.
@@ -75,6 +75,11 @@ slot_checks() {
   for line in "${lines[@]}"; do
     grep -qxF -- "$line" "$checks" && pass "$line" || fail "slot $slot lacks '$line'"
   done
+  # (The update marked it.)
+  if [[ $slot == B ]]; then
+    [[ -e /usr/lib/steamos-aurora/kit-updated && -e /var/boot/steamos-aurora/layer/kit-updated ]] \
+      && pass "slot B has its own layer" || fail "slot B does not run the layer it got with the update"
+  fi
 }
 
 # Whatever failed since the start and does not have a reason to in the kit's list.
@@ -119,6 +124,12 @@ case $task in
     bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
     grep -qx 'rauc exit 0' rauc.txt || fail "the update failed (rauc.txt, rauc-journal.txt)"
     [[ $(tail -n 1 bootconf.txt) != "$slot" ]] || fail "after the update, SteamOS still starts slot $slot"
+    # At the restart SteamOS copies this slot's /var over slot B's once more. Both
+    # have the same layer, so slot B's gets a mark to know it by.
+    mount /dev/disk/by-partsets/B/var /mnt \
+      && touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/kit-updated /mnt/boot/steamos-aurora/layer/kit-updated \
+      || fail "slot B's layer is not in its /var/boot"
+    umount /mnt
     [[ -e $kit/other-kernel ]] || sound ''
     failed_units ;;
   checks-and-back)
