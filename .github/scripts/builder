@@ -1,0 +1,24 @@
+#!/bin/bash
+# Build the builder container (.github/builder) on an arm64 machine with
+# docker, from Arch Linux ARM's root archive, checked against its build
+# system's key pinned in keys/pacman.
+# usage: builder IMAGE_NAME
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+name=${1:?image name required}
+signer=68B3537F39A313B3E574D06777193F152BDBE6A6
+[[ $(uname -m) == aarch64 ]] || { echo "builder: the container is arm64" >&2; exit 2; }
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+archive=ArchLinuxARM-aarch64-latest.tar.gz
+for file in "$archive" "$archive.sig"; do
+  curl -sSfL --proto '=https' --retry 5 --retry-all-errors -C - -o "$work/$file" \
+    "https://ca.us.mirror.archlinuxarm.org/os/$file"
+done
+gpg --batch --no-options --dearmor < "$root/keys/pacman/archlinuxarm.gpg" > "$work/key.gpg"
+gpgv --keyring "$work/key.gpg" --status-fd 1 "$work/$archive.sig" "$work/$archive" > "$work/status"
+grep -q "^\[GNUPG:\] VALIDSIG $signer " "$work/status"
+docker import "$work/$archive" alarm-base > /dev/null
+rm -- "$work/$archive"
+docker build --tag "$name" --file "$root/.github/builder/Dockerfile" "$root"

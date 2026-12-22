@@ -1,6 +1,6 @@
 # Shared by tools/check-layer and tools/assemble-layer: the [aurora]
-# repository, verified with the pacman keyring, and the ELF check of files
-# against a SteamOS root filesystem.
+# snapshot layer/sources pins, verified with the pacman keyring, and the ELF
+# check of files against a SteamOS root filesystem.
 import hashlib
 import io
 import re
@@ -11,9 +11,12 @@ import urllib.request
 from compression import zstd
 from pathlib import Path
 
+SOURCES = dict(line.split('=', 1)
+               for line in (Path(__file__).resolve().parent.parent / 'layer/sources').read_text().splitlines()
+               if '=' in line and not line.startswith('#'))
 # [aurora] signs its database; Arch Linux ARM signs each package instead.
 REPOS = {
-    'aurora': ('https://aurorasilicon.org/alarm-aurora/testing/aarch64', True),
+    'aurora': ('https://github.com/aurora-silicon/alarm-aurora/releases/download/' + SOURCES['AURORA_SNAPSHOT'], True),
     'core': ('http://mirror.archlinuxarm.org/aarch64/core', False),
     'extra': ('http://mirror.archlinuxarm.org/aarch64/extra', False),
 }
@@ -37,9 +40,13 @@ def verify(signature, data):
 def database(cache, repo='aurora'):
     """{name: desc} of one repository's database."""
     url, signed = REPOS[repo]
-    db = fetch(f'{url}/{repo}.db', cache / repo / f'{repo}.db')
+    # One database per snapshot: a cache kept from another one has its own.
+    directory = cache / repo / url.rsplit('/', 1)[1]
+    db = fetch(f'{url}/{repo}.db', directory / f'{repo}.db')
     if signed:
-        verify(fetch(f'{url}/{repo}.db.sig', cache / repo / f'{repo}.db.sig'), db)
+        verify(fetch(f'{url}/{repo}.db.sig', directory / f'{repo}.db.sig'), db)
+        if hashlib.sha256(db.read_bytes()).hexdigest() != SOURCES['AURORA_DB_SHA256']:
+            sys.exit(f'{url}: the database is not the one layer/sources pins')
     packages = {}
     with tarfile.open(db) as archive:
         for member in archive:
