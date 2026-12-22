@@ -90,9 +90,12 @@ class System:
 
     def __init__(self, root, run_directory, cmdline='quiet', sys_firmware=None):
         self.root, self.run_directory = Path(root), run_directory
-        # A root is a mount point: slot-setup makes its mounts private.
-        run('mount', '--bind', self.root, self.root)
-        self.mounts = [self.root]
+        # A root is a mount point: slot-setup makes its mounts private. A
+        # started slot is one already, and a bind would hide what is in it.
+        self.mounts = []
+        if not self.root.is_mount():
+            run('mount', '--bind', self.root, self.root)
+            self.mounts.append(self.root)
         for name in ('dev', 'sys', 'proc', 'run', 'tmp'):
             if not (self.root / name).is_dir():
                 (self.root / name).mkdir()
@@ -436,7 +439,7 @@ check(not unlocking, f'encrypt=0: nothing to unlock in the initramfs {unlocking}
 system = slot.start()
 check(not (work / 'slot/var/lib/steamos-aurora/unlock.keymap').exists(), 'encrypt=0: no saved keymap')
 answer = system('steamos-aurora-disk-password', input='', capture_output=True, check=False)
-check(answer.returncode == 1 and 'not encrypted' in answer.stderr, 'encrypt=0: the password tool says it is not encrypted')
+check(answer.returncode == 1 and 'not encrypted' in answer.stderr, f'encrypt=0: the password tool says it is not encrypted ({answer.returncode}: {answer.stderr.strip()})')
 slot.stop()
 new_run()
 drop_disk()
