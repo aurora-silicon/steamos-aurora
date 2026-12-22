@@ -1,13 +1,44 @@
 """kit/load with a stand-in proxy client: what reaches the Mac's loader. And what kit/build-kit refuses."""
 import hashlib
 import json
+import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'kit'))
+import ssd_out
+
 ARGUMENTS = 'quiet module_blacklist=nvme_apple,mmc_block,spi_nor panic=10'
+
+HANDOFF = 'aurora,sep-handoff-version'
+
+
+def device_tree(sep='sep@3aa600000', handoff=True, alias=True, status=None, ssd=True):
+    """A Mac's device tree, with what aura looks at before it starts the SSD.
+    status: of the SSD's nodes, None for a tree that says nothing (as the J516s's)."""
+    def node(name, *children, **properties):
+        made = ssd_out.Node(name)
+        made.children = list(children)
+        for key, value in properties.items():
+            made.properties[key.replace('__', ',').replace('_', '-')] = value if isinstance(value, bytes) else struct.pack('>I', value)
+        return made
+    off = {} if status is None else {'status': status.encode() + b'\0'}
+    nodes = [node(sep, compatible=b'apple,sep\0', status=b'okay\0', **({'aurora__sep_handoff_version': 1} if handoff else {}))]
+    aliases = {'sep': f'/soc/{sep}'.encode() + b'\0'}
+    if ssd:
+        nodes += [node('mbox@0', compatible=b'apple,asc-mailbox-v4\0', phandle=0x17, **off),
+                  node('iommu@10000', compatible=b'apple,t6000-sart\0', phandle=0x18, **off),
+                  node('nvme@40000', compatible=b'apple,t8132-nvme-ans2\0apple,t8103-nvme-ans2\0', mboxes=0x17, apple__sart=0x18, **off)]
+        if alias:
+            aliases['ans'] = b'/soc/nvme@40000\0'
+    tree = ssd_out.Tree.__new__(ssd_out.Tree)
+    tree.root = node('', node('aliases', **aliases), node('chosen'), node('soc', *nodes), compatible=b'apple,j773g\0')
+    tree.reserved, tree.cpu = [], 0
+    return tree.blob()
 
 
 class Load(unittest.TestCase):
@@ -23,14 +54,25 @@ class Load(unittest.TestCase):
             'class ProxyUtils:\n    def __init__(self, p, heap_size=None, aura_heap=1):\n'
             '        self.heap, self.iface, self.base = heap_size, self, 0x800\n'
             f'    def readmem(self, address, size):\n        return open({str(self.memory)!r}, "rb").read()[address - 0x800:][:size]\n')
+        # What the Mac has of the tree, and what aura and Linux would get of it.
+        self.sent = Path(directory.name) / 'sent'
         (self.client / 'tools/linux.py').write_text(
-            'import json, sys\nfrom aura.proxy import *\nfrom aura.proxyutils import *\nprint(json.dumps([ProxyUtils(Proxy()).heap, *sys.argv[1:]]))\n')
-        (self.client / 'aura/proxy.py').write_text('class Proxy:\n    def wdt_disable(self):\n        print("watchdog off")\n')
+            'import json, sys\nfrom aura.proxy import *\nfrom aura.proxyutils import *\np = Proxy()\nu = ProxyUtils(p)\n'
+            'tree = open(sys.argv[2], "rb").read()\n'
+            f'memory = open({str(self.memory)!r}, "ab")\n'
+            'at = 0x800 + memory.tell()\nmemory.write(tree)\nmemory.close()\n'
+            'p.kboot_prepare_dt(at)\np.kboot_boot(0)\n'
+            f'open({str(self.sent)!r}, "wb").write(tree)\n'
+            'print(json.dumps([u.heap, *sys.argv[1:]]))\n')
+        (self.client / 'aura/proxy.py').write_text(
+            'class Proxy:\n    def wdt_disable(self):\n        print("watchdog off")\n'
+            '    def kboot_prepare_dt(self, address):\n        print("aura prepares the tree")\n        return 0\n'
+            '    def kboot_boot(self, address):\n        print("aura starts Linux")\n')
         aura = b'code' * 5 + b'##aura_ver##1.2.3\0data'
         self.memory.write_bytes(aura + b'heap')
         (self.kit / 'dtbs').mkdir(parents=True)
         for name, data in (('vmlinuz', b'k'), ('initramfs.img', b'i' * 1000), ('cmdline', ARGUMENTS.encode() + b'\n'),
-                           ('aura.bin', aura), ('dtbs/t6030-j514s.dtb', b'd')):
+                           ('aura.bin', aura), ('dtbs/t6030-j514s.dtb', device_tree())):
             (self.kit / name).write_bytes(data)
         self.write_sums()
 
@@ -48,14 +90,61 @@ class Load(unittest.TestCase):
         self.assertIn('watchdog off', result.stdout)
         heap, kernel, dtb, initramfs, *options = json.loads(result.stdout.splitlines()[-1])
         self.assertEqual(heap, (1 << 30) + 1000)
-        self.assertEqual([Path(p).relative_to(self.kit).as_posix() for p in (kernel, dtb, initramfs)],
-                         ['vmlinuz', 'dtbs/t6030-j514s.dtb', 'initramfs.img'])
+        self.assertEqual([Path(p).relative_to(self.kit).as_posix() for p in (kernel, initramfs)], ['vmlinuz', 'initramfs.img'])
+        self.assertEqual(Path(dtb).name, 't6030-j514s.dtb')
+        self.assertFalse(Path(dtb).exists(), 'the changed tree is left behind')
         self.assertEqual(options, ['--tty=/dev/ttyUSB0', '--compression', 'none', '--bootargs', f'{ARGUMENTS} kit.wait=60'])
+
+    def use_tree(self, blob):
+        (self.kit / 'dtbs/t6030-j514s.dtb').write_bytes(blob)
+        self.write_sums()
+
+    def test_takes_the_ssd_out_of_the_tree(self):
+        for name, blob in {
+            'as in the kit': device_tree(),
+            'a MacBook: the nodes have no status': device_tree(alias=False),
+            'a J773g: the nodes are disabled': device_tree(status='disabled'),
+            'the nodes are on': device_tree(status='okay', alias=False),
+            'without the property': device_tree(handoff=False),
+            'the SEP has another name': device_tree(sep='secure-enclave@4'),
+        }.items():
+            with self.subTest(name):
+                self.use_tree(blob)
+                result = self.load('t6030-j514s.dtb')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('aura starts Linux', result.stdout)
+                sent = self.sent.read_bytes()
+                self.assertNotIn(HANDOFF.encode(), sent)
+                nodes = dict(ssd_out.Tree(sent).root.walk())
+                self.assertNotIn('ans', nodes['/aliases'].properties)
+                for node in 'mbox@0', 'iommu@10000', 'nvme@40000':
+                    self.assertEqual(nodes[f'/soc/{node}'].properties['status'], b'disabled\0')
+                self.assertIn('apple,sart', nodes['/soc/nvme@40000'].properties)    # aura looks for it
+                self.assertIn("the Mac's SSD is not in", result.stdout.split('aura prepares')[0])
+
+    def test_refuses_a_tree_it_cannot_take_the_ssd_out_of(self):
+        for name, blob in {'no SSD': device_tree(ssd=False), 'no tree': b'd', 'cut off': device_tree()[:-300]}.items():
+            with self.subTest(name):
+                self.use_tree(blob)
+                self.refused("cannot take the Mac's SSD out of", 't6030-j514s.dtb')
+
+    def test_refuses_another_tree_in_the_macs_memory(self):
+        loader = self.client / 'tools/linux.py'
+        loader.write_text(loader.read_text().replace('memory.write(tree)', "memory.write(open(%r, 'rb').read())" % str(self.kit / 'dtbs/t6030-j514s.dtb')))
+        self.refused('has another device tree', 't6030-j514s.dtb')
+        self.assertFalse(self.sent.exists())
+
+    def test_refuses_a_loader_that_starts_linux_some_other_way(self):
+        loader = self.client / 'tools/linux.py'
+        loader.write_text(loader.read_text().replace('p.kboot_prepare_dt(at)\n', ''))
+        self.refused('in a way load does not know', 't6030-j514s.dtb')
 
     def refused(self, reason, *arguments):
         result = self.load(*arguments)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(reason, result.stderr)
+        self.assertNotIn('aura prepares', result.stdout)
+        self.assertNotIn('aura starts', result.stdout)
         self.assertNotIn('[', result.stdout)
 
     def test_refuses_arguments_that_are_not_the_kits(self):

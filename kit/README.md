@@ -6,6 +6,10 @@ It checks what CI cannot: Aurora's kernel and drivers with this layer, Game Mode
 
 ## What keeps the Mac's own system safe
 
+The kit never starts the internal SSD, and never reads or writes data on it.
+
+- [load](load) changes the Mac's device tree before it sends it ([ssd_out.py](ssd_out.py)). As it is in the kit, nearly every one tells aura to prepare the Secure Enclave for Linux, and for that aura starts the SSD and reads from it. `load` takes that out (`aurora,sep-handoff-version`) and switches the SSD off for Linux. It looks at the changed tree again before it sends it, and in the Mac's memory before aura gets it. No option turns that off.
+- Two things aura does on a Mac with an M4 that no loader can turn off. It reads which memory the SSD's controller may use (its SART registers), and it switches on the power of PCIe, and with it that of the SSD's part. Neither starts the SSD.
 - The kernel refuses the drivers of internal storage for as long as it runs: `module_blacklist=nvme_apple,mmc_block,spi_nor` and `initcall_blacklist=nvme_init` ([cmdline](cmdline)). `spi_nor` is the chip that holds the Mac's boot settings. None of these drivers is in the kit's initramfs either.
 - [storage-guard](storage-guard) is the first thing the kit runs, before any driver loads. It stops unless those arguments are in force, none of the drivers is in the kernel, and every disk is a RAM disk, a loop device or on USB. It runs again before each start, and in the installed SteamOS.
 - A udev rule restarts the Mac at once if such a disk appears all the same.
@@ -42,7 +46,7 @@ The Mac needs:
 
 ## Starting it
 
-Download the `kit` artifact of a [Build run](../.github/workflows/build.yml), or build it with `kit/build-kit`, and unpack it on another computer. An artifact loses the programs' permissions: `chmod +x load receive-report`. It has the kernel, the initramfs, the kernel's arguments (`cmdline`), every Mac's device tree (`dtbs/`), the aura that starts them (`aura.bin`), and `load`, which does that over USB on a Mac whose m1n1 or aura waits for its proxy.
+Download the `kit` artifact of a [Build run](../.github/workflows/build.yml), or build it with `kit/build-kit`, and unpack it on another computer. An artifact loses the programs' permissions: `chmod +x load receive-report`. It has the kernel, the initramfs, the kernel's arguments (`cmdline`), every Mac's device tree (`dtbs/`), the aura that starts them (`aura.bin`), and `load` with `ssd_out.py`, which does that over USB on a Mac whose m1n1 or aura waits for its proxy.
 
 Get the proxy client of the version `aura.bin` has (`grep -ao '##aura_ver##[^[:cntrl:]]*' aura.bin`), here 1.0.0b23.1. Then start `aura.bin` in the place of what waits on the Mac, whatever its version. It lives in RAM and waits for its proxy in turn:
 
@@ -58,7 +62,7 @@ Once the serial device is back, start the kit:
 ./load aura/proxyclient . t6030-j514s.dtb kit.report=http://ADDRESS:8099
 ```
 
-`load` refuses to start on any other aura: an older one may hand the kernel over in a way it does not know, and newer ones leave starting Linux to the second stage. It checks the kit against its `SHA256SUMS` and hands it to the proxy client's own `tools/linux.py`, with more memory for the initramfs than that takes by default. After `--` it passes `--tty=DEVICE` on to `tools/linux.py`, and refuses its other options, which could replace the kit's arguments. Another loader works too, if it passes all of `cmdline`: without those arguments the kit stops.
+`load` refuses to start on any other aura: an older one may hand the kernel over in a way it does not know, and newer ones leave starting Linux to the second stage. It checks the kit against its `SHA256SUMS` and hands it to the proxy client's own `tools/linux.py`, with more memory for the initramfs than that takes by default. After `--` it passes `--tty=DEVICE` on to `tools/linux.py`, and refuses its other options, which could replace the kit's arguments. Use no other loader: the device tree has to be changed first, as above, and without all of `cmdline` the kit stops.
 
 Start nothing else in the proxy first, least of all the internal SSD's controller: the kit needs none of it. A Mac with an M4, an A18 Pro or anything newer needs aura as the installer enrolls it, which leaves room for a kernel where those chips let every CPU run code ([aura's notes](https://github.com/aurora-silicon/aura/blob/main/docs/macho-boot-object.md#running-the-os)). Without that room aura refuses to start the kit and says so.
 
