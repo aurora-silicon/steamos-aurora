@@ -16,8 +16,8 @@
 #
 # Needs root on an arm64 machine with docker that nobody else uses. The kit's
 # guard would refuse this machine, whose disks are not on USB, so the kit gets a
-# /sys without them; tests/kit-refusal shows that it does refuse. What would
-# restart the machine goes to /dev/null.
+# /sys and a /proc/partitions without them; tests/kit-refusal shows that it does
+# refuse. What would restart the machine goes to /dev/null.
 set -euo pipefail
 trap 'echo "kit-boot failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -35,6 +35,8 @@ cleanup() {
   [[ -z ${MIRROR_PID:-} ]] || kill "$MIRROR_PID" 2> /dev/null || :
   [[ -z ${receiver:-} ]] || kill "$receiver" 2> /dev/null || :
   [[ -z ${meter:-} ]] || kill "$meter" 2> /dev/null || :
+  [[ -z ${lister:-} ]] || kill "$lister" 2> /dev/null || :
+  rm -f /dev/kit-boot-partitions
   docker rm -f kit-net > /dev/null 2>&1 || :
   if mountpoint -q "$work/initrd"; then umount -l "$work/initrd"; fi
   systemctl start "${units[@]}" || :
@@ -92,6 +94,17 @@ sed -n 's/.*module_blacklist=\([^ ]*\).*/\1/p' "$files/cmdline" > "$files/cmdlin
 # The kit's first program needs a watchdog to open; a file does.
 [[ -e /dev/watchdog ]] || touch /dev/watchdog
 
+# The kernel's list of partitions without this machine's disks, which may be
+# NVMe as a Mac's: in /dev, which every start of the kit shares. Written over in
+# its place, and only when it changes, since the kit has the file itself.
+partitions() { grep -E '^(major|$)|(loop|zram|nbd|ram)[0-9]' /proc/partitions; }
+partitions > /dev/kit-boot-partitions
+while sleep 0.2; do
+  listed=$(partitions; echo .)
+  [[ $listed == "$(cat /dev/kit-boot-partitions; echo .)" ]] || printf '%s' "${listed%.}" > /dev/kit-boot-partitions
+done &
+lister=$!
+
 systemctl stop "${units[@]}"
 mkdir -p /sys/fs/cgroup/kit-boot
 while sleep 20; do
@@ -123,6 +136,7 @@ while :; do
   runner=$!
   while kill -0 "$runner" 2> /dev/null; do
     if grep -aq '^RESULT: ' "$log"; then break 2; fi
+    if grep -aq '^AURORA KIT: STOPPED' "$log"; then echo "kit-boot: the kit refuses to start" >&2; break 2; fi
     (( SECONDS < deadline )) || { echo "kit-boot: out of time" >&2; break 2; }
     sleep 2
   done

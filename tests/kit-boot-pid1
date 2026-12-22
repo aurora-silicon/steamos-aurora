@@ -24,6 +24,8 @@ while umount "$tree/dev/console" 2> /dev/null; do :; done
 mount --bind "$console" "$tree/dev/console"
 mount -t proc proc "$tree/proc"
 mount --bind /dev/null "$tree/proc/sysrq-trigger"
+# The kernel's partitions without this machine's own, kept by kit-boot.
+mount --bind "$tree/dev/kit-boot-partitions" "$tree/proc/partitions"
 if [[ $stage == first ]]; then
   mount --bind "$tree/kit/cmdline" "$tree/proc/cmdline"
   mount --bind "$tree/kit/meminfo" "$tree/proc/meminfo"
