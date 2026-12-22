@@ -41,6 +41,13 @@ extra/cpio              usr/bin/cpio
 extra/alsa-ucm-conf     usr/share/alsa/ucm2/
 alsa-ucm-conf-aurora    usr/share/alsa/ucm2/
 aurora-audio            usr/share/asahi-audio/
+# The plugin the microphone graphs (usr/share/asahi-audio/*/mic*.json) run in.
+# Without it a MacBook has no built-in microphone: WirePlumber hides the raw
+# one even when its graph cannot load.
+# J604, J704 and J714 still have none: their graphs also use the LSP limiter,
+# and lsp-plugins-lv2 needs a newer glibc than SteamOS's.
+triforce-lv2            usr/lib/lv2/triforce.lv2/
+triforce-lv2            usr/share/licenses/triforce-lv2/
 aurora-audio            usr/share/pipewire/pipewire.conf.d/99-asahi.conf
 aurora-audio            usr/share/pipewire/pipewire-pulse.conf.d/99-asahi.conf
 aurora-audio            usr/share/wireplumber/scripts/
