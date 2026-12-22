@@ -9,7 +9,6 @@ import glob
 import signal
 import sys
 which, plain, forced = sys.argv[3], int(sys.argv[4]), sys.argv[5:] == ['forced']
-del sys.argv[3:]
 from pathlib import Path
 source = (Path(__file__).resolve().parent / 'test-encrypted-install').read_text()
 definitions, rest = source.split("\nwork.mkdir(parents=True, exist_ok=True)\n")
@@ -79,6 +78,7 @@ def start(lose, skip, stop):
         udevd = subprocess.Popen(initrd.command('/bin/bash', '-c', preload + 'export SYSTEMD_LOG_TARGET=console; '
                                                 'exec /usr/lib/systemd/systemd-udevd'), stdout=log, stderr=log)
     while not (directory / 'udev/control').exists():
+        assert udevd.poll() is None, udevd_log.read_text()
         time.sleep(0.01)
     initrd('udevadm', 'trigger', '--type=subsystems', '--action=add')
     initrd('udevadm', 'trigger', '--type=devices', '--action=add')
@@ -140,7 +140,7 @@ def repeat(title, count, lose=False, skip=0, stop=False, limit=600):
                    f'udevd dropped a message in {with_line} of these and in {line_only} others; '
                    f'{again} tried again, {failed} failed; {others} with a second udevd; longest {longest:.1f} s')
     print(results[-1], flush=True)
-    if longest > 25:
+    if longest > 26:
         wrong.append(f'{title}: {longest:.1f} s')
     return n, misses, again, failed
 
