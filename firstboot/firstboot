@@ -153,6 +153,7 @@ run_install() {
 # The install, once every check has passed.
 installed=0
 kept=0
+password_note=
 if (( failures == 0 )) && starts_steamos && ! /usr/lib/steamos-aurora/recovery; then
   kept=1
 elif (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdline; then
@@ -164,6 +165,7 @@ elif (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdlin
   else
     bad "the install did not finish; starting this Mac again resumes it"
   fi
+  (( installed )) && [[ -e $work/keys/note ]] && password_note=$(< "$work/keys/note")
   rm -rf -- "$work/keys"
 fi
 
@@ -171,6 +173,7 @@ echo
 errors=$(dmesg --level=err,crit,alert,emerg 2>/dev/null)
 note "kernel errors: $(grep -c . <<< "$errors")"
 [[ -z $errors ]] || sed 's/^/        /' <<< "$errors" | tail -n 20
+[[ -z $password_note ]] || note "disk password: $password_note"
 echo
 if (( kept )); then
   echo "RESULT: SteamOS left as it is; restarting into it"

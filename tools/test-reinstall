@@ -215,7 +215,7 @@ case $* in
     [ "$1" != STOP ] || exit 1
     printf %s "$1" >&3
     exit ;;
-  *"Recovery key"*) exit 0 ;;
+  *"Recovery key"* | *--msgbox*) exit 0 ;;
 esac
 echo question >> "$MAC/steps"
 case "$ANSWER $*" in
@@ -359,7 +359,7 @@ encrypted_as() { # DIR KIND: its containers, and no secret where macOS can read 
       cmp -s "$mac/dev/$name/luks" "$work/before-encrypted/dev/$name/luks" || return 1
     fi
   done
-  is "$mac/dev/var-A/inside/lib/steamos-aurora/unlock.keymap" $'# layout: Test\nkeycode 16 = q' || return 1
+  [[ $(grep -v ' = VoidSymbol$' "$mac/dev/var-A/inside/lib/steamos-aurora/unlock.keymap") == $'# layout: Test\nkeycode 16 = q' ]] || return 1
   grep -rqF -e secret -e "$recovery" -e "$(sed -n 's/^2 //p' "$mac/dev/home/luks")" "$mac"/{output,dev/{esp,efi-A,rootfs-A}}
   [[ $? == 1 ]]
 }
@@ -410,7 +410,7 @@ again() { # KIND
   check "  after a question" asked "$mac"
 }
 # What is typed as the disk password of an encrypted SteamOS.
-typed() { # NAME TYPED
+typed() { # NAME TYPED [NOTE]: NOTE is what the report ends with
   local mac=$work/mac-typed-${1//[^a-zA-Z]/-}
   new_mac "$mac" encrypted
   run "$mac" TYPED="$2"
@@ -420,7 +420,11 @@ typed() { # NAME TYPED
     check "  before the network" is_not_in "$mac/steps" network
   else
     check "$1: SteamOS installed again" finishes "$mac" encrypted
+    [[ -z ${3:-} ]] || check "  and the report ends with how to get a password that works" ends "$mac" "$3"
   fi
+}
+ends() { # DIR NOTE
+  grep -B 2 '^RESULT: SteamOS installed' "$1/dev/esp/aurora/steamos-firstboot-report.txt" | grep -q "disk password: $2.*sudo steamos-aurora-disk-password"
 }
 # An encrypted SteamOS with a partition that lost its header, or its key slots.
 damaged() { # PARTITION NAME TYPED [lose_slots]
@@ -609,7 +613,8 @@ start typed "a wrong password" "wrong STOP"
 start typed "no password" "STOP"
 for only in var-A var-B home; do start typed "a password that opens only $only" "only-$only STOP"; done
 start typed "a wrong password, then the right one" "wrong secret"
-start typed "the recovery key in lower case, without dashes" "abcdefghjklmnpqrstuvwxyz"
+start typed "the recovery key in lower case, without dashes" "abcdefghjklmnpqrstuvwxyz" "You typed the recovery key"
+start typed "a password that opens only home, then the recovery key" "only-home $recovery" "SteamOS's slot A and slot B won't take"
 before="menu confirm keyboard network download split signature unpack build size partitions room esp-copy"
 after="extract mkfs mac-settings slot-setup bootconf"
 containers="open-var-A open-var-B open-home"
@@ -635,7 +640,7 @@ wait
 cat "$work"/result-* | tee "$work/results"
 stops=$(( 13 + 18 + 5 + 5 * 4 + 5 + 3 ))
 home_checks=$(( 2 * (2 * 2 + 2 * 6 + 1) + 4 * 6 + 6 + 2 * 2 ))
-expected=$(( 5 + 2 + home_checks + 2 * 4 + 3 * 5 + 2 + 2 * 2 * (2 * 2 + 3) + 2 * 3 + 2 * 2 * 5 + 2 * 2 * stops + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
+expected=$(( 5 + 2 + home_checks + 2 * 4 + 3 * 5 + 1 + 2 * 2 + 2 * 2 * (2 * 2 + 3) + 2 * 3 + 2 * 2 * 5 + 2 * 2 * stops + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
 passed=$(grep -c '^ok ' "$work/results" || :)
 (( passed == expected && $(wc -l < "$work/results") == expected )) \
   || { echo "test-reinstall: $passed of $expected checks passed" >&2; exit 1; }

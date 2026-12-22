@@ -81,6 +81,13 @@ luks_whole() {
   luks_has_slot "$1" "$LUKS_RECOVERY_SLOT"
 }
 
+# Put the saved KEYMAP on CONSOLE with everything it says and nothing from
+# before: a file without combinations for its dead keys would leave the ones the
+# console had. The password is chosen and asked for with this one command, so
+# the same keys type the same characters each time.
+# usage: keymap_load CONSOLE KEYMAP
+keymap_load() { loadkeys -q --clearcompose -C "$1" "$2"; }
+
 # The characters of TEXT that no key types with KEYMAP, a file or the name of a
 # keymap, each once. A character that takes a dead key or Compose counts as one
 # of them. Returns 1 if there are any, 2 if loadkeys refuses KEYMAP.

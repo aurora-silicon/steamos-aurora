@@ -49,7 +49,7 @@ cryptsetup isLuks "$links/by-partuuid/$self" || { say "the slot's var ($self) is
 keymap=$here/../unlock.keymap
 keys= layout=$(keymap_name "$keymap")
 [[ -z $layout ]] || layout=" (keyboard layout: $layout)"
-if ! loadkeys -q -C /dev/tty0 "$keymap"; then
+if ! keymap_load /dev/tty0 "$keymap"; then
   layout=
   say "could not load the Mac's keyboard layout"
   keys="The Mac's keyboard layout did not load: the keys are those of a US keyboard. "
