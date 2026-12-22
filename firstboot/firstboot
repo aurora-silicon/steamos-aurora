@@ -141,7 +141,7 @@ run_install() {
     # With a boot configuration SteamOS was installed before, and its home may
     # hold files: install-steamos keeps var-A, var-B and home, so they must open.
     if [[ -n $record && -e $espdir/SteamOS/conf/A.conf ]]; then
-      mapfile -t containers < <(jq -r '.partitions[2, 5, 6] | "/dev/disk/by-partuuid/" + ascii_downcase' "$record")
+      mapfile -t containers < <(jq -r --arg dir /dev/disk/by-partuuid '.partitions[2, 5, 6] | $dir + "/" + ascii_downcase' "$record")
     fi
     /usr/lib/steamos-aurora/disk-password "$keys" "${containers[@]}" || return
   fi
