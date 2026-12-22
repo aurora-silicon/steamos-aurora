@@ -66,7 +66,7 @@ for unit in steamos-partsets steamos-aurora-sysext steamos-aurora-restart aurora
 done > "$2/initramfs.txt"
 SH
 
-# BUILD NAME: the layer NAME for a SteamOS build, on the feed.
+# BUILD NAME [LAYOUT]: the layer NAME for a SteamOS build, on the feed.
 openssl genpkey -algorithm ed25519 -out "$work/key.pem"
 layer() {
   local out=$slots/feed/$1 tree=$work/tree file
@@ -82,8 +82,8 @@ layer() {
   : > "$tree/usr/share/steamos-aurora/grub.d/test.cfg"
   tar -C "$tree" -c usr | zstd -q > "$out/layer.tar.zst"
   jq -n --arg build "$1" --arg name "$2" --arg sum "$(sha256sum < "$out/layer.tar.zst" | cut -d' ' -f1)" \
-    --argjson bytes "$(stat -c %s "$out/layer.tar.zst")" \
-    '{version: $name, archive: "layer.tar.zst", bytes: $bytes, sha256: $sum, steamos_build_id: $build}' > "$out/layer.json"
+    --argjson bytes "$(stat -c %s "$out/layer.tar.zst")" --argjson layout "${3-2}" \
+    '{layout: $layout, version: $name, archive: "layer.tar.zst", bytes: $bytes, sha256: $sum, steamos_build_id: $build}' > "$out/layer.json"
   openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$out/layer.json" -out "$out/layer.json.sig"
 }
 # SLOT BUILD: what SteamOS's updater writes before the handler runs.
@@ -214,6 +214,9 @@ unfinished() { # MESSAGE
   run B <<< "if $update; then exit 1; fi; [[ ! -e /run/steamos-atomupd ]]" \
     && grep -F "$1" "$work/log" | grep -qF "; the update stays unfinished" || { cat "$work/log"; return 1; }
 }
+refuses_layout() { # MESSAGE
+  run B <<< "if $update; then exit 1; fi; [[ ! -e /run/steamos-atomupd ]]" && grep -qF "slot-setup: $1" "$work/log" || { cat "$work/log"; return 1; }
+}
 no_layer() { grep -q "no Aurora layer" "$work/log"; }
 write_rootfs A 4
 own_b=$(own B)
@@ -228,6 +231,11 @@ layer 4 four
 rm "$slots/feed/4/layer.tar.zst"
 check "  and a layer without its archive" unfinished "/4/layer.tar.zst failed (curl: (22) The requested URL returned error: 404)"
 check "    also without saying there is no layer" eval '! no_layer'
+layer 4 four 3
+check "slot B: a layer with another slot layout leaves the update unfinished, and says why" \
+  refuses_layout "the layer's slot layout is 3, but this version of Aurora sets up layout 2; the slot would not start"
+layer 4 four null
+check "  and so does one without a layout" refuses_layout "the layer's slot layout is none, but this version of Aurora sets up layout 2"
 check "slot B starts as before" has B two
 check "  and has its own layer" [ "$(own B)" = "$own_b" ]
 
