@@ -1,0 +1,6 @@
+[Unit]
+Description=Aurora kit: end a start that takes too long
+DefaultDependencies=no
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "out of time" > /run/initramfs/report/deadline; systemctl --no-block reboot'

@@ -1,0 +1,228 @@
+#!/bin/bash
+# kit/speakers without a Mac: against stand-ins for systemd, PipeWire and
+# speakerguardd's upgrade tool, in every way a start can go. After each one the
+# speakers must be gone, the units masked, and nothing left running.
+#
+# usage: test-speakers [KIT_SPEAKERS]
+set -uo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+script=$(realpath "${1:-$here/speakers}")
+work=$(mktemp -d)
+trap 'kill $(jobs -rp) 2> /dev/null; rm -rf -- "${work:?}"' EXIT
+stand_in() { { echo "#!/bin/bash"; cat; } > "$1"; chmod +x "$1"; }
+bin=$work/bin
+mkdir "$bin"
+# Waits are ten times shorter, and the paths are the case's own.
+sed -E -e 's|/usr/lib/steamos-aurora/speakers-off|speakers-off|g; s|=/run/|=$MAC/run/|g; s|"\$\(dirname -- "\$\{BASH_SOURCE\[0\]\}"\)/lib"|"$MAC/lib"|' \
+  -e 's/^export PATH=.*//; s/within (60|180) /within 4 /g; s/within (20|30) /within 2 /g; s/sleep 1;/sleep 0.1;/; s/sleep 0\.2;/sleep 0.05;/; s/sleep 15/sleep 0.1/; s/sleep 5$/sleep 0.5/' \
+  "$script" > "$bin/speakers"
+chmod +x "$bin/speakers"
+
+# The Mac's state is files: masked, supervisor, speakers, loud, null, session.
+cat > "$work/lib" <<'SH'
+as_user() { [[ -e $MAC/session ]] || return 1; "$@"; }
+muted='Volume: 0.00 [MUTED]'
+SH
+stand_in "$bin/systemctl" <<'SH'
+echo "systemctl $*" >> "$MAC/calls"
+# As systemd does: the drop-in's command first, with the unit's environment.
+limits() {
+  local command; command=$(sed -n 's/^ExecStartPre=//p' "$MAC"/run/systemd/system/speakerguardd-v2.service.d/80-*.conf)
+  [[ -n $command && $CASE != no-check ]] || { : > "$MAC/pre"; return 0; }
+  bash -c "${command/'${SGV2_PARAMS}'/$MAC/params.bin}" >> "$MAC/journal" 2>&1; local status=$?
+  echo "{ path=/usr/bin/bash ; argv[]=$command ; ignore_errors=no ; pid=1 ; code=exited ; status=$status }" > "$MAC/pre"
+  return $status
+}
+up() { limits || { echo failed > "$MAC/supervisor"; exit 1; }; echo active > "$MAC/supervisor"; echo "$RANDOM$RANDOM" > "$MAC/invocation"; [[ $CASE != comes-up-loud ]] || touch "$MAC/loud"; link; }
+case "$*" in
+  *is-enabled*) [[ -e $MAC/masked ]] && { echo masked-runtime; exit 1; }; echo enabled ;;
+  *show*LoadState*) [[ -e $MAC/masked ]] && echo masked || echo loaded ;;
+  *show*ActiveState*) cat "$MAC/supervisor" ;;
+  *show*InvocationID*) cat "$MAC/invocation" ;;
+  *show*ExecStartPre*) cat "$MAC/pre" ;;
+  "mask "*) touch "$MAC/masked" ;;
+  "unmask "*) rm -f "$MAC/masked" ;;
+  *"kill"*user@1000*) rm -f "$MAC/session" "$MAC/speakers" ;;
+  *"stop user@1000"*) rm -f "$MAC/session" "$MAC/speakers" ;;
+  "kill "*) case $CASE in stays-down) echo failed > "$MAC/supervisor" ;; *) up ;; esac ;;
+  "stop "*) echo inactive > "$MAC/supervisor"
+    # The self-check of a start that was cut short ends after it.
+    [[ $* != *-selfcheck.service* ]] || touch "$MAC/no-self-check"
+    [[ $CASE != self-check-runs-on || -e $MAC/ends ]] || { touch "$MAC/ends"
+      ( sleep 1; [[ -e $MAC/no-self-check ]] || link ) > /dev/null 2>&1 & } ;;
+  "start "*) [[ $CASE != no-restart ]] || exit 1; up ;;
+  "restart "*) # its ExecStart is /usr/bin/false now
+    echo failed > "$MAC/supervisor"
+    case $CASE in
+      stays-loud) touch "$MAC/loud" ;;
+      speakers-stay) ;;
+      comes-back) speakers-off; ( sleep 0.3; touch "$MAC/speakers" ) & ;;
+      *) speakers-off ;;
+    esac
+    exit 1 ;;
+  "--user restart"*) touch "$MAC/null" ;;
+esac
+exit 0
+SH
+stand_in "$bin/speakers-off" <<'SH'
+echo "speakers-off" >> "$MAC/calls"
+echo "speakerguardd-v2.service is failed (failed): removing the speakers from the session" >> "$MAC/journal"
+[[ $CASE != never-gone && $CASE != never-gone-later ]] || exit 1
+rm -f "$MAC/speakers" "$MAC/loud" "$MAC/run/speakerguardd-graph/pipewire/90.conf"
+SH
+stand_in "$bin/link" <<< 'mkdir -p "$MAC/run/speakerguardd-graph/pipewire"; touch "$MAC/run/speakerguardd-graph/pipewire/90.conf"; touch "$MAC/speakers"'
+stand_in "$bin/journalctl" <<< 'cat "$MAC/journal"'
+stand_in "$bin/pw-cli" <<< '[[ $1 != --version ]] || printf "pw-cli\nCompiled with libpipewire 1.6.12\nLinked with libpipewire 1.6.12\n"'
+stand_in "$bin/pw-dump" <<'SH'
+sink() { printf '{"id":%s,"info":{"props":{"media.class":"%s","node.name":"%s"%s},"params":{"Props":[{"mute":%s,"channelVolumes":[%s,%s]}]}}}' "$@"; }
+echo '['
+sink 30 Audio/Sink alsa_output.headphones ',"api.alsa.path":"hw:AppleJ314,0"' true 0 0
+[[ ! -e $MAC/null ]] || { echo ,; sink 31 Audio/Sink aurora-kit-null '' true 0 0; }
+if [[ -e $MAC/speakers ]]; then
+  echo ,
+  if [[ -e $MAC/loud ]]; then sink 40 Audio/Sink sgv2.voicing.j314 '' false 0.125 0.125; else sink 40 Audio/Sink sgv2.voicing.j314 '' true 0 0; fi
+  # The amplifiers' own node, never muted, and never to be touched.
+  echo ,; sink 41 Audio/Sink/Internal sgv2.amps.j314 ',"api.alsa.path":"hw:CARD=AppleJ314,DEV=1"' false 1 1
+fi
+[[ ! -e $MAC/raw ]] || { echo ,; sink 42 Audio/Sink alsa_output.speakers ",$(< "$MAC/raw")" true 0 0; }
+# Not speakers: the card itself, a jack in its normal profile, and a screen.
+echo ,; sink 50 Audio/Device alsa_card.platform-sound ',"api.alsa.path":"hw:0","alsa.id":"AppleJ314"' true 0 0
+echo ,; sink 51 Audio/Source alsa_input.headset ',"api.alsa.path":"hw:0","alsa.id":"AppleJ314","alsa.device":0' true 0 0
+echo ,; sink 52 Audio/Sink alsa_output.screen ',"api.alsa.path":"hw:1,1","alsa.id":"AppleDCP","alsa.device":1' true 0 0
+echo ']'
+SH
+stand_in "$bin/wpctl" <<'SH'
+echo "wpctl $*" >> "$MAC/calls"
+case $1 in
+  get-volume) if [[ $2 == 40 && -e $MAC/loud ]]; then echo "Volume: 0.50"; else echo "Volume: 0.00 [MUTED]"; fi ;;
+  set-mute) [[ $2 != 40 ]] || touch "$MAC/muted-at-once" ;;
+  inspect) [[ $CASE == other-default ]] && echo '  * node.name = "alsa_output.headphones"' || { [[ -e $MAC/null ]] && echo '  * node.name = "aurora-kit-null"'; } ;;
+esac
+exit 0
+SH
+stand_in "$bin/aurora-speaker-upgrade" <<'SH'
+echo "aurora-speaker-upgrade $*" >> "$MAC/calls"
+n=$(grep -c '^aurora-speaker-upgrade $' "$MAC/calls")
+case $1 in
+  status) [[ $CASE == later* || $CASE == no-restart ]] && echo '{"switched": true}' || echo '{"switched": false}' ;;
+  --check)
+    case $CASE in
+      refused) echo "check: REFUSED: no attestation for this tuning"; exit 1 ;;
+      offline) exit 2 ;;
+      online-later) (( $(grep -c -- --check "$MAC/calls") > 2 )) || exit 2 ;;
+    esac ;;
+  "") [[ $CASE != not-switched ]] || exit 1
+    [[ $CASE != second-time || $n -lt 2 ]] || exit 1
+    systemctl start speakerguardd-v2.service || exit 1
+    case $CASE in
+      loud-later) sleep 0.3; touch "$MAC/loud"; exec sleep 30 ;;
+      upgrade-runs-on) ( sleep 1.5; link ) & sleep 0.3; touch "$MAC/loud"; wait ;;
+      terminated | killed | self-check-runs-on) exec sleep 30 ;;
+    esac ;;
+esac
+SH
+
+# Limits files as speakerguardd's compiler writes them (blob.rs, spp3.rs).
+limits_file() {
+  python3 -I - "$1" <<'PY'
+import struct, sys
+case, unit, channels, threshold = sys.argv[1], b"spp3", 6, 0.03
+if case in ("good", "later"): unit, channels = b"atsp", 1
+if case in ("own-tone", "later-own-tone"): threshold = 0.0
+if case == "own-tone-nan": threshold = float("nan")
+if case == "other-engine": unit = b"mstk"
+words = [struct.pack("<I", 0)] * 375
+words[0], words[1] = struct.pack("<I", channels), struct.pack("<I", 48000)
+for c in range(channels):
+    words[15 + 45 * c + 21] = struct.pack("<I", 1)
+    words[15 + 45 * c + 28] = struct.pack("<f", 43.0664)
+    words[15 + 45 * c + 29] = struct.pack("<f", 0.03 if c < channels - 1 else threshold)
+payload = b"".join(words) if unit != b"atsp" else bytes(80)
+blob = struct.pack("<8sI4s5I8sI", b"SGV2PRM\0", 2, unit[::-1], channels, 0, 48000, len(payload), 0, b"j314s", 0) + payload
+sys.stdout.buffer.write(blob[:900] if case == "cut-off" else blob)
+PY
+}
+check() { # CASE EXIT TEXT [MORE]: how the run ends, what it says, and what must hold besides
+  local case=$1 expected=$2 text=$3 more=${4:-true} status=0 bad=()
+  export CASE=$case MAC=$work/$case
+  mkdir -p "$MAC/run/systemd/system"
+  cp "$work/lib" "$MAC/lib"
+  limits_file "$case" > "$MAC/params.bin"
+  : > "$MAC/calls"; : > "$MAC/journal"; echo inactive > "$MAC/supervisor"; echo 0 > "$MAC/invocation"; touch "$MAC/session"
+  [[ $case == not-masked ]] || touch "$MAC/masked"
+  # Every name of a card that the layer's own rule covers, and every way
+  # WirePlumber makes a node.
+  case $case in
+    raw-speakers) echo '"api.alsa.path":"hw:AppleJ314,1"' ;;
+    raw-letter) echo '"api.alsa.path":"hw:AppleJ773g,1"' ;;
+    raw-capital) echo '"api.alsa.path":"hw:AppleJ775D,1"' ;;
+    raw-k-board) echo '"api.alsa.path":"hw:CARD=AppleK123a,DEV=2"' ;;
+    raw-pro-audio) echo '"api.alsa.path":"hw:0,1","alsa.id":"AppleJ773g","alsa.device":1' ;;
+    raw-pro-busy) echo '"api.alsa.path":"hw:0,1","alsa.id":"AppleJ314"' ;;
+    raw-no-acp) echo '"api.alsa.path":"hw:0,2","api.alsa.card.id":"AppleJ314","api.alsa.pcm.device":"2"' ;;
+    raw-no-number) echo '"api.alsa.path":"front:0","alsa.id":"AppleJ314"' ;;
+  esac > "$MAC/raw"
+  [[ -s $MAC/raw ]] || rm "$MAC/raw"
+  if [[ $case == terminated || $case == killed || $case == self-check-runs-on ]]; then
+    env PATH="$bin:$PATH" "$bin/speakers" > "$MAC/log" 2>&1 & local pid=$!
+    for _ in {1..80}; do [[ -e $MAC/speakers ]] && break; sleep 0.05; done
+    if [[ $case != killed ]]; then kill -TERM "$pid"; else pkill -KILL -P "$pid"; kill -KILL "$pid"; fi
+    wait "$pid" 2> /dev/null || status=$?
+    [[ $case != killed ]] || { status=0; env PATH="$bin:$PATH" SERVICE_RESULT=signal "$bin/speakers" remove >> "$MAC/log" 2>&1 || status=$?; }
+  else
+    timeout 40 env PATH="$bin:$PATH" "$bin/speakers" > "$MAC/log" 2>&1 || status=$?
+  fi
+  [[ $case != *-runs-on ]] || sleep 2
+  (( status == expected )) || bad+=("exit $status, not $expected")
+  grep -qF -- "$text" "$MAC/log" || bad+=("does not say '$text'")
+  [[ ! -e $MAC/speakers || ! -e $MAC/session ]] || bad+=("the speakers are still there")
+  [[ -e $MAC/masked ]] || bad+=("the units are not masked")
+  [[ $(< "$MAC/supervisor") != active ]] || bad+=("speakerguardd still runs")
+  [[ -z $(find "$MAC/run/systemd" "$MAC/run/aurora-kit" -type f 2> /dev/null) ]] || bad+=("its own files are still in /run")
+  ! grep -qE 'wpctl set-(mute|volume) 41' "$MAC/calls" || bad+=("it touched the amplifiers' node")
+  ( cd "$MAC" && eval "$more" ) || bad+=("not: $more")
+  if (( ${#bad[@]} == 0 )); then echo "ok    $case"; else echo "FAIL  $case: $(IFS=';'; echo "${bad[*]}")"; sed 's/^/        /' "$MAC/log"; fi
+}
+{
+check good 0 "all checks passed" '(( $(grep -c "protected and muted" log) == 3 )) && grep -q "fails for good: the speakers are gone" log' &
+check later 0 "after a restart: the speakers are there" '! grep -q -- "--check" calls' &
+check spp3 0 "its own tone needs 0.03 W of program" &
+check own-tone 1 "its own tone plays without a program (PilotEnableThres 0.0)" '[[ ! -e speakers ]] && ! grep -q "protected and muted" log' &
+check own-tone-nan 1 "its own tone plays without a program (PilotEnableThres nan)" '! grep -q "protected and muted" log' &
+check later-own-tone 1 "does not start after a restart of the Mac (limits: REFUSED" &
+check other-engine 1 "is not known" '! grep -q "protected and muted" log' &
+check cut-off 1 "not a limits file of version 2" '! grep -q "protected and muted" log' &
+check no-check 1 "started without the check of its limits" &
+check refused 0 "refuses this Mac" '! grep -q "^aurora-speaker-upgrade $" calls' &
+check online-later 0 "all checks passed" &
+check offline 1 "the check could not run (exit 2)" &
+check not-masked 1 "is not masked" '! grep -q "aurora-speaker-upgrade" <(grep -v systemctl calls)' &
+check raw-speakers 1 "speakers before their protection was started" &
+check raw-letter 1 "speakers before their protection was started" &
+check raw-capital 1 "speakers before their protection was started" &
+check raw-k-board 1 "speakers before their protection was started" &
+check raw-pro-audio 1 "speakers before their protection was started" &
+check raw-pro-busy 1 "speakers before their protection was started" &
+check raw-no-acp 1 "speakers before their protection was started" &
+check raw-no-number 1 "speakers before their protection was started" &
+check other-default 1 "the null output is not the default" &
+check comes-up-loud 1 "not muted" &
+check loud-later 1 "output sgv2.voicing.j314 was not muted" '[[ -e muted-at-once ]]' &
+check not-switched 1 "could not be switched on" &
+check stays-down 1 "did not come back after it was killed" &
+check speakers-stay 1 "speakers-off did not act" &
+# Seen in the first look or in a later one.
+check comes-back 1 "speakers: FAILED" 'grep -qE "^FAIL .*(came back without their protection|speakers are still there)" log' &
+check second-time 1 "could not be switched on again" &
+check no-restart 1 "does not start after a restart" &
+check never-gone 1 "stopping the user's PipeWire" '[[ ! -e session ]]' &
+check terminated 1 "the speakers are removed" &
+check killed 0 "the speakers are removed" &
+check self-check-runs-on 1 "the speakers are removed" &
+check upgrade-runs-on 1 "the speakers are removed" &
+wait
+} > "$work/results"
+sort "$work/results" | grep -E '^ok'; grep -vE '^ok' "$work/results"
+passed=$(grep -c '^ok' "$work/results")
+[[ -z $(pgrep -f "$bin/speakers") ]] || { echo "FAIL  something of it still runs"; exit 1; }
+(( passed == 35 )) && echo "test-speakers: all 35 cases passed" || { echo "test-speakers: $passed of 35 cases passed"; exit 1; }

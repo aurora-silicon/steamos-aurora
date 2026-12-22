@@ -1,0 +1,5 @@
+# No sound, whatever card appears and whenever: only root can open a card's
+# devices, and PipeWire ignores the card. The number matters: after SteamOS's
+# rules that give the devices to the audio group (50) and to the session's user
+# (70), and before the one that acts on the latter (73).
+SUBSYSTEM=="sound", OWNER:="root", GROUP:="root", MODE:="0600", TAG-="uaccess", ENV{ACP_IGNORE}="1"

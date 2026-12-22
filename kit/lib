@@ -1,0 +1,65 @@
+# shellcheck shell=bash
+# Sourced by what the kit runs inside a system it started: the step's report
+# directory (out), and how a step ends.
+kit=/run/initramfs/kit
+report=/run/initramfs/report
+read -r slot task < /run/kit-task
+out=$report/$(< "$kit/step")-$task
+failures=()
+fail() { failures+=("$*"); echo "kit: FAIL $*"; }
+pass() { echo "kit: ok $*"; }
+argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" "$kit/arguments"; }
+
+# The session's user, and PipeWire's outputs: all of them, or (sinks device) the
+# ones that end at a sound card or a Bluetooth device.
+as_user() { runuser -u "$(id -nu 1000)" -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
+sinks() {
+  as_user pw-dump 2> /dev/null | jq -r --arg only "${1:-}" '.[] | select(.info.props // {}
+    | (."media.class" // "" | test("^Audio/(Sink|Duplex)")) and ($only == "" or has("device.api") or has("api.alsa.path"))) | .id'
+}
+muted='Volume: 0.00 [MUTED]'
+mute() { local id; for id in $(sinks); do as_user wpctl set-volume "$id" 0; as_user wpctl set-mute "$id" 1; done; }
+
+# No sound can leave the Mac: the session's user can open no sound card, and
+# PipeWire has none, so there is no output anybody could turn up.
+silent() {
+  local dump name status
+  dump=$(as_user pw-dump 2> /dev/null)
+  if jq -e 'any(.[]; .type == "PipeWire:Interface:Core")' <<< "$dump" > /dev/null 2>&1; then
+    while read -r name; do fail "PipeWire has a sound device: $name"; done < <(jq -r '.[] | .info.props // {}
+      | select((."media.class" // "" | startswith("Audio/")) and (has("device.api") or has("api.alsa.path"))) | ."node.name" // ."device.name"' <<< "$dump")
+  else
+    fail "PipeWire does not answer"
+  fi
+  closed_to_user
+  for status in /proc/asound/card*/pcm*p/sub*/status; do
+    [[ ! -r $status || $(< "$status") == closed ]] || fail "something plays on ${status#/proc/asound/}"
+  done
+}
+closed_to_user() {
+  local node
+  # shellcheck disable=SC2016
+  while read -r node; do fail "the session's user can open $node"; done < <(as_user bash -c \
+    'for node in /dev/snd/*C[0-9]*; do if [[ -r $node || -w $node ]]; then echo "$node"; fi; done')
+}
+
+finish_step() {
+  "$kit/storage-guard" /sys /proc > "$out/storage-guard.txt" || fail "$(tail -n 1 "$out/storage-guard.txt")"
+  journalctl -b --no-pager > "$out/journal.txt" 2>&1
+  dmesg > "$out/dmesg.txt"
+  { cat /proc/meminfo; echo; tail -n +1 /sys/block/zram*/mm_stat; } > "$out/memory.txt" 2> /dev/null
+  if (( ${#failures[@]} )); then
+    printf 'FAIL: %s' "${failures[0]}" > "$out/result"
+    printf '\n      %s' "${failures[@]:1}" >> "$out/result"
+  else
+    echo PASS > "$out/result"
+  fi
+  # The report so far, to the computer that waits for it (kit/receive-report).
+  local url
+  url=$(argument report)
+  if [[ -n $url ]]; then
+    tar -C "$report" -cz . | curl -sSf --max-time 120 -T - "${url%/}/$(< "$kit/step")-$task.tar.gz" || echo "kit: the report could not be sent"
+  fi
+  sync
+  systemctl --no-block reboot
+}

@@ -1,0 +1,88 @@
+#!/bin/bash
+# PID 1 of one of tests/kit-silence's machines: put the case's files in place,
+# then become systemd.
+# usage: kit-silence-init CASE REPORT_DIR ROOTFS|-     (paths on the machine outside)
+export PATH=/usr/bin
+case=$1 report=$2 rootfs=$3
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=755 tmpfs /run
+kit=/run/initramfs/kit
+mkdir -p "$kit" /run/initramfs/report /run/systemd/system/graphical.target.wants
+mount -t hostfs none /run/initramfs/report -o "hostfs=$report"
+cp -r /mnt/kit/. "$kit/"
+printf 'A checks\n' > /run/kit-task
+echo 1 > "$kit/step"
+echo "kit.test=1$([[ $case =~ ^(audio|not-muted|speakers)$ ]] && echo ' kit.audio=1')" > "$kit/arguments"
+echo "$case" > "$kit/case"
+
+# SteamOS's own configuration, then the layer's, as in the installed system.
+if [[ $rootfs != - ]]; then
+  mkdir /steamos
+  mount -t hostfs none /steamos -o "hostfs=$rootfs"
+  rm -r /usr/lib/udev/rules.d /usr/share/wireplumber /usr/share/pipewire
+  for path in usr/lib/udev/rules.d usr/share/wireplumber usr/share/pipewire etc/wireplumber etc/pipewire; do
+    mkdir -p "/$path"
+    cp -r "/steamos/$path/." "/$path/"
+  done
+  umount /steamos
+fi
+for path in usr/lib/systemd/user/wireplumber.service.d usr/share/steamos-aurora/wireplumber usr/share/wireplumber; do
+  mkdir -p "/$path"
+  cp -r "/mnt/layer/files/$path/." "/$path/"
+done
+
+# The kit's additions as kit/start makes them, or none.
+if [[ $case != without ]]; then
+  bash "$kit/fill-run" /run A "$(sed -n 's/.*kit\.audio=//p' "$kit/arguments")"
+else
+  cp /mnt/kit/run/systemd/system/kit-checks.service /run/systemd/system/
+  ln -s ../kit-checks.service /run/systemd/system/graphical.target.wants/kit-checks.service
+fi
+case $case in
+  not-muted) rm /run/aurora-kit/wireplumber/wireplumber.conf.d/90-aurora-kit.conf ;;
+  # A layer that does not hide the speakers, and the profile in which PipeWire
+  # has an output for each PCM of a card, under the card's number.
+  speakers)
+    rm -f /usr/share/wireplumber/wireplumber.conf.d/60-steamos-aurora-speakers-off.conf
+    echo 'monitor.alsa.rules = [ { matches = [ { device.name = "~alsa_card.*" } ] actions = { update-props = { device.profile = pro-audio } } } ]' \
+      > /usr/share/wireplumber/wireplumber.conf.d/70-kit-silence.conf ;;
+  # A card is there from the start, and a rule before the kit's leaves it open.
+  open)
+    echo 'SUBSYSTEM=="sound", MODE:="0666"' > /run/udev/rules.d/10-kit-silence.rules
+    modprobe snd-dummy ;;
+esac
+# The units of a layer that turns the Mac's speakers on by itself.
+for unit in speakerguardd-v2 aurora-speaker-upgrade; do
+  printf '[Service]\nExecStart=/bin/bash -c "echo %s >> /run/initramfs/report/speakers-started"\n' "$unit" > "/usr/lib/systemd/system/$unit.service"
+  mkdir -p /etc/systemd/system/multi-user.target.wants
+  ln -s "/usr/lib/systemd/system/$unit.service" /etc/systemd/system/multi-user.target.wants/
+done
+# In the place of what needs a Mac: the checks, and the session.
+cp /mnt/tests/kit-silence-checks "$kit/checks"
+cat > /run/systemd/system/sddm.service <<'UNIT'
+[Unit]
+Description=In place of sddm, gamescope and Steam: a session that plays noise
+After=systemd-user-sessions.service systemd-logind.service
+[Service]
+User=steamos
+UMask=0000
+PAMName=login
+Environment=XDG_SEAT=seat0 XDG_SESSION_CLASS=user XDG_SESSION_TYPE=wayland
+ExecStart=/bin/bash /mnt/tests/kit-silence-checks session
+UNIT
+ln -s ../sddm.service /run/systemd/system/graphical.target.wants/sddm.service
+if [[ $case =~ ^(audio|not-muted|speakers)$ ]]; then
+  cat > /run/systemd/system/cards.service <<'UNIT'
+[Unit]
+Description=The cards of a kit with --audio
+[Service]
+ExecStart=/bin/bash /mnt/tests/kit-silence-checks cards
+UNIT
+  ln -s ../cards.service /run/systemd/system/graphical.target.wants/cards.service
+fi
+
+systemd-sysusers > /dev/null 2>&1
+useradd -m -u 1000 -G audio steamos
+systemd-machine-id-setup > /dev/null 2>&1
+exec /usr/lib/systemd/systemd --unit=graphical.target

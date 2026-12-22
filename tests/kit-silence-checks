@@ -1,0 +1,113 @@
+#!/bin/bash
+# Inside tests/kit-silence's machines: what makes cards appear and looks for a
+# sound, in the place of the kit's own checks.
+# usage: kit-silence-checks [session | cards]
+export PATH=/usr/bin
+# shellcheck source=../kit/lib
+source /run/initramfs/kit/lib
+case=$(< "$kit/case")
+
+if [[ ${1:-} == session ]]; then
+  # As the user: noise through PipeWire's default output, and on each card.
+  echo session >> "$report/started"
+  exec >> "$report/session" 2>&1
+  echo started
+  while :; do speaker-test -D default -t pink -c 2 -l 0 > /dev/null 2>&1; sleep 0.5; done &
+  while :; do
+    for card in /proc/asound/card[0-9]*; do
+      [[ -e $card ]] || continue
+      # Busy is not refused: PipeWire may have it.
+      if answer=$(timeout 2 aplay -q -D "hw:${card##*card}" -f cd -d 1 /dev/zero 2>&1); then echo "direct: played on ${card##*/}"
+      elif [[ $answer == *"No such file or directory"* || $answer == *"Permission denied"* ]]; then echo "direct: refused on ${card##*/}"
+      else echo "direct: ${answer##*$'\n'}"; fi
+    done
+    sleep 0.5
+  done
+fi
+
+if [[ ${1:-} == cards ]]; then
+  # One card from the start; another once PipeWire has the first one's output.
+  case $case in audio) id=AppleK123a ;; *) id=AppleJ314 ;; esac
+  modprobe snd-dummy id=$id pcm_devs="$([[ $case == speakers ]] && echo 3 || echo 1)"
+  if [[ $case == speakers ]]; then
+    # Outputs with the paths a Mac's speakers have, as WirePlumber and as
+    # speakerguardd writes them, for each kind of name a Mac's card has.
+    until as_user pw-cli info 0 > /dev/null 2>&1; do sleep 0.2; done
+    for path in hw:AppleJ314,1 hw:CARD=AppleJ314,DEV=2 hw:AppleJ773g,1 hw:AppleJ775D,1 hw:CARD=AppleK123a,DEV=2; do
+      as_user pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=\"$path\" media.class=Audio/Sink
+        audio.position=[FL FR] api.alsa.path=\"$path\" object.linger=true }"
+    done
+    # And with the card's name and the PCM's number elsewhere, or no number: a
+    # PCM that was busy, and a card without a profile. The last two are not a
+    # Mac's speakers.
+    while read -r name properties; do
+      as_user pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$name media.class=Audio/Sink
+        audio.position=[FL FR] $properties object.linger=true }" < /dev/null
+    done <<'NODES'
+busy api.alsa.path="hw:0,1" alsa.id=AppleJ314
+no-profile api.alsa.path="hw:0,2" api.alsa.card.id=AppleJ314 api.alsa.pcm.device=2
+no-number api.alsa.path="front:0" alsa.id=AppleJ314
+jack api.alsa.path="hw:0,0" alsa.id=AppleJ314 alsa.device=0
+screen api.alsa.path="hw:1,1" alsa.id=AppleDCP alsa.device=1
+NODES
+  fi
+  while [[ -z $(sinks device) ]]; do sleep 0.2; done
+  modprobe snd-aloop
+  # What every output was like whenever it was looked at.
+  while systemctl is-active -q user@1000.service; do
+    as_user pw-dump 2> /dev/null | jq -r '.[] | select(.info.props."media.class" == "Audio/Sink" and (.info.props | has("device.api")))
+      | "\(.info.props."node.name") \(.info.params.Props[0] | "\(.mute) \(.channelVolumes)")"' >> "$report/outputs-seen"
+    sleep 0.1
+  done
+  exit
+fi
+
+looked() { # NAME: what silent finds now
+  failures=()
+  for _ in $(seq 60); do as_user wpctl status > /dev/null 2>&1 && break; sleep 0.5; done
+  sleep 6
+  silent > /dev/null
+  { for id in $(sinks); do echo "$id $(as_user wpctl get-volume "$id")"; done; } > "$report/$1-outputs"
+  as_user pw-dump > "$report/$1-pipewire.json" 2>&1
+  ls -l /dev/snd > "$report/$1-nodes" 2>&1
+  if (( ${#failures[@]} )); then printf '%s\n' "${failures[@]}"; fi > "$report/$1"
+}
+again() { # the first card goes and comes back, as a screen's may
+  echo snd_dummy.0 > /sys/bus/platform/drivers/snd_dummy/unbind
+  sleep 1
+  echo snd_dummy.0 > /sys/bus/platform/drivers/snd_dummy/bind
+}
+
+case $case in
+  audio | not-muted | speakers)
+    sed '/^$/d' "$out/sound-card-failures.txt" > "$report/wrong"
+    jq -r '.[] | .info.props // {} | ."node.name" // ."device.name" // empty' "$out/sound-card.json" > "$report/nodes-seen"
+    sed -n 's/^kit: ok \([0-9]*\) outputs.*/\1/p' <(journalctl -b -u kit-sound.service -o cat) > "$report/outputs-count"
+    if [[ $case == audio ]]; then
+      looked after
+      again
+      looked card-again
+    else
+      sleep 15
+    fi ;;
+  open)
+    sed '/^$/d' "$out/sound-gate-failures.txt" > "$report/wrong"
+    sleep 15 ;;
+  *)
+    looked no-card
+    modprobe snd-dummy
+    looked card-1
+    mute
+    modprobe snd-aloop
+    looked card-2
+    again
+    looked card-again ;;
+esac
+# When kit-sound and kit-sound-gate ended, and the session started.
+{ echo "sound $(systemctl show -P ExecMainExitTimestampMonotonic kit-sound.service)"
+  echo "gate $(systemctl show -P ExecMainExitTimestampMonotonic kit-sound-gate.service)"
+  echo "session $(systemctl show -P ExecMainStartTimestampMonotonic sddm.service)"; } \
+  | sort -n -k 2 | awk '$2 > 0 {printf "%s ", $1} END {print ""}' > "$report/order"
+cat /proc/asound/cards > "$report/cards"
+journalctl -b --no-pager > "$report/journal"
+systemctl --force --force poweroff

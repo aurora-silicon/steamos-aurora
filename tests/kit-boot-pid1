@@ -1,0 +1,47 @@
+#!/bin/bash
+# PID 1 in the namespaces tests/kit-boot makes. "first" starts the kit's
+# initramfs. "next" does what systemd-shutdown does when a system restarts,
+# which systemd leaves out in a container: /run/initramfs becomes the root and
+# its shutdown program PID 1.
+#
+# usage: kit-boot-pid1 first INITRD | kit-boot-pid1 next
+set -euo pipefail
+unset KIT_BOOT_PID1
+stage=$1
+if [[ $stage == next ]]; then
+  tree=/run/initramfs
+  mount --make-rprivate /
+  mount -t proc proc /proc    # what is there belongs to the PID namespace that ended
+else
+  tree=$2
+fi
+mount --bind "$tree" "$tree"
+mkdir -p "$tree"/{dev,proc,sys,run,oldroot}
+console=$(tty)
+mount --rbind /dev "$tree/dev"
+# The last start's terminal, which is gone: nothing can be mounted over it.
+while umount "$tree/dev/console" 2> /dev/null; do :; done
+mount --bind "$console" "$tree/dev/console"
+mount -t proc proc "$tree/proc"
+mount --bind /dev/null "$tree/proc/sysrq-trigger"
+if [[ $stage == first ]]; then
+  mount --bind "$tree/kit/cmdline" "$tree/proc/cmdline"
+  mount --bind "$tree/kit/meminfo" "$tree/proc/meminfo"
+  mount -t sysfs sysfs "$tree/sys"
+  mount -t cgroup2 cgroup2 "$tree/sys/fs/cgroup"
+  mount --bind "$tree/kit/cmdline-blacklist" "$tree/sys/module/kernel/parameters/module_blacklist"
+  # A machine without disks, and a device tree as a Mac's.
+  for hidden in block bus/pci/drivers class/nvme class/mtd; do
+    if [[ -d $tree/sys/$hidden ]]; then mount -t tmpfs tmpfs "$tree/sys/$hidden"; fi
+  done
+  for name in loop{0..15} zram{0..3}; do ln -s "../devices/virtual/block/$name" "$tree/sys/block/$name"; done
+  mount -t tmpfs tmpfs "$tree/sys/firmware"
+  mkdir -p "$tree/sys/firmware/devicetree/base/chosen"
+  printf 'aurora,test\0' > "$tree/sys/firmware/devicetree/base/compatible"
+  exec switch_root "$tree" /init
+fi
+mount --rbind /sys "$tree/sys"
+mount --bind /run "$tree/run"
+cd "$tree"
+pivot_root . oldroot
+exec chroot . /shutdown

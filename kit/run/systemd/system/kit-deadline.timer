@@ -1,0 +1,5 @@
+[Unit]
+Description=Aurora kit: the time one start may take
+[Timer]
+OnActiveSec=90min
+AccuracySec=1s
