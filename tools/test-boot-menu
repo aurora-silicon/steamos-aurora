@@ -1,0 +1,159 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run the slot's GRUB configuration (steamos-aurora/grub-config) in GRUB's own
+# emulator, on a disk image with the partitions a SteamOS install has: failed
+# starts are counted, the other slot starts after three, recovery starts when
+# asked for, and nothing loops.
+#
+# usage: test-boot-menu [GRUB_EMU]
+# Needs grub-emu 2.12 (Debian and Ubuntu: grub-emu), mtools, dosfstools,
+# sfdisk and script.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+lib=$root/layer/files/usr/lib/steamos-aurora
+emu=${1:-grub-emu}
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export MTOOLS_SKIP_CHECK=1
+declare -A groups
+
+# The ESP, then slot A's and slot B's efi partitions; a partition of another
+# system, without a filesystem, in between.
+esp=11111111-1111-4111-8111-111111111111
+efi_a=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+efi_b=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+new_disk() {
+  mkdir -p "$work/grub"
+  disk=$work/disk.img
+  truncate -s 64M "$disk"
+  sfdisk -q "$disk" <<TABLE
+label: gpt
+start=1MiB, size=8MiB, uuid=$esp
+start=9MiB, size=8MiB
+start=17MiB, size=8MiB, uuid=$efi_a
+start=25MiB, size=8MiB, uuid=$efi_b
+TABLE
+  for start in 1 17 25; do
+    mkfs.vfat --offset $(( start * 2048 )) "$disk" 8192 > /dev/null 2>&1
+  done
+  echo "(hd0) $disk" > "$work/device.map"
+}
+at() { case $1 in esp) echo "$disk@@1M" ;; A) echo "$disk@@17M" ;; B) echo "$disk@@25M" ;; esac; }
+
+# What a slot's setup writes, in a directory and then on its partition. The
+# firmware's side is only named: grub-emu starts no kernel and no EFI program.
+slot() { # SLOT
+  local dir=$work/$1 other=B
+  [[ $1 == B ]] && other=A
+  mkdir -p "$dir/SteamOS/partsets" "$dir/EFI/steamos"
+  echo "efi $efi_a" > "$dir/SteamOS/partsets/A"
+  echo "efi $efi_b" > "$dir/SteamOS/partsets/B"
+  echo "esp $esp" > "$dir/SteamOS/partsets/shared"
+  cp "$dir/SteamOS/partsets/$1" "$dir/SteamOS/partsets/self"
+  cp "$dir/SteamOS/partsets/$other" "$dir/SteamOS/partsets/other"
+  echo "GRUB of slot $1" > "$dir/EFI/steamos/grubaa64.efi"
+  "$lib/grub-config" "$dir" "SteamOS test" "root=/dev/test ro steamos.efi=PARTUUID=$1 quiet" > "$dir/EFI/steamos/grub.cfg"
+  sed -i -E 's/^(\s*)(linux|initrd|chainloader) (.*)$/\1echo "RUN \2" \3\n\1exit/' "$dir/EFI/steamos/grub.cfg"
+  mcopy -s -o -i "$(at "$1")" "$dir/EFI" "$dir/SteamOS" ::/
+}
+tries() { # SLOT [NAME=VALUE]...: write its grubenv as SteamOS does
+  local slot=$1
+  shift
+  "$lib/grubenv" "$work/env" "$@"
+  mcopy -o -i "$(at "$slot")" "$work/env" ::/EFI/steamos/grubenv
+}
+env_of() { mtype -i "$(at "$1")" ::/EFI/steamos/grubenv | tr '\n#' '  ' | sed -E 's/ *GRUB Environment Block *//; s/ +$//'; }
+
+start() { # SLOT [KEY]...: the first thing GRUB would have started
+  local number=3
+  [[ $1 == B ]] && number=4
+  cat > "$work/grub/grub.cfg" <<GRUB
+set root=hd0,gpt$number
+set prefix=(hd0,gpt$number)/EFI/steamos
+configfile (hd0,gpt$number)/EFI/steamos/grub.cfg
+GRUB
+  shift
+  timeout 12 script -qec "stty cols 100 rows 40; '$emu' -m '$work/device.map' -d '$work/grub' -r host" /dev/null \
+    < <(sleep 0.4; for key; do printf '%b' "$key"; sleep 0.4; done; exec sleep 12) > "$work/output" 2>&1 || :
+  tr -d '\r' < "$work/output" | grep -aoE 'RUN .*' | head -n 1 | sed 's/^RUN //'
+}
+failures=0
+expect() { # WHAT GOT WANT
+  if [[ $2 == "$3" ]]; then echo "ok    $1"; else
+    echo "FAIL  $1: got '$2', expected '$3'"
+    tr -d '\r' < "$work/output" | sed -E 's/\x1b\[[0-9;?]*[a-zA-Z]//g' | tail -n 30 | sed 's/^/        /'
+    failures=$(( failures + 1 ))
+  fi
+}
+linux_a='linux /aurora/vmlinuz root=/dev/test ro steamos.efi=PARTUUID=A quiet'
+linux_b='linux /aurora/vmlinuz root=/dev/test ro steamos.efi=PARTUUID=B quiet'
+recovery='chainloader (hd0,gpt1)/aurora/firstboot.efi'
+grub_a='chainloader (hd0,gpt3)/EFI/steamos/grubaa64.efi'
+grub_b='chainloader (hd0,gpt4)/EFI/steamos/grubaa64.efi'
+
+
+count() {
+  slot A
+  tries A
+  for count in 1 2 3; do
+    expect "start $count of slot A" "$(start A)" "$linux_a"
+    expect "start $count is counted" "$(env_of A)" "tries=$count"
+  done
+  expect "after three, with slot B empty: the menu, then slot A" "$(start A '\r')" "$linux_a"
+  expect "the count stays at three" "$(env_of A)" "tries=3"
+  tries A
+  expect "confirmed: slot A at once" "$(start A)" "$linux_a"
+}
+other_slot() {
+  slot A
+  slot B
+  tries A tries=3
+  expect "after three: slot B, set up without a count" "$(start A)" "$grub_b"
+  tries B tries=2
+  expect "after three: slot B, with a start left" "$(start A)" "$grub_b"
+  tries B tries=3
+  expect "both failed: the menu, then slot A" "$(start A '\r')" "$linux_a"
+  expect "both failed, from slot B: no way back and forth" "$(start B '\r')" "$linux_b"
+}
+menu() {
+  slot A
+  slot B
+  tries A tries=1
+  expect "Esc, then the second entry: slot B" "$(start A '\e' '\x0e' '\r')" "$grub_b"
+  expect "choosing slot B is no failed start of slot A" "$(env_of A)" "tries=1"
+  expect "slot B's menu offers slot A" "$(start B '\e' '\x0e' '\r')" "$grub_a"
+  mmd -i "$(at esp)" ::/aurora
+  : > "$work/empty"
+  mcopy -i "$(at esp)" "$work/empty" ::/aurora/firstboot.efi
+  mcopy -i "$(at esp)" "$work/empty" ::/aurora/recovery
+  expect "Esc, then the last entry: recovery" "$(start A '\e' '\x0e' '\x0e' '\r')" "$recovery"
+}
+recovery() {
+  slot A
+  tries A tries=1 recovery=1
+  expect "recovery asked for, not there: slot A" "$(start A)" "$linux_a"
+  mmd -i "$(at esp)" ::/aurora
+  : > "$work/empty"
+  mcopy -i "$(at esp)" "$work/empty" ::/aurora/firstboot.efi
+  tries A recovery=1
+  expect "an installer that doesn't ask first is not started" "$(start A)" "$linux_a"
+  mcopy -i "$(at esp)" "$work/empty" ::/aurora/recovery
+  tries A tries=1 recovery=1
+  expect "recovery asked for" "$(start A)" "$recovery"
+  expect "it is asked for once, and is no failed start" "$(env_of A)" "tries=1"
+  expect "then slot A" "$(start A)" "$linux_a"
+}
+
+# Each group on its own disk, all at once.
+all=$work
+for group in count other_slot menu recovery; do
+  ( work=$all/$group; new_disk; "$group"; exit "$(( failures > 0 ))" ) > "$all/$group.log" 2>&1 &
+  groups[$!]=$group
+done
+status=0
+for pid in "${!groups[@]}"; do
+  wait "$pid" || status=1
+  cat "$all/${groups[$pid]}.log"
+done
+(( status == 0 )) && echo "The boot menu works" || echo "The boot menu failed"
+exit "$status"
