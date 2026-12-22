@@ -51,7 +51,7 @@ while read -r _ _ _ name; do
   case $name in
     nvme*|mmcblk*|mtdblock*) refuse "the kernel lists $name" ;;
   esac
-done <<< "$partitions"
+done <<< "$partitions" || refuse "the list of partitions could not be looked at"
 
 (( refused )) && exit 1
 echo "storage-guard: no internal storage can be reached"
