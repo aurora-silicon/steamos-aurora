@@ -1,0 +1,34 @@
+#!/bin/bash
+# dev: x86 programs through the full layer's FEX in SteamOS's root file system,
+# with the launcher of the layer's own commit and with this commit's.
+# usage: x86-try RELEASE LAYER OLD_LAUNCHER   (in the builder, privileged)
+set -euo pipefail
+repo=$PWD
+tools/fetch-steamos "$1" /work/x86 > /work/x86.log 2>&1 || { tail -n 40 /work/x86.log; exit 1; }
+mkdir -p /mnt/{os,layer,rw,root}
+mount -t btrfs -o ro,loop /work/x86/rootfs.img /mnt/os
+mount -t tmpfs tmpfs /mnt/rw; mkdir /mnt/rw/{up,wk,layer}
+tar -I zstd -xf "$2"/*.tar.zst -C /mnt/rw/layer
+mount -t overlay -o "lowerdir=/mnt/rw/layer:/mnt/os,upperdir=/mnt/rw/up,workdir=/mnt/rw/wk" overlay /mnt/root
+mount -t proc proc /mnt/root/proc; mount --rbind /dev /mnt/root/dev; mount --rbind /sys /mnt/root/sys
+for dir in tmp run; do mount -t tmpfs tmpfs "/mnt/root/$dir"; done
+# The part of the slot's checks about Steam's client and x86 programs.
+{ echo 'export PATH=/usr/bin'
+  sed -n "/# Steam's client and x86 programs need 4K pages/,/# Windows games' default tool/p" kit/slot-checks
+} > /mnt/root/tmp/checks
+grep -q 'steam fex app: aurora fex' /mnt/root/tmp/checks
+failed=0
+for launcher in "$3" "$repo/layer/files/usr/lib/steamos-aurora/steam"; do
+  install -m755 "$launcher" /mnt/root/usr/lib/steamos-aurora/steam
+  rm -rf /mnt/root/tmp/{steam,launcher-home}
+  echo "== with $launcher, pages $(getconf PAGESIZE)"
+  timeout 300 chroot /mnt/root /usr/bin/env -i HOME=/root /usr/bin/bash /tmp/checks > /work/x86-out.txt 2>&1 || :
+  sed 's/^/   /' /work/x86-out.txt
+done
+sed 's/^/   /' /mnt/root/tmp/steam/libraries | head -n 40
+find /mnt/root/root/.cache /mnt/root/tmp/launcher-home -path '*fex-emu*' | head
+for line in "steam client: loads" "keyboard" "fex: runs x86_64" "steam launcher: x86 runtime through FEX" "steam fex app: aurora fex"; do
+  [[ $line != keyboard ]] || continue
+  if grep -qxF "$line" /work/x86-out.txt; then echo "PASS $line"; else echo "FAIL $line"; failed=1; fi
+done
+exit "$failed"
