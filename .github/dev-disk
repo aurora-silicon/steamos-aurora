@@ -1,0 +1,37 @@
+#!/bin/bash
+set -uxo pipefail
+free -g; nproc; uname -r
+modprobe zram; modprobe nbd; modprobe -a btrfs overlay squashfs vfat; lsmod | grep -E 'zram|nbd'; ls /sys/class/zram-control; ls -l /dev/watchdog
+cat /sys/module/kernel/parameters/module_blacklist
+w=/mnt/w; mkdir -p $w /kit /bundle/esp/EFI/BOOT /report
+cp -r kit/* /kit/
+echo hello > /bundle/esp/EFI/BOOT/BOOTAA64.EFI
+truncate -s 64M /bundle/boot.img; mke2fs -q -F -t ext4 -U "$(uuidgen)" /bundle/boot.img
+ru=$(uuidgen); truncate -s 16M /bundle/root.img; mke2fs -q -F -t ext4 -U "$ru" /bundle/root.img
+jq -n '{efi_bytes: 536870912, efi_volume_id: "1234ABCD", root_bytes: 30000000000, images: {"boot.img": {bytes: 67108864}, "root.img": {bytes: 16777216}}}' > /bundle/image.json
+echo $(( $(sed -n 's/^MemTotal: *\([0-9]*\) kB/\1/p' /proc/meminfo) * 1024 )) > /kit/memory
+bash -x /kit/test-disk create; echo "create: $?"
+cat /kit/disk /kit/esp-uuid
+losetup -l; ls /dev/loop*p* ; read -r _ name < /kit/disk; cat /sys/block/$name/{comp_algorithm,mm_stat,mem_limit}
+d=$(/kit/test-disk attach); echo "attach: $? $d"
+sfdisk -J $d | tee before.json
+/kit/lay-out-disk --ours $d; echo "ours $?"
+/kit/lay-out-disk /bundle $d /kit/install.conf; echo "refused as not empty: $?"
+# the installer's replacement, with the state between its two writes
+source firstboot/partitions.conf
+root=$(sfdisk -J $d | jq -r '.partitiontable.partitions[3]'); start=$(jq .start <<< "$root"); size=$(jq .size <<< "$root")
+names=(efi-A rootfs-A var-A efi-B rootfs-B var-B home); uuids=(); for _ in "${names[@]}"; do uuids+=("$(uuidgen)"); done
+e=${d}p2; mkdir -p /mnt/esp; mount $e /mnt/esp; mkdir -p /mnt/esp/aurora
+jq -n --arg root "$(jq -r .uuid <<< "$root")" '{schema: 1, root: $root, partitions: $ARGS.positional}' --args "${uuids[@]^^}" > /mnt/esp/aurora/replaced-root.json
+python3 tests/check-removal before.json /mnt/esp $d; echo "removal, recorded: $?"
+at=$(( (start + 255) / 256 * 256 )); : > l
+for i in "${!names[@]}"; do len=$(( 256 * 1024 )); [[ $i == 6 ]] && len=$(( start + size - at )); echo "start=$at, size=$len, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=${uuids[i]}, name=${names[i]}" >> l; at=$((at+len)); done
+flock $d sfdisk -q --no-reread --no-tell-kernel --delete $d 4
+python3 tests/check-removal before.json /mnt/esp $d; echo "removal, between delete and append: $?"
+flock $d sfdisk -q --no-reread --no-tell-kernel --append $d < l
+python3 tests/check-removal before.json /mnt/esp $d; echo "removal, replaced: $?"
+umount /mnt/esp
+d=$(/kit/test-disk attach); echo "attach: $? $d"; ls ${d}p*
+mount -o ro ${d}p2 /mnt/esp; python3 tests/check-removal before.json /mnt/esp $d --remove; echo "removal: $?"; umount /mnt/esp
+sfdisk -l $d; losetup -d $d
+bash kit/storage-guard /sys /proc; echo "guard on this machine: $?"
