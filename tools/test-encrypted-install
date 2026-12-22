@@ -32,7 +32,7 @@ image = json.loads((bundle / 'image.json').read_text())
 disk = work / 'disk.img'
 repo = Path(__file__).resolve().parent.parent
 PASSWORD = 'Correct horse 42'
-SECOND = 'battery Staple 43'
+SECOND = 'battery Staple <43'  # < is beside the left Shift key (86)
 MARKER = 'home-marker-5f0c'
 KEYMAP = 'latin-1'  # dumpkeys' table of accents is not UTF-8
 # As the Aurora installer hands it over: the keys of an ISO keyboard.
@@ -659,6 +659,11 @@ print(answer.stdout, answer.stderr)
 check(answer.returncode == 1 and 'The Belgian keyboard layout has no key for "й"' in answer.stderr
       and before == [output('cryptsetup', 'luksDump', device(name)) for name in ('var-A', 'var-B', 'home')],
       'the password tool refuses it, says why, and changes nothing')
+answer = system('steamos-aurora-disk-password', input=f'{PASSWORD}\nTab\there\nTab\there\n', capture_output=True, check=False)
+print(answer.stdout, answer.stderr)
+check(answer.returncode == 1 and 'The password has a character from Tab, an arrow key or Ctrl' in answer.stderr
+      and before == [output('cryptsetup', 'luksDump', device(name)) for name in ('var-A', 'var-B', 'home')],
+      'nor does it take one with a Tab')
 
 step('The password changes in slot B')
 answer = system('steamos-aurora-disk-password', input=f'{PASSWORD}\n{SECOND}\n{SECOND}\n', capture_output=True, check=False)

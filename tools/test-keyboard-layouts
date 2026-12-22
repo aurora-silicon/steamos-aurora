@@ -3,7 +3,8 @@
 # Every keyboard layout through the first boot's own scripts: are the keys and
 # the dead keys' combinations the disk password is chosen with those a later
 # start of SteamOS has, and does the layout type the recovery key or give way
-# to the US one? The console is a file (console-keys.c), so this needs no root.
+# to the US one? And does the change of password count a character only if a key
+# types it that this keyboard has? The console is a file (console-keys.c), so this needs no root.
 # About a minute.
 #
 # The layouts are macOS's as CLDR has them, once as the keys the Aurora installer
@@ -33,6 +34,9 @@ if len(sys.argv) != 4:
 cldr, first_kbd, steamos_kbd = (Path(a).resolve() for a in sys.argv[1:])
 repo = Path(__file__).resolve().parent.parent
 aurora = repo / 'layer/files/usr/lib/steamos-aurora'
+ASCII = ''.join(map(chr, range(0x20, 0x7f)))
+# The keys every keyboard has; the others are those the installer names.
+COMMON = {*range(2, 14), *range(16, 28), *range(30, 42), *range(43, 54), 57}
 TABLES = 134404  # console-keys.c: the keys and the dead keys' combinations
 
 # CLDR's names of the keys, as Linux keycodes.
@@ -74,6 +78,15 @@ def handed_over(root, geometry):
                     for key, code in codes if any(level.get(key) for level in levels))
 
 
+def typed_by(tables):
+    """The printable ASCII characters, each with the keys that type it."""
+    found = collections.defaultdict(set)
+    for table in range(256):
+        for key, value in enumerate(struct.unpack_from('=256H', tables, 256 + 512 * table) if tables[table] else ()):
+            found[chr(value & 255 if value >> 8 in (0, 11) else value ^ 0xf000)] |= {key} if value >> 8 in (0, 11) or value >> 8 > 15 else set()
+    return {c: found[c] for c in ASCII if found.get(c)}
+
+
 def run(*command, console, kbd, **options):
     environment = os.environ | {'CONSOLE': str(console), 'KBD': str(kbd), 'PATH': f'{work}/bin:{os.environ["PATH"]}'}
     return subprocess.run([str(c) for c in command], env=environment, capture_output=True, **options)
@@ -104,6 +117,13 @@ def one(case):
         return kind, name, f"FAIL: SteamOS's loadkeys: {done.stderr.decode(errors='replace')}"
     if asked.read_bytes()[:TABLES] != console.read_bytes()[:TABLES]:
         return kind, name, 'FAIL: the start has other keys'
+    keys_here = COMMON | {int(entry.split(':')[0]) for entry in keymap.split()}
+    types = typed_by(console.read_bytes())
+    lacks = run('bash', '-c', 'source "$1"; keymap_lacks "$2" "$3"', '_', aurora / 'luks.sh', keys / 'keymap', ASCII,
+                console=console, kbd=steamos_kbd).stdout.decode()
+    if lacks != ''.join(c for c in ASCII if not types.get(c, set()) & keys_here):
+        return kind, name, f'FAIL: a new password can not have {lacks}'
+    elsewhere[kind, name] = ''.join(c for c in lacks if c in types)
     return kind, name, 'US' if (keys / 'keymap').open().readline() == '# layout: US\n' and name != 'US' else 'its own'
 
 
@@ -120,13 +140,13 @@ with tempfile.TemporaryDirectory() as directory:
     (work / 'keyboard-setup').write_text(setup.replace('/usr/share/steamos-aurora/macos-keyboards', str(macos)))
     script, rest = (repo / 'firstboot/disk-password').read_text().split('\nif (( $# )); then\n')
     assert 'ask_unlock' in rest and script.count('shift 2\n') == 1
-    script = script.replace('shift 2\n', 'asked=$3\n').replace('/dev/tty', '/dev/null').replace('"$(dirname "$0")/luks.sh"', f'"{aurora}/luks.sh"')
+    script = script.replace('shift 2\n', 'asked=$3\n').replace('/dev/tty', '/dev/null').replace('/run/steamos-aurora/keyboard', '"${CONSOLE%/*}"/keyboard').replace('"$(dirname "$0")/luks.sh"', f'"{aurora}/luks.sh"')
     (work / 'disk-password').write_text(script + '\ncp "$CONSOLE" "$asked"\n')
     (work / 'fresh').touch()
     assert run('loadkeys', '-q', '-C', '/dev/null', 'defkeymap', console=work / 'fresh', kbd=first_kbd).returncode == 0
     fresh = (work / 'fresh').read_bytes()
 
-    cases = []
+    cases, elsewhere = [], {}
     for file in sorted((cldr / 'keyboards/osx').glob('*.xml')):
         if '-t-k0-osx' not in file.name:
             continue
@@ -142,6 +162,8 @@ for (kind, result), number in sorted(collections.Counter((k, r.split(':')[0]) fo
     print(f'{kind:8} {number:4}  {result}')
 for kind in 'ansi', 'iso', 'kbd':
     print(f'\n{kind}, typed with the US layout:', ', '.join(sorted(n for k, n, r in results if (k, r) == (kind, 'US'))))
+for kind in 'ansi', 'iso', 'by name', 'kbd':
+    print(f'\n{kind}, only on a key that this keyboard may lack:', '; '.join(f'{n} {" ".join(c)}' for (k, n), c in sorted(elsewhere.items()) if k == kind and c))
 bad = [r for r in results if r[2].startswith('FAIL') or r[2] == 'does not load']
 for result in bad:
     print(*result)
