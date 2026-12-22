@@ -1,0 +1,11 @@
+#!/bin/bash
+# Syntax and shellcheck of every shell script in the repository.
+# Left out: SC1090 (sourced paths known only at run time), SC1007 (VAR= on
+# purpose), SC2054 (qemu's comma-separated arguments), SC2336 and SC2337
+# (GNU cp; grep -q on a pipe, whose writers here end before the pipe fills).
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+mapfile -t scripts < <(git grep -lE '^#!/(usr/)?bin/(env )?(ba)?sh')
+for script in "${scripts[@]}"; do bash -n "$script"; done
+"${SHELLCHECK:-shellcheck}" --severity=warning --exclude=SC1090,SC1007,SC2054,SC2336,SC2337 "${scripts[@]}"
+echo "${#scripts[@]} shell scripts checked"

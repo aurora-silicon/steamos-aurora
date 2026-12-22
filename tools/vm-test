@@ -90,9 +90,9 @@ if [[ -n $mirror ]]; then
   echo "$mirror" > "$work/steamos-mirror"
   "$mtools/mcopy" -i "$esp" "$work/steamos-mirror" ::/aurora/steamos-mirror
 fi
-dd if="$esp" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 2) conv=notrunc status=none
-dd if="$bundle/boot.img" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 3) conv=notrunc,sparse status=none
-dd if="$bundle/root.img" of="$disk" bs=1M oflag=seek_bytes seek=$(offset 4) conv=notrunc,sparse status=none
+dd if="$esp" of="$disk" bs=1M oflag=seek_bytes seek="$(offset 2)" conv=notrunc status=none
+dd if="$bundle/boot.img" of="$disk" bs=1M oflag=seek_bytes seek="$(offset 3)" conv=notrunc,sparse status=none
+dd if="$bundle/root.img" of="$disk" bs=1M oflag=seek_bytes seek="$(offset 4)" conv=notrunc,sparse status=none
 rm "$esp"
 
 # No ACPI: like a Mac, the VM hands the kernel a device tree (the kernel has no ACPI).

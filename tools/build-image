@@ -38,6 +38,8 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
 fi
 
 source "$root/image/sources"
+source "$root/layer/sources"
+grep -qF "/$AURORA_SNAPSHOT" "$root/image/pacman.conf" || { echo "image/pacman.conf is not at layer/sources' $AURORA_SNAPSHOT" >&2; exit 2; }
 work=$out/work
 sysroot=$work/root
 bundle=$out/bundle
@@ -100,8 +102,9 @@ pacman --root "$sysroot" --dbpath "$sysroot/var/lib/pacman" --config "$root/imag
 lib=$sysroot/usr/lib/steamos-aurora
 install -Dm755 -t "$lib" "$root/firstboot/firstboot" "$root/firstboot/install-steamos" "$root/firstboot/network" \
   "$root/firstboot/keyboard" "$root/firstboot/mac-settings" "$root/firstboot/macos-wifi" \
-  "$root/firstboot/disk-password" \
-  "$root/layer/files/usr/lib/steamos-aurora/slot-setup" "$root/layer/files/usr/lib/steamos-aurora/keyboard-setup"
+  "$root/firstboot/disk-password" "$root/firstboot/recovery" \
+  "$root/layer/files/usr/lib/steamos-aurora/slot-setup" "$root/layer/files/usr/lib/steamos-aurora/grub-config" \
+  "$root/layer/files/usr/lib/steamos-aurora/grubenv" "$root/layer/files/usr/lib/steamos-aurora/keyboard-setup"
 install -Dm644 -t "$lib" "$root/lib/valve-bundle.sh" "$root/layer/files/usr/lib/steamos-aurora/luks.sh"
 install -Dm644 "$root/firstboot/partitions.conf" "$lib/partitions.conf"
 install -Dm644 -t "$sysroot/usr/share/steamos-aurora" "$root/layer/files/usr/share/steamos-aurora/macos-keyboards"

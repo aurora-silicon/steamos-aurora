@@ -1,0 +1,31 @@
+#!/bin/bash
+# Check out the sources tools/build-layer takes, at layer/sources' commits:
+# DIR/mesa, DIR/gamescope and DIR/fex.
+# usage: layer-sources DIR
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+dir=${1:?directory required}
+# shellcheck source=layer/sources
+source "$root/layer/sources"
+checkout() {
+  local path=$dir/$1 url=$2 commit=$3
+  git init -q "$path"
+  git -C "$path" remote add origin "$url"
+  for try in 1 2 3; do
+    git -C "$path" fetch -q --depth 1 origin "$commit" && break
+    (( try < 3 )) || return 1
+    sleep 15
+  done
+  git -C "$path" -c advice.detachedHead=false checkout -q "$commit"
+  for try in 1 2 3; do
+    git -C "$path" submodule --quiet update --init --recursive --depth 1 --jobs 8 && break
+    (( try < 3 )) || return 1
+    sleep 15
+  done
+  du -sh "$path"
+}
+mkdir -p "$dir"
+checkout mesa https://github.com/aurora-silicon/mesa "$MESA_COMMIT"
+checkout gamescope https://github.com/ValveSoftware/gamescope "$GAMESCOPE_COMMIT"
+checkout fex https://github.com/aurora-silicon/fex "$FEX_COMMIT"

@@ -99,10 +99,12 @@ in_slot() { chroot "$work/root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 "$@";
 in_slot mkinitcpio -k "$kver" -c /usr/lib/steamos-aurora/mkinitcpio.conf -g /tmp/initramfs.img ${unlock:+-A "$unlock"}
 in_slot lsinitcpio /tmp/initramfs.img > "$work/initramfs.txt"
 # SteamOS keeps GRUB's own tools in /usr/lib/grub.
-in_slot /usr/lib/grub/grub-mkimage -O arm64-efi -p /EFI/steamos -o /tmp/grubaa64.efi part_gpt fat normal configfile echo test linux
+in_slot /usr/lib/grub/grub-mkimage -O arm64-efi -p /EFI/steamos -o /tmp/grubaa64.efi \
+  part_gpt fat normal configfile echo test linux chain loadenv probe regexp sleep
 BUILD
 # A systemd initramfs: SteamOS's own busybox hooks would not run in it.
-for unit in steamos-partsets.service steamos-aurora-sysext.service aurora-vendor-firmware.service; do
+for unit in steamos-partsets.service steamos-aurora-sysext.service steamos-aurora-restart.service \
+  aurora-vendor-firmware.service; do
   grep -qx "usr/lib/systemd/system/$unit" "$work/initramfs.txt" || fail "the initramfs lacks $unit"
 done
 if [[ -n $unlock ]]; then
@@ -122,24 +124,19 @@ for snippet in "$ext"/usr/share/steamos-aurora/grub.d/*.cfg; do
   . "$snippet"
 done
 cmdline="root=/dev/disk/by-partsets/self/rootfs rootfstype=btrfs ro steamos.efi=PARTUUID=$efi_uuid"
-cmdline+=" ${GRUB_CMDLINE_LINUX} ${GRUB_CMDLINE_LINUX_DEFAULT} loglevel=3"
+# A kernel that panics restarts, so that GRUB can count it (grub-config).
+cmdline+=" ${GRUB_CMDLINE_LINUX} ${GRUB_CMDLINE_LINUX_DEFAULT} loglevel=3 panic=30"
 
 # The efi partition: new files first, then renamed into place.
 mkdir -p "$efi/aurora" "$efi/EFI/steamos"
 cp "${kernels[0]}" "$efi/aurora/vmlinuz.new"
 cp "$work/out/initramfs.img" "$efi/aurora/initramfs.img.new"
 cp "$work/out/grubaa64.efi" "$efi/EFI/steamos/grubaa64.efi.new"
-cat > "$efi/EFI/steamos/grub.cfg.new" <<EOF
-# Written by steamos-aurora slot-setup for SteamOS $build, kernel $kver.
-terminal_output console
-set timeout=0
-linux /aurora/vmlinuz $cmdline
-initrd /aurora/initramfs.img
-boot
-EOF
+"$here/grub-config" "$efi" "SteamOS $build, kernel $kver" "$cmdline" > "$efi/EFI/steamos/grub.cfg.new"
 sync -f "$efi/aurora/vmlinuz.new"
 for file in aurora/vmlinuz aurora/initramfs.img EFI/steamos/grubaa64.efi EFI/steamos/grub.cfg; do
   mv -- "$efi/$file.new" "$efi/$file"
 done
-sync -f "$efi/EFI/steamos/grub.cfg"
+# No failed starts yet, whatever the slot held before.
+"$here/grubenv" "$efi/EFI/steamos/grubenv"
 echo "slot-setup: SteamOS $build, kernel $kver, layer $(field version)"
