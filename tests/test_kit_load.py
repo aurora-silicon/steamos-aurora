@@ -1,4 +1,4 @@
-"""kit/load with a stand-in proxy client: what reaches the Mac's loader."""
+"""kit/load with a stand-in proxy client: what reaches the Mac's loader. And what kit/build-kit refuses."""
 import hashlib
 import json
 import subprocess
@@ -32,6 +32,9 @@ class Load(unittest.TestCase):
         for name, data in (('vmlinuz', b'k'), ('initramfs.img', b'i' * 1000), ('cmdline', ARGUMENTS.encode() + b'\n'),
                            ('aura.bin', aura), ('dtbs/t6030-j514s.dtb', b'd')):
             (self.kit / name).write_bytes(data)
+        self.write_sums()
+
+    def write_sums(self):
         (self.kit / 'SHA256SUMS').write_text(''.join(
             f'{hashlib.sha256((self.kit / name).read_bytes()).hexdigest()}  {name}\n'
             for name in ('vmlinuz', 'initramfs.img', 'cmdline', 'aura.bin', 'dtbs/t6030-j514s.dtb')))
@@ -60,6 +63,21 @@ class Load(unittest.TestCase):
         self.refused('not a kit.', 't6030-j514s.dtb', 'module_blacklist=none')
         self.refused('not a kit.', 't6030-j514s.dtb', 'kit.wait=60 module_blacklist=none')
         self.refused('built it with --audio', 't6030-j514s.dtb', 'kit.audio=1')
+
+    def test_refuses_a_kit_with_sound(self):
+        for arguments in (f'{ARGUMENTS} kit.audio=1', f'kit.audio=1 {ARGUMENTS}'):
+            with self.subTest(arguments):
+                (self.kit / 'cmdline').write_text(arguments + '\n')
+                self.write_sums()
+                self.refused('docs/speaker-test.md', 't6030-j514s.dtb')
+                self.refused('docs/speaker-test.md', 't6030-j514s.dtb', 'kit.wait=60', '--', '--tty=/dev/ttyUSB0')
+        self.refused('not a kit.', 't6030-j514s.dtb', 'kit.audio')
+
+    def test_builds_no_kit_with_sound(self):
+        result = subprocess.run([ROOT / 'kit/build-kit', self.kit, self.kit, self.kit / 'out', '--audio'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('docs/speaker-test.md', result.stderr)
+        self.assertFalse((self.kit / 'out').exists())
 
     def test_refuses_loader_options_that_undo_the_kits(self):
         for options in (['--bootargs', 'quiet'], ['--bootargs=quiet'], ['--boot=quiet'], ['--b', 'quiet'], ['-b', 'quiet'],

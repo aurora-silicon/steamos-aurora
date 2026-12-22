@@ -1,9 +1,9 @@
 #!/bin/bash
 # The kit's first program: /init of its initramfs, PID 1. It stops unless the
-# Mac's internal storage is out of reach, starts the watchdog, makes the test
-# disk (in RAM, or on a USB drive the command line names) as the Aurora
-# installer leaves a Mac's, and hands over to kit/start in the first-boot
-# image's own system, from RAM.
+# Mac's internal storage is out of reach, or if the kit has sound. It starts the
+# watchdog, makes the test disk (in RAM, or on a USB drive the command line
+# names) as the Aurora installer leaves a Mac's, and hands over to kit/start in
+# the first-boot image's own system, from RAM.
 export PATH=/usr/bin
 mountpoint -q /proc || mount -t proc proc /proc
 mountpoint -q /sys || mount -t sysfs sysfs /sys
@@ -22,6 +22,8 @@ stop() {
   sleep infinity
 }
 echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
+# As kit/build-kit and kit/load do, whatever started this one.
+[[ " $(< /proc/cmdline)" != *" kit.audio="* ]] || stop "a kit with --audio counts \"0 and muted\" as protection for a Mac's own speakers, which it is not (docs/speaker-test.md)"
 /kit/storage-guard /sys /proc || stop "this Mac's own storage could be reached"
 
 # From here a hang restarts the Mac: the watchdog runs until the next program
