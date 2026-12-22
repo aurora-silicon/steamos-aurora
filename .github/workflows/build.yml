@@ -187,8 +187,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every step passes; and one check fails, which must not end the test.
-        run: [all-pass, failed-check]
+        # A Mac without a screen, where every step passes; and one check that
+        # fails, on a machine with one, which must not end the test.
+        run: [no-screen, failed-check]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -207,7 +208,7 @@ jobs:
           sudo chmod 600 /kit-boot.swap
           sudo mkswap /kit-boot.swap > /dev/null
           sudo swapon /kit-boot.swap
-          sudo tests/kit-boot ${{ matrix.run == 'failed-check' && '--failed-check' || '' }} "$WORK/kit" "$WORK/kit-boot" "$WORK/valve"
+          sudo tests/kit-boot --${{ matrix.run }} "$WORK/kit" "$WORK/kit-boot" "$WORK/valve"
       - name: What the slots showed, and the memory they took
         if: always()
         run: |
@@ -317,7 +318,9 @@ jobs:
         run: |
           sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio > /dev/null
           python3 -B -m unittest discover -s tests
-          sudo tests/test-kit-safeguards
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          tests/test-kit-safeguards
+          tests/test-gpu-faults
           tests/uml "$RUNNER_TEMP/uml"
           tests/kit-unpack "$RUNNER_TEMP/uml" "$RUNNER_TEMP/unpack" "$WORK/kit"
           tests/test-panel
