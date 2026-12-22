@@ -1,0 +1,9 @@
+[Unit]
+Description=Aurora kit: end a start that failed early
+DefaultDependencies=no
+FailureAction=reboot-force
+[Service]
+Type=oneshot
+TimeoutStartSec=2min
+ExecStart=-/usr/bin/bash /run/initramfs/kit/ended-early "the system stopped in emergency mode"
+ExecStart=/usr/bin/systemctl --force reboot

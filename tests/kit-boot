@@ -58,24 +58,11 @@ read -r port <&"${MIRROR[0]}"
 "$root/kit/receive-report" "$work/report" "$gateway" 8099 > "$work/receiver.log" 2>&1 &
 receiver=$!
 files=$work/initrd/kit
-# dev: SteamOS's step at the restart, with (0) or without (1) the layer.
-cp "$root/dev/restart-try" "$files/"
-[[ ${WITHOUT_LAYER:-0} == 0 ]] || touch "$files/without-layer"
-python3 - "$files/checks" <<'PY'
-import sys
-path = sys.argv[1]; text = open(path).read()
-def put(old, new):
-    global text
-    assert text.count(old) == 1, old
-    text = text.replace(old, new)
-put('    bash /run/initramfs/kit/slot-update', '    bash /run/initramfs/kit/restart-try before "$out"\n    bash /run/initramfs/kit/slot-update')
-put('  checks-and-back)\n', '  checks-and-back)\n    bash /run/initramfs/kit/restart-try after "$out"\n')
-head, tail = text.split('  checks-and-back)\n')
-assert head.endswith('    failed_units ;;\n')
-text = head[:-len('    failed_units ;;\n')] + '    failed_units\n    bash /run/initramfs/kit/restart-try updated "$out" ;;\n  checks-and-back)\n' + tail
-open(path, 'w').write(text)
-PY
-bash -n "$files/checks"
+# dev: this commit's report of the partition links, and a start without the link
+# to the root file system: udev gives the partition no by-partsets links.
+cp "$root"/dev/{partsets,ended-early} "$files/"
+cp "$root"/dev/{emergency,kit-deadline}.service "$files/run/systemd/system/"
+echo 'ENV{ID_PART_ENTRY_NAME}=="rootfs-A", SYMLINK="disk/by-partuuid/$env{ID_PART_ENTRY_UUID}"' > "$files/run/udev/rules.d/95-dev-no-link.rules"
 mkdir -p "$files/run/systemd/network" "$files/run/systemd/resolved.conf.d"
 dns=$(awk '$1 == "nameserver" {print "DNS=" $2}' /run/systemd/resolve/resolv.conf)
 printf '[Match]\nName=eth0\n[Network]\nAddress=%s/%s\nGateway=%s\n%s\n' "$address" "$length" "$gateway" "$dns" > "$files/run/systemd/network/10-kit-boot.network"
@@ -151,15 +138,12 @@ done
 sleep 1
 tail -c 6000 "$log" | tr -d '\r'
 ls -l "$work/report"
-# Every step, each passed: a run that ended early may have failed nothing.
-cat > "$work/expected.txt" <<'STEPS'
-1. firstboot: install        PASS
-2. A: checks                 PASS
-3. A: update                 PASS
-4. B: checks-and-back        PASS
-5. A: checks                 PASS
-RESULT: PASS
-STEPS
-tr -d '\r' < "$log" | sed -n '/^1\. firstboot: /,/^RESULT: /p' > "$work/steps.txt"
-diff "$work/expected.txt" "$work/steps.txt" || { echo "kit-boot: FAIL" >&2; exit 1; }
-echo "kit-boot: the kit ran all of its steps"
+cp -r "$work/initrd/report" "$work/kit-report"
+tail -n +1 "$work/kit-report/"{summary.txt,deadline,2-checks/result,2-checks/partsets.txt}
+result='FAIL: the system stopped in emergency mode; partitions without their link in /dev/disk/by-partsets:'
+grep -q "^$result .*self/rootfs.* (partsets.txt)$" "$work/kit-report/2-checks/result"
+grep -aqF "$result" "$log"
+grep -q '^MISSING self/rootfs: its partition is there' "$work/kit-report/2-checks/partsets.txt"
+grep -q '^ok      self/var$' "$work/kit-report/2-checks/partsets.txt"
+grep -q "Finished Name SteamOS" "$work/kit-report/2-checks/partsets.txt"
+echo "kit-boot: the start without its link is in the report"

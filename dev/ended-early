@@ -1,0 +1,14 @@
+#!/bin/bash
+# What a start leaves in the report that ends before its checks did: the
+# system's emergency.service and kit-deadline.service run this, also in the
+# slot's initramfs, which has little more than bash.
+#
+# usage: ended-early REASON
+export PATH=/usr/bin
+kit=/run/initramfs/kit report=/run/initramfs/report
+echo "$1" > "$report/deadline"
+read -r slot task < /run/kit-task
+out=$report/$(< "$kit/step")-$task
+journalctl -b --no-pager > "$out/journal.txt" 2>&1
+# The first boot's own system has no partition sets.
+[[ $slot == firstboot ]] || links=$(bash "$kit/partsets" "$out/partsets.txt") || echo "$1; $links" > "$report/deadline"

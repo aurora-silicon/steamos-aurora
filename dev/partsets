@@ -1,0 +1,42 @@
+#!/bin/bash
+# Are SteamOS's partitions there by partition set, /dev/disk/by-partsets/self/rootfs
+# and so on, as the slot's initramfs names them (steamos-partsets)? This only
+# reads. It runs in a SteamOS that started, and in the initramfs of one that did
+# not, which has little more than bash.
+#
+# usage: partsets FILE
+#   FILE gets every link and what steamos-partsets.service logged in this
+#   start, stdout one line for the step's result. Exit status 1: links are missing.
+export PATH=/usr/bin
+shopt -s nullglob
+missing=() number=0
+{
+  echo "links, from the rules steamos-partsets wrote:"
+  for set in other self shared; do
+    [[ -s /run/udev/rules.d/90-steamos-partsets-$set.rules ]] || { echo "MISSING $set/: it has no rules"; missing+=("$set/"); }
+  done
+  for rules in /run/udev/rules.d/90-steamos-partsets-*.rules; do
+    while read -r rule; do
+      [[ $rule =~ ID_PART_ENTRY_UUID\}==\"([^\"]+)\".*SYMLINK\+=\"disk/by-partsets/([^\"]+)\" ]] || { echo "not understood: $rule"; continue; }
+      partition=/dev/disk/by-partuuid/${BASH_REMATCH[1]} link=${BASH_REMATCH[2]}
+      number=$(( number + 1 ))
+      if [[ /dev/disk/by-partsets/$link -ef $partition ]]; then echo "ok      $link"; continue; fi
+      missing+=("$link")
+      if [[ ! -e $partition ]]; then why="its partition is not there either"
+      elif [[ -e /dev/disk/by-partsets/$link ]]; then why="it is another partition's"
+      else why="its partition is there"; fi
+      echo "MISSING $link: $why (${partition##*/})"
+      if [[ -e $partition ]]; then udevadm info "$partition"; fi
+    done < "$rules"
+  done
+  # The kit's starts share one kernel, and so one boot to the journal.
+  since=$(systemctl show --timestamp=unix -P InitRDTimestamp)
+  echo
+  echo "steamos-partsets.service in this start (since ${since:-the kernel started}):"
+  journalctl -b ${since:+--since "$since"} -o short-precise --no-pager -u steamos-partsets.service
+} > "$1" 2>&1
+if (( ${#missing[@]} )); then
+  echo "partitions without their link in /dev/disk/by-partsets: ${missing[*]} (partsets.txt)"
+  exit 1
+fi
+echo "all $number links in /dev/disk/by-partsets are there"
