@@ -124,6 +124,7 @@ jobs:
         if: always()
         run: |
           mkdir "$WORK/last"
+          [[ -d $WORK/kit-boot/report ]] || { echo "the kit did not start"; exit; }
           last=$(sudo find "$WORK/kit-boot/report" -name '*.tar.gz' | sort | tail -n 1)
           [[ -z $last ]] || sudo tar -C "$WORK/last" -xf "$last"
           for file in "$WORK"/last/*/{usb-disk,rauc,starts}.txt; do

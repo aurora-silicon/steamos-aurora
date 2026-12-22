@@ -29,9 +29,11 @@ kit=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3") serial=$
 [[ $(uname -m) == aarch64 && $(id -u) == 0 ]] || { echo "kit-boot: needs root on arm64" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
 if [[ -n $serial ]]; then
-  udevadm settle
+  # As the kit does (kit/test-disk): udev may not know a new drive yet.
   for device in /sys/block/sd*; do
-    [[ $(udevadm info -q property "$device" | sed -n 's/^ID_USB_SERIAL_SHORT=//p') != "$serial" ]] || drive=${device##*/}
+    path=$(realpath "$device")
+    while [[ $path == */usb*/* && ! -e $path/serial ]]; do path=${path%/*}; done
+    [[ $path != */usb*/* || $(< "$path/serial") != "$serial" ]] || drive=${device##*/}
   done
   [[ -n $drive ]] || { echo "kit-boot: no USB drive $serial" >&2; exit 2; }
 fi
