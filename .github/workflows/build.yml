@@ -383,30 +383,49 @@ jobs:
           ref: 0941b16483614897eaa40525ea19d15421e9be48 # v1.0.0b23.1
           path: aura
           persist-credentials: false
+      # Each by itself: one that fails must not hide the others.
+      - name: What the tests below need
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
+          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio inotify-tools python3-serial python3-construct > /dev/null
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
       - name: What load sends to a Mac
         if: ${{ !cancelled() && matrix.part == 1 }}
-        run: |
-          sudo apt-get install -y -q python3-serial python3-construct > /dev/null
-          tests/kit-load aura/proxyclient "$WORK/kit"
-      - name: Every step of a reinstall, and the slots' GRUB
+        run: tests/kit-load aura/proxyclient "$WORK/kit"
+      - name: The unit tests
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: python3 -B -m unittest discover -s tests
+      - name: What the kit says when it could not look
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/test-kit-safeguards
+      - name: What the GPU's drivers print for a fault
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/test-gpu-faults
+      - name: What a kernel unpacks of the kit's initramfs
         if: ${{ !cancelled() && matrix.part == 1 }}
         run: |
-          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio inotify-tools > /dev/null
-          python3 -B -m unittest discover -s tests
-          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
-          tests/test-kit-safeguards
-          tests/test-gpu-faults
           tests/uml "$RUNNER_TEMP/uml"
           tests/kit-unpack "$RUNNER_TEMP/uml" "$RUNNER_TEMP/unpack" "$WORK/kit"
-          tests/test-panel
+      - name: A MacBook's panel
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/test-panel
+      - name: Keys pressed on a keyboard that is none
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
           sudo modprobe uinput || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null; sudo modprobe uinput; }
           sudo timeout 12 kit/panel-keys watch "$RUNNER_TEMP/keys.txt" &
           sleep 2; sudo kit/panel-keys press shift up; sudo kit/panel-keys press down; wait || :
           cat "$RUNNER_TEMP/keys.txt"
           diff <(cut -d' ' -f2- "$RUNNER_TEMP/keys.txt" | grep ^key) <(printf 'key shift+up\nkey down\n')
-          tools/test-reinstall
-          tools/test-boot-menu
-          tests/test-peripherals
+      - name: Every step of a reinstall
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tools/test-reinstall
+      - name: The slots' GRUB
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tools/test-boot-menu
+      - name: The drivers that wait for firmware
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/test-peripherals
 
   lifecycle:
     needs: image

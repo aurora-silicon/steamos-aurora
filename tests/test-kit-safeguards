@@ -158,8 +158,9 @@ slot_cut() {    # without the other slot's partitions
   mkdir -p dev/disk/by-partsets/other
   stand_in findmnt <<< 'exit 1'
   stand_in dd <<< 'echo "dd $*" >> /tmp/written'
-  inside bash /kit/slot-cut /report/cut https://example.invalid/bundle writing true
-  if [[ -e tmp/written ]]; then echo "RESULT it wrote: $(< tmp/written)"; else echo "RESULT nothing was written"; fi
+  local said
+  said=$(inside bash /kit/slot-cut /report/cut https://example.invalid/bundle writing true)
+  echo "$said, $(if [[ -e tmp/written ]]; then echo "but it wrote: $(< tmp/written)"; else echo 'nothing was written'; fi)"
 }
 lay_out_disk() {    # A file for the disk, and nothing that would write to it.
   sed -i 's/\[\[ -b \$disk \]\]/[[ -f $disk ]]/' kit/lay-out-disk
@@ -198,7 +199,8 @@ step=$(< /kit/step) plan=(- firstboot A A B A A A B)
 mkdir "$3"; uname -r > "$3/kernel"; echo quiet > "$3/cmdline"; echo "${plan[step]}"
 DISK
   "${3:-:}"
-  inside bash /kit/start
+  # With the signals that systemd blocks and ignores, and one of its arguments.
+  inside env --block-signal=HUP,INT,USR1,USR2,TERM,WINCH,PWR --ignore-signal=PIPE bash /kit/start reboot
   if [[ -e report/started ]]; then cat report/started; else sed 's/^RESULT: /RESULT /' report/summary.txt; fi
   cat dev/console
 }
@@ -206,10 +208,22 @@ stop() { rm report/2-checks/goes-on; }
 nothing_seen() {
   local step
   for step in 1-install 2-checks; do echo 'PASS, not tried: Game Mode (no screen);Wi-Fi (no firmware in the kit)' > report/$step/result; done
-  echo 'no screen: Game Mode was not tried' | tee report/{1-install,2-checks}/screen.txt
+  echo 'no screen: Game Mode was not tried' | tee report/{1-install,2-checks}/screen.txt > /dev/null
 }
 broke_off() { rm report/2-checks/*; }
 watchdog_taken() { rm dev/watchdog; mkdir dev/watchdog; }
+# As systemd leaves the kit's system, whose /dev is another file system.
+read_only() {
+  stand_in mount <<< '[[ $* != *remount* && $* != *tmpfs* && $* != --move* ]] || exec /realbin/mount "$@"'
+  mount --bind dev dev
+  mount -o remount,bind,ro .
+}
+stays_read_only() {
+  read_only
+  mount -o remount,bind,rw .
+  stand_in mount <<< '[[ $* != *remount* ]] || exit 32; [[ $* != *tmpfs* && $* != --move* ]] || exec /realbin/mount "$@"'
+  mount -o remount,bind,ro .
+}
 other_slot() { sed -i 's/"\${plan\[step\]}"/B/' kit/boot-disk; }
 no_guard() { in_kit storage-guard <<< 'exit 1'; }
 init() { # WHAT IS BROKEN
@@ -323,17 +337,20 @@ SH
   stand_in pw-link <<< 'printf "sgv2.voicing.j700:playback_FL\n  <-- pw-cat:output_FL\n"'
   stand_in pw-cat <<< 'cat > /dev/null'
   "${1:-:}"
-  local how=success
+  local how=success before
   inside bash /kit/sound || how=exit-code
   "${2:-:}"
+  before=$(readlink run/systemd/user/pipewire.service || echo free)
   # To systemd kit-sound.service succeeded only if both did.
   if inside env SERVICE_RESULT=$how bash /kit/sound afterwards && [[ $how == success ]]; then echo RESULT Game Mode may start; fi
-  echo "after it: PipeWire is $(readlink run/systemd/user/pipewire.service || echo free)"
+  echo "after it: PipeWire is $(readlink run/systemd/user/pipewire.service || echo free), was $before"
   grep -c '^stop .*speakerguardd-v2.service' tmp/s/calls | sed 's/^/after it: stopped, times: /'
   grep -c '^--user start ' tmp/s/calls | sed 's/^/after it: PipeWire was started, times: /'
 }
 # A stand-in that fails when it is asked for this, or says this.
 without() { { echo '#!/realbin/bash'; echo "[[ \"\$*\" != $2 ]] || $3"; sed 1d "bin.d/$1"; } > bin.d/new; chmod 755 bin.d/new; mv bin.d/new "bin.d/$1"; }
+# As after step 3, for what must not only find it masked.
+free_pipewire() { rm -f run/systemd/user/pipewire.service; }
 no_speakers() { rm kit/speakers; }
 no_arguments() { rm kit/arguments; }
 no_pgrep() { stand_in pgrep <<< "$dies"; }
@@ -366,7 +383,14 @@ no_amplifiers_said() { without jq '*sgv2.speaker*' "$dies"; }
 real_jq() { stand_in jq <<< 'exec /realbin/jq "$@"'; no_amplifiers_said; }
 no_pw_dump() { without pw-dump '*' 'exit 1'; }
 no_nothing_left() { stand_in pgrep <<< "$dies"; umount usr/bin; inside_ready=''; }
-inside() { chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux "$@" < /dev/null; }
+# Says that the program began: a case in which none did has shown nothing.
+inside() { # PROGRAM ARGUMENT...
+  local status=0
+  # shellcheck disable=SC2016
+  chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux /realbin/bash -c 'echo "BEGAN $*"; exec "$@"' _ "$@" < /dev/null || status=$?
+  (( status < 125 || status > 127 )) || echo "DID NOT BEGIN $*"
+  return "$status"
+}
 
 # Lines of a Mac on which all is well, with the words of one that is not.
 # shellcheck disable=SC2034                   # (a case uses them)
@@ -447,7 +471,7 @@ cases=(
   'an update that must be refused, all is well|^RESULT PASS$||slot_refused'
   '  what was written cannot be read|^not .mounted: the other slot is as it was||slot_refused no_stat'
   '  no word from RAUC|^not .mounted: refused||slot_refused no_rauc'
-  'an update to cut off, without another slot|^RESULT nothing was written||slot_cut'
+  'an update to cut off, without another slot|^there is no other slot to update, nothing was written$||slot_cut'
   'an empty disk|^RESULT the disk is written to||lay_out_disk true "echo sda"'
   '  its signatures cannot be read|is on /dev/sda could not be read||lay_out_disk "exit 1" "echo sda"'
   '  its partitions cannot be read|is on /dev/sda could not be read||lay_out_disk true "exit 1"'
@@ -461,6 +485,8 @@ cases=(
   "  the disk starts another slot|^3\. A: update *FAIL: the disk starts 'B', not A||start 2 8 other_slot"
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached$||start 2 8 no_guard"
   '  the watchdog does not open|^RESULT STOPPED: the watchdog could not be opened$||start 2 8 watchdog_taken'
+  "after systemd set the kit's system read-only, all is well|^RESULT step 3 starts$||start 2 8 read_only"
+  "  it stays so|^RESULT STOPPED: the kit's own files stayed read-only after the last start$||start 2 8 stays_read_only"
   'after a step whose checks failed, all is well|^RESULT step 3 starts$|fails="2"|start 2 8'
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached .failed before: 2\. A: checks.$|fails=2|start 2 8 no_guard"
   'after a cut-off update, all is well|^RESULT step 6 starts$||start 5 8'
@@ -499,8 +525,8 @@ cases=(
   'the gate without /dev/fd, which it does not need|^RESULT the gate is open$||sound_gate no_dev_fd'
   'the check of the speakers, all is well|^RESULT Game Mode may start$||speakers'
   '  lib is not there|own functions or its report are not there||speakers no_lib'
-  '  the same, and PipeWire stays away|^after it: PipeWire is /dev/null$||speakers no_lib'
-  '  lib is gone at the end|^after it: PipeWire is /dev/null$||speakers : no_lib'
+  '  the same, and PipeWire stays away|^after it: PipeWire is /dev/null, was free$||speakers no_lib free_pipewire'
+  '  lib is gone at the end|^after it: PipeWire is /dev/null, was free$||speakers : no_lib'
   '  the same, and speakerguardd is stopped|^after it: stopped, times: [4-9]$||speakers : no_lib'
   '  lib is empty|own functions or its report are not there||speakers empty_lib'
   '  it cannot write its result|own functions or its report are not there||speakers no_report'
@@ -513,7 +539,7 @@ cases=(
   '  no card|has no sound card with speakers||speakers no_card'
   "  the speakers' device is not there|there is no /dev/snd/pcmC0D1p to look at||speakers no_device"
   '  it is open to the user right before PipeWire starts|^after it: PipeWire was started, times: 0$||speakers open_before_pipewire'
-  '  it is right before Game Mode|^after it: PipeWire is /dev/null$||speakers open_before_game_mode'
+  '  it is right before Game Mode|^after it: PipeWire is /dev/null, was free$||speakers open_before_game_mode'
   "  the speakers' PCM says nothing|PCMs are not closed||speakers no_status"
   '  no word on what is masked|speakerguardd-v2.service is not masked||speakers no_loadstate'
   '  nor for every user|is not masked for every user||speakers no_masks'
@@ -561,12 +587,14 @@ if [[ ${1:-} == --inside ]]; then
   eval "$differs"
   lower=$PWD/bin.d
   for dir in $(realpath /usr/bin /usr/sbin | sort -u); do lower+=:$dir; done
-  # Now, or world would call the stand-ins. (chroot is one of them.)
+  # Now, or world would call the stand-ins. (chroot is one of them. Ubuntu has it
+  # in /usr/sbin, which not every PATH has.)
+  PATH+=:/usr/sbin
   hash mount chroot sed cat rm mkdir ln cp
   prepare() { mount -t overlay -o "lowerdir=$lower" overlay usr/bin; }
   inside_ready=''
   eval "$(declare -f inside | sed 's/^inside/really_inside/')"
-  inside() { if [[ -z $inside_ready ]]; then prepare; inside_ready=1; fi; PATH=/usr/bin really_inside "$@" || return; }
+  inside() { if [[ -z $inside_ready ]]; then prepare; inside_ready=1; fi; PATH=/usr/sbin:/usr/bin really_inside "$@" || return; }
   set +e
   eval "$runs"
   exit
@@ -585,11 +613,18 @@ for number in "${!cases[@]}"; do
 done
 wait
 failed=0 ran=0 good=''
+functions=$(sed -n 's/^\([a-z_]*\)() .*/\1/p' "$root/kit/lib" | paste -sd'|')
 for number in "${!cases[@]}"; do
   IFS='|' read -r name wanted _ <<< "${cases[$number]}"
   # With something broken, the log must not have what it has when all is well.
   if [[ $name != ' '* ]]; then good=$wanted unwanted=''; else unwanted=$good; fi
   if [[ ! -s $work/$number.log || -e $work/$number.out-of-time ]]; then echo "none  $name: no result, it did not get to its end in time"; continue; fi
+  missing=$(grep -E '^DID NOT BEGIN |line [0-9]+: .*: command not found$' "$work/$number.log")
+  # In the cases that take lib away, its functions are missing. They are no programs.
+  if [[ ${cases[$number]} =~ \|\|.*(_lib|lib_) ]]; then missing=$(grep -vE "line [0-9]+: ($functions): command not found\$" <<< "$missing"); fi
+  if [[ -n $missing ]] || ! grep -q '^BEGAN ' "$work/$number.log"; then
+    echo "FAIL  $name: a program is not there"; tail -n 25 "$work/$number.log" | awk '{print "        " $0}'; failed=$(( failed + 1 )); continue
+  fi
   ran=$(( ran + 1 ))
   if grep -qE -- "$wanted" "$work/$number.log" && { [[ -z $unwanted ]] || ! grep -qE -- "$unwanted" "$work/$number.log"; }; then echo "ok    $name"
   else echo "FAIL  $name"; tail -n 25 "$work/$number.log" | awk '{print "        " $0}'; failed=$(( failed + 1 )); fi

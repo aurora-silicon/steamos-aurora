@@ -4,6 +4,10 @@
 # restarts (as /run/initramfs/shutdown). It judges the start that ended, then
 # starts what the disk now says, or ends the test and restarts the Mac itself.
 export PATH=/usr/bin
+# systemd blocks signals for itself, and leaves them so for what it starts last:
+# here SIGTERM would end nothing. So once more, as a program expects to start.
+# (systemd's own arguments come with it, "reboot" the first.)
+[[ ${1:-} == start ]] || exec env --default-signal /kit/start start
 exec < /dev/console > /dev/console 2>&1
 set -uo pipefail
 mount --make-rprivate /
@@ -26,6 +30,17 @@ release() { kill "$feeder"; wait "$feeder" 2> /dev/null; }
 while mountpoint -q /proc/cmdline; do umount /proc/cmdline; done
 [[ -d /oldroot ]] && umount -R -l /oldroot 2> /dev/null
 swapoff -a 2> /dev/null
+# Before a restart, systemd sets every file system read-only that is more than a
+# tmpfs, /run/initramfs too, which is this system. (Not in a container.) The
+# plan's step, the report and the next start are all written here. mount must
+# not add the options there are now: an overlay refuses any.
+[[ -w / ]] || mount --options-source disable -o remount,rw /
+writable=1
+if [[ ! -w / ]]; then
+  writable=
+  # The summary and what the steps left can still go out, from RAM.
+  mount -t tmpfs tmpfs /mnt && cp -a "$report/." /mnt/ && mount --move /mnt "$report"
+fi
 
 # Each start of the plan: what the disk must start, and its task there
 # (kit/checks). With too little memory for a second slot, the test ends after
@@ -109,6 +124,7 @@ finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
 
 # It restarts the Mac within a minute then.
 [[ -n $watchdog ]] || finish "STOPPED: the watchdog could not be opened"
+[[ -n $writable ]] || finish "STOPPED: the kit's own files stayed read-only after the last start"
 
 # The start that ended: its task leaves a result, or it did not get to one.
 if (( step > 0 )); then
