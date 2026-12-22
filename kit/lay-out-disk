@@ -10,7 +10,8 @@
 #                                                device tree
 #        lay-out-disk --ours DISK                exit status 0 if this laid DISK
 #                                                out before
-#   BUNDLE        tools/build-image's bundle
+#   BUNDLE        tools/build-image's bundle, but with the ESP that the installer
+#                 makes of its payload (kit/installer-esp) as its esp/
 #   DISK          a block device without any partition or signature on it
 #   INSTALL_CONF  what the installer writes as omarchy/install.conf on the ESP
 #
@@ -27,6 +28,9 @@ fi
 bundle=$(realpath "$1") disk=$(realpath "$2") conf=$(realpath "$3")
 [[ -b $disk ]] || fail "$disk is not a block device"
 [[ -z $(wipefs --noheadings "$disk") && $(lsblk -nro NAME "$disk" | wc -l) == 1 ]] || fail "$disk is not empty"
+# The payload has more on the ESP than the bundle, and SteamOS's first boot must
+# cope with it.
+[[ -d $bundle/esp/aurora/recovery/ ]] || fail "$bundle/esp is not an ESP from kit/installer-esp"
 image() { jq -er "$1" "$bundle/image.json"; }
 
 sector=$(blockdev --getss "$disk")

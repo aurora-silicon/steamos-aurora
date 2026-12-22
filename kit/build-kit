@@ -3,10 +3,12 @@
 # arguments, which test a first-boot image on a real Mac from RAM. kit/README.md
 # says how it is started and what it does.
 #
-# usage: build-kit BUNDLE OUTPUT_DIR [--audio]
-#   BUNDLE   tools/build-image's bundle
-#   --audio  leave in the drivers of the Mac's own sound card, to check PipeWire
-#            with it before Steam starts (kit/sound).
+# usage: build-kit BUNDLE PAYLOAD_DIR OUTPUT_DIR [--audio]
+#   BUNDLE       tools/build-image's bundle
+#   PAYLOAD_DIR  tools/assemble-payload's output for it: the test disk's ESP
+#                starts as the installer makes it from this
+#   --audio      leave in the drivers of the Mac's own sound card, to check
+#                PipeWire with it before Steam starts (kit/sound).
 # Without it the kernel refuses these and USB sound. HDMI and DisplayPort sound
 # is part of the screen's driver and stays; in either kit only root can open a
 # sound device while Steam runs (kit/run/udev/rules.d/72-aurora-kit-silent.rules).
@@ -20,8 +22,8 @@ set -euo pipefail
 trap 'echo "build-kit failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-(( $# == 2 || $# == 3 )) || { echo "usage: build-kit BUNDLE OUTPUT_DIR [--audio]" >&2; exit 2; }
-bundle=$(realpath "$1") out=$(realpath -m "$2") audio=${3:-}
+(( $# == 3 || $# == 4 )) || { echo "usage: build-kit BUNDLE PAYLOAD_DIR OUTPUT_DIR [--audio]" >&2; exit 2; }
+bundle=$(realpath "$1") payload=$(realpath "$2") out=$(realpath -m "$3") audio=${4:-}
 [[ -z $audio || $audio == --audio ]] || { echo "build-kit: unknown option $audio" >&2; exit 2; }
 if [[ ${KIT_IN_NAMESPACE:-0} != 1 ]]; then
   [[ $(uname -m) == aarch64 ]] || { echo "build-kit runs on aarch64" >&2; exit 2; }
@@ -119,7 +121,8 @@ cp -r "$root"/kit/{start,test-disk,boot-disk,lay-out-disk,storage-guard,slot-che
 cp "$root/tests/check-removal" "$kit/"
 cp "$root/releases/$(jq -r .steamos_release "$bundle/image.json")" "$kit/release"
 echo "$(git -C "$root" rev-parse --short=12 HEAD 2> /dev/null || echo unknown) with image $(jq -r .image_version "$bundle/image.json")" > "$kit/version"
-cp -r --sparse=always "$bundle"/{image.json,boot.img,root.img,esp} "$kit/bundle/"
+cp --sparse=always "$bundle"/{image.json,boot.img,root.img} "$kit/bundle/"
+"$root/kit/installer-esp" "$payload" "$kit/bundle/esp"
 # tests/kit-boot's mark of a machine that is no Mac, which leaves checks out.
 [[ -z $(find "$work/files" -name other-kernel) ]] || { echo "build-kit: a kit may not have the file other-kernel" >&2; exit 1; }
 ( cd "$work/files" && find . -mindepth 1 -print0 | sort -z | bsdtar --null --uid 0 --gid 0 --no-recursion --format newc -cf - -T - ) \

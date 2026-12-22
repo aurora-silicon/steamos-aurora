@@ -17,10 +17,10 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/test-reinstall`: run the first-boot installer over a finished install, with stand-ins for the disk and the network, and stop it at every step.
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
 - `sudo tools/test-partitions [WORK]`: replace `Root` on a loop disk with a table like a Mac's, and cut the power at every step and inside each write of the table.
-- `tests/lifecycle BUNDLE DIR CACHE`: without a VM, install from the bundle on a loop disk with interruptions, update, go back and remove it, on an arm64 machine with docker.
+- `tests/lifecycle BUNDLE PAYLOAD_DIR DIR CACHE`: without a VM, install from the bundle, with the ESP of the installer payload, on a loop disk with interruptions, update, go back and remove it, on an arm64 machine with docker.
 - `tools/assemble-payload INSTALLER BUNDLE DIR`: turn the bundle into the installer payload with the installer's own assembler.
 - `tools/check-payload PAYLOAD_DIR BUNDLE INSTALLER`: check a payload against its bundle and the installer's catalog generator.
-- `kit/build-kit BUNDLE DIR`: a kernel and initramfs that test the bundle on a real Mac from RAM, without its internal disk. [kit/README.md](kit/README.md) is the runbook.
+- `kit/build-kit BUNDLE PAYLOAD_DIR DIR`: a kernel and initramfs that test the bundle on a real Mac from RAM, without its internal disk. [kit/README.md](kit/README.md) is the runbook.
 - `tools/macos-developer-build INSTALLER PAYLOAD_DIR DIR`: on macOS, build an ad-hoc developer installer that trusts a throwaway test key and installs the local payload.
 
 `layer/` is the hardware layer: the packages and paths it takes (`packages`), the SteamOS files it may replace (`overrides`), the SteamOS scripts it is written against (`valve-interfaces`), the rebuilt sources (`sources`) and its own files (`files/`). `firstboot/` is the first-boot installer.
