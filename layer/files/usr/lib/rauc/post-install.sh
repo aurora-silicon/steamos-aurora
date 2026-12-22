@@ -14,10 +14,9 @@ set -euo pipefail
 log() { echo "steamos-aurora post-install: $*" >&2; }
 fail() { log "$*"; exit 1; }
 here=/usr/lib/steamos-aurora
-source "$here/layer.conf"
 partsets=/dev/disk/by-partsets
 
-# SteamOS's pre-install handler stopped the active timers for the update.
+# pre-install.sh stopped the active timers for the update.
 if [[ -e /run/rauc/active-timers ]]; then
   while read -r timer; do
     [[ -n $timer ]] && systemctl start "$timer"
@@ -44,7 +43,7 @@ cleanup() {
   for mount in /mnt/var /mnt "$work/efi"; do
     mountpoint -q "$mount" && umount "$mount"
   done
-  rm -rf -- "$work"
+  rm -rf -- "$work" /run/steamos-aurora/update-layer
 }
 trap cleanup EXIT
 
@@ -79,28 +78,21 @@ rm -f /mnt/var/lib/steamos-atomupd/rootfs.caibx
 cp "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img.caibx" /mnt/var/lib/steamos-atomupd/rootfs.caibx \
   || log "warning: no rootfs seed index for the next update"
 
-# The Aurora layer for the new build: the one this slot runs if the build is
-# the same, otherwise Aurora's, downloaded. slot-setup checks its signature.
+# The Aurora layer for the new build, which pre-install.sh already got.
 build=$(. /mnt/usr/lib/os-release && echo "$BUILD_ID")
-layer=/var/lib/steamos-aurora/layer
-if [[ $(jq -r .steamos_build_id "$layer/layer.json" 2> /dev/null) != "$build" ]]; then
-  layer=$work/layer
-  mkdir "$layer"
-  url=$LAYER_URL/$build
-  curl -sSfL --proto '=https' -o "$layer/layer.json" "$url/layer.json"
-  curl -sSfL --proto '=https' -o "$layer/layer.json.sig" "$url/layer.json.sig"
-  archive=$(jq -er .archive "$layer/layer.json")
-  [[ $archive == "${archive##*/}" ]] || fail "the layer manifest names a path: $archive"
-  curl -sSfL --proto '=https' -o "$layer/$archive" "$url/$archive" \
-    || fail "no Aurora layer for SteamOS $build at $url; the update stays unfinished"
-fi
-"$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi"
+layer=$("$here/fetch-layer" "$build") || fail "the update stays unfinished"
+# No starts yet, as pre-install.sh left it: the slot isn't complete.
+"$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi" 3
 umount /mnt/var /mnt "$work/efi"
 
 # SteamOS's migrations in the new slot, without its bootloader step.
 steamos-chroot --partset "$target" -- steamos-finalize-install --no-boot-install
 
-# Boot the new slot next, and tell SteamOS a reboot finishes the update.
+# The slot is complete. Give it its three starts, boot it next, and tell
+# SteamOS a reboot finishes the update.
+mount "$efi_dev" "$work/efi"
+"$here/grubenv" "$work/efi/EFI/steamos/grubenv"
+umount "$work/efi"
 steamos-bootconf --image "$target" set-mode reboot
 manifest=$(steamos-chroot --partset "$target" -- cat /etc/steamos-atomupd/manifest.json)
 buildid=$(jq -r '.buildid | select(type == "string")' <<< "$manifest")

@@ -5,56 +5,75 @@
 # slot's own SteamOS tools, and write them to the slot's efi partition, where
 # SteamOS's chainloader (steamcl) starts \EFI\steamos\grubaa64.efi.
 #
-# usage: slot-setup LAYER_DIR ROOTFS VAR EFI
+# usage: slot-setup LAYER_DIR ROOTFS VAR EFI [TRIES]
+#        slot-setup --check LAYER_DIR BUILD   only whether it takes the layer
+#                                             for that SteamOS build
 #   LAYER_DIR  layer.json, layer.json.sig and the archive it names
 #   ROOTFS     the slot's root filesystem, mounted (read-only is fine), or /
 #              for the booted slot
 #   VAR        the slot's var partition, mounted read-write
 #   EFI        the slot's efi partition, mounted read-write; its
 #              SteamOS/partsets/self names this slot's partitions
+#   TRIES      failed starts the slot begins with (grub-config), none if left
+#              out. With 3 the other slot's GRUB does not fall back to it: the
+#              update hook clears that when the slot is complete
 #
 # The first-boot installer and the update hook (post-install.sh) both run it,
 # as root. Nothing outside VAR and EFI changes.
 set -euo pipefail
 
 fail() { echo "slot-setup: $*" >&2; exit 1; }
-(( $# == 4 )) || fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI"
-layer=$1 rootfs=$2 var=$3 efi=$4
+case $#:${1:-} in
+  3:--check) layer=$2 build=$3 ;;
+  [45]:*) layer=$1 rootfs=$2 var=$3 efi=$4 tries=${5:-} build=$(. "$2/usr/lib/os-release" && echo "$BUILD_ID") ;;
+  *) fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI [TRIES]" ;;
+esac
 here=$(dirname "$(readlink -f "$0")")
 key=$here/layer-key.pub
+source "$here/layer.conf"
 
 # The layer is Aurora's: its manifest carries Aurora's signature, and names
-# the archive's digest and the one SteamOS build it was made for.
+# the archive's digest, the one SteamOS build it was made for and the layout
+# its initramfs expects.
 manifest=$layer/layer.json
 [[ -f $manifest && -f $manifest.sig ]] || fail "no signed layer manifest in $layer"
 openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$manifest" -sigfile "$manifest.sig" > /dev/null \
   || fail "the layer manifest's signature does not verify"
 field() { jq -er --arg k "$1" '.[$k]' "$manifest"; }
 archive=$layer/$(basename "$(field archive)")
-build=$(. "$rootfs/usr/lib/os-release" && echo "$BUILD_ID")
+layout=$(jq -r '.layout // "none"' "$manifest")
+[[ $layout == "$LAYER_LAYOUT" ]] \
+  || fail "the layer's slot layout is $layout, but this version of Aurora sets up layout $LAYER_LAYOUT; the slot would not start"
 [[ $(field steamos_build_id) == "$build" ]] || fail "the layer is for SteamOS $(field steamos_build_id), the slot is $build"
 [[ $(stat -c %s "$archive") == "$(field bytes)" && $(sha256sum < "$archive" | cut -d' ' -f1) == "$(field sha256)" ]] \
   || fail "$archive does not match its manifest"
+[[ $1 != --check ]] || exit 0
 
 # The extension, replaced whole. The initramfs merges it into the slot's /usr.
-extensions=$var/lib/extensions
-mkdir -p "$extensions"
-rm -rf -- "$extensions/.steamos-aurora.new"
-mkdir "$extensions/.steamos-aurora.new"
-zstd -dc "$archive" | tar -x -C "$extensions/.steamos-aurora.new"
-release=$extensions/.steamos-aurora.new/usr/lib/extension-release.d/extension-release.steamos-aurora
+# It has to stay in this slot, with the kernel it belongs to: at the restart
+# after an update SteamOS copies the old slot's /var over the new one's once
+# more, all but a few folders. /var/boot is one of these, for what a slot boots
+# with; /var/lib/extensions is not.
+own=$var/boot/steamos-aurora
+mkdir -p "$own"
+rm -rf -- "$own/extension.new"
+mkdir "$own/extension.new"
+zstd -dc "$archive" | tar -x -C "$own/extension.new"
+release=$own/extension.new/usr/lib/extension-release.d/extension-release.steamos-aurora
 [[ $(. "$release" && echo "$STEAMOS_BUILD_ID") == "$build" ]] || fail "the archive's extension is not for $build"
-rm -rf -- "$extensions/steamos-aurora"
-mv -- "$extensions/.steamos-aurora.new" "$extensions/steamos-aurora"
-ext=$extensions/steamos-aurora
+rm -rf -- "$own/extension"
+mv -- "$own/extension.new" "$own/extension"
+ext=$own/extension
 # The signed layer stays with the slot: an update to the same SteamOS build
-# reuses it, and holo-sync-var carries it to the other slot.
-kept=$var/lib/steamos-aurora/layer
+# reuses it for the other one.
+kept=$own/layer
 if [[ $(realpath -m "$layer") != "$(realpath -m "$kept")" ]]; then
   rm -rf -- "$kept"
   mkdir -p "$kept"
   cp "$manifest" "$manifest.sig" "$archive" "$kept/"
 fi
+# Where both were in slots set up before they moved to /var/boot.
+rm -rf -- "$var/lib/extensions/steamos-aurora" "$var/lib/steamos-aurora/layer"
 kernels=("$ext"/usr/lib/modules/*/vmlinuz)
 (( ${#kernels[@]} == 1 )) || fail "the layer must carry exactly one kernel"
 kver=$(basename "$(dirname "${kernels[0]}")")
@@ -118,9 +137,10 @@ cp "$work/out/initramfs.img" "$efi/aurora/initramfs.img.new"
 cp "$work/out/grubaa64.efi" "$efi/EFI/steamos/grubaa64.efi.new"
 "$here/grub-config" "$efi" "SteamOS $build, kernel $kver" "$cmdline" > "$efi/EFI/steamos/grub.cfg.new"
 sync -f "$efi/aurora/vmlinuz.new"
+# The failed starts the slot begins with, whatever it held before. This comes
+# first: the other slot's GRUB takes a slot without it for one with all starts.
+"$here/grubenv" "$efi/EFI/steamos/grubenv" ${tries:+"tries=$tries"}
 for file in aurora/vmlinuz aurora/initramfs.img EFI/steamos/grubaa64.efi EFI/steamos/grub.cfg; do
   mv -- "$efi/$file.new" "$efi/$file"
 done
-# No failed starts yet, whatever the slot held before.
-"$here/grubenv" "$efi/EFI/steamos/grubenv"
 echo "slot-setup: SteamOS $build, kernel $kver, layer $(field version)"

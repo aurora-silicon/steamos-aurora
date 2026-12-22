@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # Assemble and sign the Aurora layer for one SteamOS build: a systemd system
-# extension that slot-setup installs into a slot's /var/lib/extensions.
+# extension that slot-setup installs into a slot's /var/boot/steamos-aurora.
 #
 # usage: assemble-layer ROOTFS BUILD CACHE KEY OUT
 #   ROOTFS  the SteamOS root filesystem the layer is for
@@ -60,6 +60,8 @@ def main():
         fail(f'{out} exists; use a new output directory')
     release = os_release(rootfs)
     sources = aurora_layer.SOURCES
+    settings = (repo / 'layer/files/usr/lib/steamos-aurora/layer.conf').read_text()
+    layout = int(re.search(r'^LAYER_LAYOUT=(\d+)$', settings, re.M)[1])
 
     for digest, path in entries(repo / 'layer/valve-interfaces'):
         actual = hashlib.sha256((rootfs / path.lstrip('/')).read_bytes()).hexdigest()
@@ -184,7 +186,7 @@ def main():
     data = zstd.compress(buffer.getvalue(), level=19)
     (out / name).write_bytes(data)
     manifest = {
-        'schema': 1, 'version': version, 'archive': name, 'bytes': len(data),
+        'schema': 1, 'layout': layout, 'version': version, 'archive': name, 'bytes': len(data),
         'sha256': hashlib.sha256(data).hexdigest(), 'kernel': kernels[0],
         'steamos_build_id': release['BUILD_ID'], 'steamos_version': release['VERSION_ID'],
         'packages': versions, 'sources': sources,
