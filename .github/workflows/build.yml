@@ -178,6 +178,10 @@ jobs:
             echo "== ${checks#"$WORK/last/"}"
             sudo grep -E '^(slot|hostname|time zone|keyboard|frame|start|steam|fex)' "$checks"
           done
+          for links in "$WORK"/last/*/partsets.txt; do
+            echo "== ${links#"$WORK/last/"}"
+            sudo cat "$links"
+          done
           sudo awk '/^[0-9][0-9]:/ {t = $1} /zram[1-9]\/mm_stat/ {getline; if ($3 > most) {most = $3; when = t; data = $1}}
             END {printf "The test disk took at most %.2f GiB of RAM (%s, for %.2f GiB); its limit is %.2f GiB\n", most / 2^30, when, data / 2^30, 24200000 * 1024 * 0.6 / 2^30}' "$WORK/kit-boot/memory.log"
       # Logs only: Valve's files stay on the runner.
