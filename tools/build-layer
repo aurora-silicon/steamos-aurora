@@ -76,6 +76,9 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   fetch "$alarm/$LSP_CHECK" sha256 "$LSP_CHECK_SHA256" "$out/dl/lsp-latency-check.c"
   fetch "$ALSA_LIB_URL" sha512 "$ALSA_LIB_SHA512" "$out/dl/alsa-lib.tar.bz2"
   fetch "$WAYLAND_URL" sha256 "$WAYLAND_SHA256" "$out/dl/wayland.tar.xz"
+  fetch "$MESON_URL" sha256 "$MESON_SHA256" "$out/dl/meson.tar.gz"
+  mkdir -p "$out/dl/meson"
+  tar -C "$out/dl/meson" --strip-components=1 -xf "$out/dl/meson.tar.gz"
   fetch "$LLVM_MINGW_URL" sha256 "$LLVM_MINGW_SHA256" "$out/dl/llvm-mingw.tar.xz"
   mkdir -p "$out/work/llvm-mingw"
   tar -C "$out/work/llvm-mingw" --strip-components=1 -xf "$out/dl/llvm-mingw.tar.xz"
@@ -107,11 +110,11 @@ EOF
   # the same).
   export MESA_GIT_SHA1_OVERRIDE=$MESA_COMMIT
   meson setup "$out/work/host-tools" "$out/work/mesa" --buildtype plain --wrap-mode nodownload \
-    -Dplatforms= -Dgallium-drivers=asahi -Dvulkan-drivers=asahi -Dglx=disabled -Degl=disabled \
+    -Dplatforms= -Dgallium-drivers=aurora -Dvulkan-drivers=aurora -Dglx=disabled -Degl=disabled \
     -Dgbm=disabled -Dvideo-codecs= -Dvulkan-layers= -Dllvm=enabled -Dgallium-rusticl=false \
     -Dlmsensors=disabled -Dbuild-tests=false > "$out/work/host-tools.log"
   ninja -C "$out/work/host-tools" -j "$jobs" \
-    src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/asahi/clc/asahi_clc >> "$out/work/host-tools.log"
+    src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/aurora/clc/asahi_clc >> "$out/work/host-tools.log"
   echo "Host shader compilers built"
 
   export STEAMOS_AURORA_IN_NAMESPACE=1
@@ -160,7 +163,7 @@ tool() { printf "%s = ['%s', '%s', '%s', '/src/host-tools/%s']\n" "$1" "${host[@
   echo '[binaries]'
   tool mesa_clc src/compiler/clc/mesa_clc
   tool vtn_bindgen2 src/compiler/spirv/vtn_bindgen2
-  tool asahi_clc src/asahi/clc/asahi_clc
+  tool asahi_clc src/aurora/clc/asahi_clc
 } > "$sysroot/tmp/tools.ini"
 # Cross files for Aurora's x86 Mesa: SteamOS's clang and lld for FEX's x86
 # guest, built against SteamOS's x86 guest image.
@@ -194,11 +197,17 @@ inside() {
 }
 
 # mesa-aurora's native GL and Borealis tree: its _options, LLVM-free, for the
-# Mac's own GPU (its PCIe eGPU drivers and VA-API front end are left out).
+# Mac's own GPU (its PCIe eGPU drivers and VA-API front end are left out). With
+# the newer wayland-protocols and meson (layer/sources), for this build only.
 inside '
+meson() { python3 /src/dl/meson/meson.py "$@"; }
+mkdir -p /build/wayland-protocols
+tar -C /build/wayland-protocols --zstd -xf /src/dl/x86/wayland-protocols-*.pkg.tar.zst usr/share/pkgconfig usr/share/wayland-protocols
+sed -i "s|^prefix=/usr$|prefix=/build/wayland-protocols/usr|" /build/wayland-protocols/usr/share/pkgconfig/wayland-protocols.pc
 meson setup /build/mesa /src/mesa --prefix /usr --libexecdir lib --sbindir bin --buildtype plain \
   --wrap-mode nodownload -Db_pie=true -Db_ndebug=true -Dpython.bytecompile=1 \
-  -Dplatforms=x11,wayland -Dgallium-drivers=asahi,zink,softpipe -Dvulkan-drivers=asahi \
+  --pkg-config-path /build/wayland-protocols/usr/share/pkgconfig \
+  -Dplatforms=x11,wayland -Dgallium-drivers=aurora,zink,softpipe -Dvulkan-drivers=aurora \
   -Degl=enabled -Dgbm=enabled -Dglx=dri -Dgles1=enabled -Dgles2=enabled -Dglvnd=enabled \
   -Dvideo-codecs=all -Dvulkan-layers= -Dexpat=enabled -Dzstd=enabled -Dlmsensors=enabled \
   -Dlibunwind=disabled -Dvalgrind=disabled --native-file /tmp/tools.ini -Dgallium-rusticl=false \
@@ -206,7 +215,7 @@ meson setup /build/mesa /src/mesa --prefix /usr --libexecdir lib --sbindir bin -
 meson compile -C /build/mesa -j "$JOBS"
 meson test -C /build/mesa --print-errorlogs --num-processes "$JOBS"
 DESTDIR=/out/mesa meson install -C /build/mesa --no-rebuild
-strings /out/mesa/usr/lib/libvulkan_asahi.so | grep -F "(git-${MESA_GIT_SHA1_OVERRIDE:0:10}), Borealis"
+strings /out/mesa/usr/lib/libvulkan_aurora.so | grep -F "(git-${MESA_GIT_SHA1_OVERRIDE:0:10}), Borealis"
 ' > "$out/work/mesa.log" 2>&1 || { tail -n 40 "$out/work/mesa.log" >&2; exit 1; }
 echo "Mesa built: $out/stage/mesa"
 
@@ -305,6 +314,7 @@ echo "FEX DLLs built: $out/stage/fex"
 # A release build, as mesa-aurora-fex-guest's (SteamOS's flags are aarch64's).
 inside '
 unset CFLAGS CXXFLAGS LDFLAGS
+meson() { python3 /src/dl/meson/meson.py "$@"; }
 g=/usr/share/guestos/fex-mesa
 for f in /src/dl/x86/*.pkg.tar.zst; do
   case ${f##*/} in
@@ -329,7 +339,7 @@ for arch in x86_64 i686; do
   [[ $arch == i686 ]] && libdir=lib32
   meson setup /build/mesa-$arch /src/mesa --cross-file /tmp/$arch.ini --native-file /tmp/tools.ini --native-file /tmp/x86-scanner.ini \
     --prefix /usr --libdir $libdir --buildtype release -Db_ndebug=true --wrap-mode nodownload \
-    -Dplatforms=x11,wayland -Dgallium-drivers=asahi,zink,softpipe -Dvulkan-drivers=asahi \
+    -Dplatforms=x11,wayland -Dgallium-drivers=aurora,zink,softpipe -Dvulkan-drivers=aurora \
     -Degl=enabled -Dgbm=enabled -Dglx=dri -Dgles1=disabled -Dgles2=enabled -Dglvnd=enabled \
     -Dvideo-codecs= -Dvulkan-layers= -Dllvm=disabled -Ddraw-use-llvm=false -Dspirv-tools=disabled \
     -Dmesa-clc=system -Dprecomp-compiler=system -Dgallium-rusticl=false -Dbuild-tests=false \

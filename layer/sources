@@ -2,9 +2,25 @@
 # The same revisions and patches as the [aurora] packages, from
 # aurora-silicon/alarm-aurora; tools/check-layer shows which packages need it.
 
+# The [aurora] snapshot the layer takes its prebuilt packages from (the kernel
+# and its modules among them) and whose Mesa and FEX revisions it rebuilds:
+# one of alarm-aurora's signed releases, which never change, so the same
+# revision of this repository always gives the same kernel. The feed itself
+# moves several times a day. tools/assemble-layer stops when MESA_COMMIT or
+# FEX_COMMIT is not the snapshot's. To move it: pick a testing-* release, copy
+# its aurora.db's SHA-256, the two commits and ALARM_AURORA_COMMIT, and set
+# the same snapshot in image/pacman.conf.
+AURORA_SNAPSHOT=testing-20261222.3
+AURORA_DB_SHA256=8eeae6e9379e2806d40e33cbe1f305a618f42c772c25530fbf1653a6f05967b0
+
 # mesa-aurora (alarm-aurora packages/mesa-aurora/PKGBUILD _commit), with
 # layer/patches/mesa/, if any, until they are in it.
-MESA_COMMIT=d1c183b2c39e8be2a5ffd3b99c350c241b793725
+MESA_COMMIT=ede6b1ff5d1eeb4d61f5219af67cbf8d30f9dca9
+# Mesa needs wayland-protocols 1.50 and meson 1.7 or newer; SteamOS has 1.49 and
+# 1.4.0. wayland-protocols, XML files only, comes from layer/x86-headers, and
+# meson, plain Python, from its release. Only the two Mesa builds use them.
+MESON_URL=https://github.com/mesonbuild/meson/releases/download/1.12.1/meson-1.12.1.tar.gz
+MESON_SHA256=ab0a6ca09f8ef70c564c8241fb5a23957886a0b53fb58412b5e07eaf07dba743
 
 # gamescope: the commit SteamOS's own gamescope 3.16.28 is built from
 # (gamescope --version: 3.16.28-76-ge383171f), with layer/patches/gamescope/,
@@ -14,9 +30,9 @@ GAMESCOPE_COMMIT=e383171ff1c0f7b5b37f05f2bb67f7c5282b087f
 # lsp-plugins-lv2 1.2.37-1.1 (alarm-aurora packages/lsp-plugins-lv2)
 LSP_URL=https://github.com/lsp-plugins/lsp-plugins/releases/download/1.2.37/lsp-plugins-src-1.2.37.tar.gz
 LSP_SHA512=815dad2836722c51f1a3639a1586c94350e251082fd609489bcc90d8ea8c6b0727aa448220789f24fb8efdcb8b8e84c8e641f15388121993842d54a1a31f332e
-ALARM_AURORA_COMMIT=9560659fc8e81d9e65037c4a25494a3145bae5b4
+ALARM_AURORA_COMMIT=212eb379fd676063a7d32ad1d54d53712015c06a
 LSP_PATCH=packages/lsp-plugins-lv2/1000-loud_comp-report-the-latency-of-the-FFT-size-in-use.patch
-LSP_PATCH_SHA256=f690481fca0a7f411aaaea6d7bb2fa0c986d10e90c70e785d6b39dfa00b6f62f
+LSP_PATCH_SHA256=e8598d9e6cca950b1635cb121960ed8216590ec753583ee13113439e94111b4e
 LSP_CHECK=packages/lsp-plugins-lv2/lsp-latency-check.c
 LSP_CHECK_SHA256=f29a30224c43b2424ba6b2cfc4e3ec21a14efc6ac669e344c5c7cc2a45fe4399
 
@@ -28,10 +44,9 @@ ALSA_LIB_SHA512=2ddc5eef7fafe73ba6d8e4f79640a5aaa6e27aac2c77075fda9ee8ae61727bdd
 
 # FEX for x86 Linux games, as the system Steam compatibility tool
 # "FEX (Aurora)" (alarm-aurora packages/fex-emu, fex-emu-steam), built against
-# SteamOS. aurora-silicon/fex with Steam's launch verbs handled by
-# FEXCompatTool (aurora-silicon/fex#67, its head until it merges).
-FEX_COMMIT=712ac0fa0f3a3867657e32768cc8d0558e09d24f
-FEX_DESCRIBE=FEX-2611-196-aurora-g712ac0fa0
+# SteamOS. FEX_DESCRIBE is upstream's last tag in it and the commits since.
+FEX_COMMIT=c6eaff90bd3f02610b567db7e9c9790c40300ad3
+FEX_DESCRIBE=FEX-2611-452-aurora-gc6eaff90b
 # The toolchain for FEX's Windows DLLs (ARM64EC and WOW64), which Proton ARM64
 # loads to run x86 Windows code: llvm-mingw, as Aurora's FEX builds use.
 LLVM_MINGW_URL=https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/llvm-mingw-20261020-ucrt-ubuntu-22.04-aarch64.tar.xz

@@ -5,7 +5,7 @@
 # usage: assemble-layer ROOTFS BUILD CACHE KEY OUT
 #   ROOTFS  the SteamOS root filesystem the layer is for
 #   BUILD   tools/build-layer output (BUILD/stage/mesa)
-#   CACHE   [aurora] package cache (as for check-layer)
+#   CACHE   package cache (as for check-layer)
 #   KEY     Ed25519 private key (PEM) that signs layer.json; its public key
 #           goes into the layer, which then trusts only layers it signed
 #   OUT     new directory: layer.json, layer.json.sig, the archive and
@@ -59,8 +59,7 @@ def main():
     if out.exists():
         fail(f'{out} exists; use a new output directory')
     release = os_release(rootfs)
-    sources = dict(line.split('=', 1) for line in (repo / 'layer/sources').read_text().splitlines()
-                   if '=' in line and not line.startswith('#'))
+    sources = aurora_layer.SOURCES
 
     for digest, path in entries(repo / 'layer/valve-interfaces'):
         actual = hashlib.sha256((rootfs / path.lstrip('/')).read_bytes()).hexdigest()
@@ -70,8 +69,14 @@ def main():
 
     work = Path(tempfile.mkdtemp(dir=cache))
     tree = work / 'tree'
-    repositories = {}
+    repositories = {'aurora': aurora_layer.database(cache)}
     versions = {}
+    # The drivers and FEX rebuilt here are the ones the snapshot's kernel ships with.
+    for name, commit in (('mesa-aurora', 'MESA_COMMIT'), ('fex-emu-steam', 'FEX_COMMIT')):
+        version = repositories['aurora'][name]['VERSION'][0]
+        revision = version.rsplit('-', 1)[0].rsplit('.', 1)[1]
+        if len(revision) < 7 or not sources[commit].startswith(revision):
+            fail(f'{sources["AURORA_SNAPSHOT"]} has {name} {version}, not {commit} {sources[commit]}')
     for entry in entries(repo / 'layer/packages'):
         # PACKAGE is [aurora]'s unless it names a repository: core/cpio.
         source_repo, _, name = entry[0].rpartition('/')
