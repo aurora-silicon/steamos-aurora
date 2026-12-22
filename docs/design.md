@@ -50,7 +50,20 @@ A systemd system extension (`/var/lib/extensions/steamos-aurora` in each slot's 
 - gamescope from the commit SteamOS's own gamescope is built from, with `layer/patches/gamescope/` and without OpenVR: its DRM backend otherwise scans out on the GPU's own node, which on a Mac has no display (the display controller is a separate DRM device);
 - the SteamOS integration in `layer/files`.
 
-The layer replaces no SteamOS file except those `layer/overrides` lists (Mesa's drivers, gamescope, the post-install handler, the EFI `steamos-bootconf`) and `layer/masked`, and every ELF file in it must run on the release. Audio is Aurora's for the headphone jack and microphones: aurora-audio's WirePlumber and microphone configuration, Aurora's UCM profiles, and alsa-lib 1.2.16.1 built against SteamOS, which reads them (UCM syntax 7; SteamOS has 1.2.11). The speakers stay off (`60-steamos-aurora-speakers-off.conf`, no node for any Mac's speaker or sense PCM) until speakerguardd v2 and the PipeWire it needs are in the layer.
+The layer replaces no SteamOS file except those `layer/overrides` lists (Mesa's drivers, gamescope, PipeWire, the post-install handler, the EFI `steamos-bootconf`) and `layer/masked`, and every ELF file in it must run on the release. Audio is Aurora's for the headphone jack and microphones: aurora-audio's WirePlumber and microphone configuration, Aurora's UCM profiles, and alsa-lib 1.2.16.1 built against SteamOS, which reads them (UCM syntax 7; SteamOS has 1.2.11).
+
+### Built-in speakers
+
+Wrong limits can damage a Mac's speakers. They exist for SteamOS only behind speakerguardd v2, the speaker protection of Aurora's other systems, and only with this Mac's own limits:
+
+- **No other path.** `60-steamos-aurora-speakers-off.conf` keeps WirePlumber from creating a node for any Mac's speaker or sense PCM. speakerguardd's nodes come from a PipeWire graph made for this boot in `/run/speakerguardd-graph`, after its silent self-check has passed for this Mac, kernel and tuning.
+- **This Mac's limits.** `aurora-speaker-upgrade.service` reads the Mac's speaker tuning from Apple's restore image, about 26 MB of it, at the first boot with a network and keeps it in `/var/lib/aurora-speaker-upgrade`. It turns the speakers on by itself only where protected playback on that speaker is on record. On other Macs `sudo aurora-speaker-upgrade` does, if the self-check passes.
+- **No protection, no speakers.** `steamos-aurora-speakers-off.service` takes the graph away when `speakerguardd-v2.service` was refused at boot, has failed for good or is still crashing after two minutes. Whenever speakerguardd does not hold the speakers, the kernel keeps them at its own limit.
+- **Updates.** SteamOS's updater carries `/var` to the other slot, but only listed files of `/etc`. `/etc/atomic-update.conf.d/steamos-aurora.conf` lists speakerguardd's. The self-check runs again on the new kernel.
+
+The speaker graph needs Aurora's PipeWire, so its library, modules and graph plugins (1.6.12) replace SteamOS's (1.6.8). SteamOS's PipeWire programs, settings, Bluetooth codecs and JACK stay.
+
+`sudo systemctl mask speakerguardd-v2.service aurora-speaker-upgrade.service` keeps the speakers off.
 
 ## Game Mode on a Mac
 
@@ -64,7 +77,7 @@ SteamOS for ARM is the Steam Frame's build: its Game Mode is a VR session (games
 ## Rules this design keeps
 
 - One kernel tree and one command line for every Mac: Aurora's, from its packages, as on Aurora's other systems.
-- Safety values come from the machine: speakers stay muted unless speakerguardd v2 has the machine's limits.
+- Safety values come from the machine: there are no speakers unless speakerguardd v2 runs with the machine's own limits.
 - No Valve software in any Aurora artifact or repository. Valve's public CA certificate is pinned as a trust anchor only.
 
 ## Open questions

@@ -1,0 +1,33 @@
+#!/bin/bash
+# No speakers in the session without their protection. speakerguardd v2 links
+# its speaker graph as soon as the self-check has passed, just before its
+# supervisor starts. If the supervisor then does not run, or fails for good,
+# the kernel holds the speakers at its own limit and they would still be
+# listed. Take the graph away; 60-steamos-aurora-speakers-off.conf leaves no
+# other speaker node.
+set -euo pipefail
+
+# After a crash systemd starts the supervisor again, with provisioning and the
+# self-check before it: wait for how that ends. They have start limits of their
+# own, and when one of them is refused, the supervisor's unit stays
+# "activating" with no job left to start it. One that is still crashing after
+# two minutes is given up.
+unit=speakerguardd-v2.service
+stuck=0
+while :; do
+  declare -A is=()
+  while IFS='=' read -r key value; do is[$key]=$value; done \
+    < <(systemctl show --property=ActiveState,SubState,Job "$unit")
+  case ${is[ActiveState]} in
+    active | reloading) exit 0 ;;
+    activating | deactivating) ;;
+    *) break ;;
+  esac
+  if [[ ${is[SubState]} == auto-restart-queued && ${is[Job]:-0} == 0 ]]; then stuck=$(( stuck + 1 )); else stuck=0; fi
+  (( stuck < 3 && SECONDS < 120 )) || break
+  sleep 1
+done
+grep -qsx 'result=pass' /run/speakerguardd-graph/state || exit 0
+echo "$unit is ${is[ActiveState]} (${is[SubState]}): removing the speakers from the session"
+systemctl stop "$unit"
+exec /usr/lib/speakerguardd-v2/speakerguardd-provision deactivate --graph-unit speakerguardd-v2-graph.service

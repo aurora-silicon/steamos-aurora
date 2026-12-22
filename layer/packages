@@ -32,12 +32,40 @@ update-aura            usr/share/aurora-vendor-firmware/
 update-aura            usr/share/licenses/update-aura/
 # GNU cpio for the vendor firmware loader in the initramfs: SteamOS has only bsdcpio.
 extra/cpio              usr/bin/cpio
+# The built-in speakers: speakerguardd v2 with its units, and the tool that
+# gets this Mac's own speaker tuning from Apple's restore image and moves the
+# speakers to it (docs/design.md). lzfse unpacks that image.
+speakerguardd-v2        usr/bin/aurora-speaker-tuning
+speakerguardd-v2        usr/lib/lv2/sgv2.lv2/
+speakerguardd-v2        usr/lib/speakerguardd-v2/
+speakerguardd-v2        usr/lib/systemd/
+speakerguardd-v2        usr/share/licenses/speakerguardd-v2/
+speakerguardd-v2        usr/share/speakerguardd/
+aurora-speaker-upgrade  usr/bin/aurora-speaker-upgrade
+aurora-speaker-upgrade  usr/lib/aurora-speaker-upgrade/
+aurora-speaker-upgrade  usr/lib/systemd/system/aurora-speaker-upgrade.service
+aurora-speaker-upgrade  usr/share/aurora-speaker-upgrade/
+aurora-speaker-upgrade  usr/share/licenses/aurora-speaker-upgrade/
+lzfse                   usr/lib/liblzfse.so
+lzfse                   usr/share/licenses/lzfse/
+# Aurora's PipeWire, which the speaker graph needs: it applies the volume
+# once, and starts a speaker stream again after the kernel refused it. The
+# library, its modules and the plugins of the graph go together. SteamOS's
+# programs, settings, Bluetooth codecs and JACK stay: the interfaces they use
+# are the same in both 1.6 releases.
+libpipewire             usr/lib/libpipewire-0.3.so.0
+libpipewire             usr/lib/libpipewire-0.3.so.0.1612.0
+libpipewire             usr/lib/pipewire-0.3/
+libpipewire             usr/lib/spa-0.2/
+libpipewire             usr/share/licenses/libpipewire/
+pipewire-audio          usr/lib/pipewire-0.3/
+pipewire-audio          usr/lib/spa-0.2/alsa/
+pipewire-audio          usr/lib/spa-0.2/filter-graph/
+pipewire-pulse          usr/lib/pipewire-0.3/
 # Audio: the Mac's headphone jack and microphones, as Aurora's distributions
 # set them up (aurora-audio, the Mac's UCM profiles). The profiles need
 # alsa-lib 1.2.12 or newer (UCM syntax 7), which tools/build-layer builds;
-# SteamOS has 1.2.11. The speakers
-# stay off (usr/share/wireplumber/wireplumber.conf.d/
-# 60-steamos-aurora-speakers-off.conf) until speakerguardd v2 is here.
+# SteamOS has 1.2.11. The speakers are speakerguardd's, above.
 extra/alsa-ucm-conf     usr/share/alsa/ucm2/
 alsa-ucm-conf-aurora    usr/share/alsa/ucm2/
 aurora-audio            usr/share/asahi-audio/
@@ -48,7 +76,9 @@ aurora-audio            usr/share/asahi-audio/
 # and lsp-plugins-lv2 needs a newer glibc than SteamOS's.
 triforce-lv2            usr/lib/lv2/triforce.lv2/
 triforce-lv2            usr/share/licenses/triforce-lv2/
+aurora-audio            usr/share/pipewire/pipewire.conf.d/90-aurora-max-quantum.conf
 aurora-audio            usr/share/pipewire/pipewire.conf.d/99-asahi.conf
 aurora-audio            usr/share/pipewire/pipewire-pulse.conf.d/99-asahi.conf
 aurora-audio            usr/share/wireplumber/scripts/
+aurora-audio            usr/share/wireplumber/wireplumber.conf.d/99-aurora-speaker-irq.conf
 aurora-audio            usr/share/wireplumber/wireplumber.conf.d/99-asahi.conf

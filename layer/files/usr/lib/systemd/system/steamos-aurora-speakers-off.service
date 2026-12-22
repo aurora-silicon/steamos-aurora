@@ -1,0 +1,17 @@
+[Unit]
+Description=Remove the speakers when speakerguardd v2 does not protect them
+# At boot once speakerguardd v2 runs or was refused, and when it fails
+# (speakerguardd-v2.service.d/50-steamos-aurora.conf).
+# As in speakerguardd-v2.service: without the default dependencies
+# multi-user.target does not wait for this, nor for the supervisor before it.
+DefaultDependencies=no
+After=sysinit.target basic.target speakerguardd-v2.service
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=/run/speakerguardd-graph/state
+# Each crash of the supervisor calls this.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/steamos-aurora/speakers-off
