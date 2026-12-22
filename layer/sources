@@ -6,10 +6,10 @@
 # and its modules among them) and whose Mesa and FEX revisions it rebuilds:
 # one of alarm-aurora's signed releases, which never change, so the same
 # revision of this repository always gives the same kernel. The feed itself
-# moves several times a day. tools/assemble-layer stops when MESA_COMMIT or
-# FEX_COMMIT is not the snapshot's. To move it: pick a testing-* release, copy
-# its aurora.db's SHA-256, the two commits and ALARM_AURORA_COMMIT, and set
-# the same snapshot in image/pacman.conf.
+# moves several times a day. MESA_COMMIT and FEX_COMMIT below are the
+# snapshot's own; tools/assemble-layer stops if either differs. To move the
+# snapshot: pick a testing-* release, copy its aurora.db's SHA-256, the two
+# commits and ALARM_AURORA_COMMIT, and set it in image/pacman.conf too.
 AURORA_SNAPSHOT=testing-20261222.3
 AURORA_DB_SHA256=8eeae6e9379e2806d40e33cbe1f305a618f42c772c25530fbf1653a6f05967b0
 
