@@ -106,7 +106,7 @@ With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They 
 When checks fail, the step gets to its end and the test goes on with the next one: one thing that does not work must not cost all the others. The test ends early only
 
 - when the storage guard refuses, or anything could play a sound;
-- when the kernel reports a bug, an oops or a GPU fault, or its messages can't be read;
+- when the kernel reports a bug, an oops or a GPU fault (in the words of the GPU's drivers, [gpu-faults](gpu-faults)), or its messages can't be read;
 - when a step left no result, because it hung, was ended after 90 minutes or did not start;
 - when the installation or an update failed, an update was not refused as it must be, or the disk does not start the slot the next step expects.
 
@@ -122,7 +122,7 @@ It lives in RAM, so take it off before the Mac restarts, one of these ways:
 
 It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody chose one, and the account's name if someone signed in to Steam. Hardware addresses are taken out. Do not post it in public.
 
-`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages (`dmesg.txt`, and in `kernel-faults.txt` those that end the test) and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` and `speakers.txt` too with `--audio`), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
+`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages (`dmesg.txt`, in `kernel-faults.txt` those that end the test, and in `gpu-words.txt` those of the GPU's drivers with words such as "fault", which a healthy start has too) and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` and `speakers.txt` too with `--audio`), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
 
 `partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so that report comes only with the last archive, on a `KITREPORT` drive, or as a photo of the summary. Do not just start the kit again: the report is what shows why a link was missing.
 

@@ -1,0 +1,88 @@
+#!/usr/bin/python3
+"""Are the texts of kit/gpu-faults still what the GPU drivers print?
+
+The kit's test ends when the kernel's log has one of them, and a text that no
+driver prints any more would let a fault pass. Looks each one up in the source
+of the layer's kernel (layer/sources): every alternative of an expression has to
+match a text there, in the files that the comment above it names.
+
+usage: test-gpu-faults [DRM_DIR]
+  DRM_DIR  that kernel's drivers/gpu/drm; without it, git fetches the two
+           drivers' files
+"""
+import itertools
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGES = 'https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/{}/packages/linux-aurora/PKGBUILD'
+LINUX = 'https://github.com/aurora-silicon/linux'
+# What the drivers put into the {} of their texts, as far as the list names it.
+VALUES = ('1', 'EIO', 'ENODEV', 'ETIMEDOUT')
+
+
+def fetch(target):
+    snapshot = re.search(r'(?m)^AURORA_SNAPSHOT=(\S+)$', (ROOT / 'layer/sources').read_text())[1]
+    with urllib.request.urlopen(PACKAGES.format(snapshot), timeout=60) as page:
+        commit = re.search(r'(?m)^_commit=([0-9a-f]{40})$', page.read().decode())[1]
+    print(f'{snapshot}: linux {commit}')
+    for command in (['init', '-q'], ['remote', 'add', 'origin', LINUX],
+                    ['sparse-checkout', 'set', '--no-cone', '/drivers/gpu/drm/asahi/', '/drivers/gpu/drm/aurora/'],
+                    ['fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', commit], ['checkout', '-q', 'FETCH_HEAD']):
+        subprocess.run(['git', '-C', target, *command], check=True)
+    return Path(target) / 'drivers/gpu/drm'
+
+
+def texts(file):
+    """A source file's strings, each once for every value of its {}."""
+    found = set()
+    for text in re.findall(r'"((?:[^"\\]|\\.)*)"', file.read_text(errors='replace'), re.S):
+        text = re.sub(r'\\\n\s*', '', text).replace('\\n', '')
+        found.update(re.sub(r'\{[^{}]*\}', value, text) for value in VALUES)
+    return found
+
+
+def alternatives(pattern):
+    """a (b|c)d? becomes a bd and a cd: both must be there. What may be left out may."""
+    parts = re.split(r'((?<!\\)\((?:[^()\\]|\\.)*\)\??)', pattern)
+    choices = [part[1:-1].split('|') if part.startswith('(') and part.endswith(')') else [part] for part in parts]
+    return [''.join(one) for one in itertools.product(*choices)]
+
+
+def names(comment):
+    """The files of a comment such as "# asahi/{gpu,g17/mod}.rs, aurora/fw.rs"."""
+    for word in re.findall(r'[\w/]*\{[^}]*\}[\w.]*|[\w/]+\.rs', comment):
+        group = re.fullmatch(r'(.*)\{(.*)\}(.*)', word)
+        yield from (group[1] + one + group[3] for one in group[2].split(',')) if group else [word]
+
+
+def main():
+    with tempfile.TemporaryDirectory() as work:
+        drivers = Path(sys.argv[1]) if len(sys.argv) > 1 else fetch(work)
+        files, known, missing, count = [], {}, [], 0
+        for line in (ROOT / 'kit/gpu-faults').read_text().splitlines():
+            if line.startswith('#') and '.rs' in line:
+                files = list(names(line))
+                known.update({name: texts(drivers / name) for name in files if name not in known})
+                used = dict.fromkeys(files, False)
+            elif line and not line.startswith('#'):
+                count += 1
+                for one in alternatives(line):
+                    where = [name for name in files if any(re.search(one, text) for text in known[name])]
+                    if not where:
+                        missing.append(f'{one}  (not in {", ".join(files)})')
+                    used.update(dict.fromkeys(where, True))
+            if not line and files:
+                missing += [f'{name} has none of the texts below its name' for name, there in used.items() if not there]
+                files = []
+    if missing or not count:
+        sys.exit('\n'.join(['test-gpu-faults: FAIL', *missing]))
+    print(f'test-gpu-faults: the drivers print all {count} of them')
+
+
+if __name__ == '__main__':
+    main()

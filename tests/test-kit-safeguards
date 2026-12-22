@@ -222,6 +222,14 @@ modules() { # WHAT IS BROKEN
 }
 inside() { chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux "$@" < /dev/null; }
 
+# Lines of a Mac on which all is well, with the words of one that is not.
+# shellcheck disable=SC2034                   # (a case uses them)
+healthy=(
+  'pmp-thermal 1.pmp: the fan cools the CPU and the GPU (a fault of a power rail still limits them)'
+  'aurora-g16 1.gpu: the place for the log of a firmware crash is mapped at 0x1000'
+  'asahi 1.gpu: the hang check waits 500 ms, a timeout 5 s'
+  'asahi 1.gpu: GPU work of a client failed (ECANCELED, status 0)'
+)
 # NAME, what the log must have, how the system differs, what runs in it.
 cases=(
   'checks, all is well|^RESULT PASS, the test goes on$||checks checks'
@@ -242,12 +250,20 @@ cases=(
   '  what the test disk is, is not known|test disk is could not be read|: > kit/disk|checks checks'
   '  what is mounted is not known|mounted could not be read|stand_in findmnt <<< "exit 1"|checks checks'
   "  the test disk is mounted for Steam|sda1 is mounted below /run/media.*, the test goes on$|stand_in findmnt <<< 'echo \"/dev/sda1 /run/media/x\"'|checks checks"
-  'kernel messages without a fault|^RESULT PASS, the test goes on$||kernel_says "asahi: gpu: the default has changed" "DEBUG: 1" "usb 1-1: timed out"'
+  'kernel messages without a fault|^RESULT PASS, the test goes on$||kernel_says "asahi: gpu: the default has changed" "DEBUG: 1" "usb 1-1: timed out" "${healthy[@]}"'
   '  a bug|kernel reports a fault.*, the test stops$||kernel_says "BUG: Bad page state in process x"'
   '  an oops|kernel reports a fault.*, the test stops$||kernel_says "Internal error: Oops: 0000000096000004 [#1]"'
   '  a GPU fault|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: GPU fault nya~!!!!!"'
   '  a GPU timeout|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: ** GPU timeout nya~!!!!! **"'
   "  the GPU's firmware|kernel reports a fault.*, the test stops$||kernel_says 'asahi 1.gpu: GPU firmware crashed, failing all jobs'"
+  '  a job of a program|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: GPU work of a client failed (EIO, status 2)"'
+  '  a render that hangs, M1|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: GPU: render timed out: TA retired=false fragment retired=false"'
+  '  a GPU fault, M4|kernel reports a fault.*, the test stops$||kernel_says "aurora-g16 1.gpu: G16: fault bank 1: status 0x3"'
+  '  a restart of the GPU, M4|kernel reports a fault.*, the test stops$||kernel_says "aurora-g16 1.gpu: M4 GPU recovery generation 1 resumed"'
+  '  a restart of the GPU, M5|kernel reports a fault.*, the test stops$||kernel_says "aurora 1.gpu: G17P GPU recovery gen=1"'
+  '  a list without a text|drivers.* texts for a fault could not be read, the test stops$|printf "# a comment\\n\\n" > kit/gpu-faults|checks checks'
+  '  no list|drivers.* texts for a fault could not be read, the test stops$|rm kit/gpu-faults|checks checks'
+  '  a list that cannot be searched for|messages could not be searched, the test stops$|echo "GPU (" > kit/gpu-faults|checks checks'
   'refused updates, all is well|^RESULT PASS, the test goes on$||checks checks-and-back'
   '  the check dies|kit/slot-refused broke off.*, the test stops$|in_kit slot-refused <<< "$dies"|checks checks-and-back'
   '  the check finds something|refused .*: it says so; and more, the test stops$|in_kit slot-refused <<< "echo it says so; echo and more; exit 1"|checks checks-and-back'
