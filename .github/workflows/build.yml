@@ -76,6 +76,8 @@ jobs:
         if: steps.stage.outputs.cache-hit != 'true'
         run: |
           .github/scripts/layer-sources "$WORK/sources"
+          # The build's user namespace only has root's files and those of its subordinate IDs.
+          sudo chown -R root:root "$WORK/sources"
           df -h "$WORK"
           docker run --rm --privileged --security-opt apparmor=unconfined -e AURORA_BUILD_JOBS="$(nproc)" \
             -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
