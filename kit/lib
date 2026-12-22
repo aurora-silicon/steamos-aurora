@@ -5,9 +5,12 @@ kit=/run/initramfs/kit
 report=/run/initramfs/report
 read -r slot task < /run/kit-task
 out=$report/$(< "$kit/step")-$task
-failures=()
-fail() { failures+=("$*"); echo "kit: FAIL $*"; }
-pass() { echo "kit: ok $*"; }
+failures=() skipped=()
+fail() { failures+=("$*"); echo "kit: FAIL $*"; echo "FAIL $*" >> "$out/results.txt"; }
+pass() { echo "kit: ok $*"; echo "ok $*" >> "$out/results.txt"; }
+note() { echo "kit: note $*"; echo "note $*" >> "$out/results.txt"; }
+# What could not be tried here: no failure, but the step's result names it.
+skip() { skipped+=("$*"); echo "kit: not tried: $*"; echo "not tried: $*" >> "$out/results.txt"; }
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" "$kit/arguments"; }
 
 # The session's user, and PipeWire's outputs: all of them, or (sinks device) the
@@ -43,11 +46,14 @@ closed_to_user() {
     'for node in /dev/snd/*C[0-9]*; do if [[ -r $node || -w $node ]]; then echo "$node"; fi; done')
 }
 
+hide_addresses() { find "$1" -type f -name '*.txt' -exec sed -i -E 's/([0-9a-f]{2}[:_]){5}[0-9a-f]{2}/[address]/gI' {} +; }
+
 # The report so far, to the computer that waits for it (kit/receive-report).
 send_report() { # NAME
   local url
   url=$(argument report)
   [[ -n $url ]] || return 0
+  hide_addresses "$out"
   tar -C "$report" -cz . | curl -sSf --max-time 120 -T - "${url%/}/$1.tar.gz" || echo "kit: the report could not be sent"
 }
 
@@ -55,12 +61,15 @@ finish_step() {
   "$kit/storage-guard" /sys /proc > "$out/storage-guard.txt" || fail "$(tail -n 1 "$out/storage-guard.txt")"
   journalctl -b --no-pager > "$out/journal.txt" 2>&1
   dmesg > "$out/dmesg.txt"
+  # Nobody's network or Bluetooth address, this Mac's included.
+  hide_addresses "$out"
   { cat /proc/meminfo; echo; tail -n +1 /sys/block/zram*/mm_stat; } > "$out/memory.txt" 2> /dev/null
   if (( ${#failures[@]} )); then
     printf 'FAIL: %s' "${failures[0]}" > "$out/result"
     printf '\n      %s' "${failures[@]:1}" >> "$out/result"
   else
     echo PASS > "$out/result"
+    if (( ${#skipped[@]} )); then ( IFS=';'; echo "PASS, not tried: ${skipped[*]}" ) > "$out/result"; fi
   fi
   send_report "$(< "$kit/step")-$task"
   sync

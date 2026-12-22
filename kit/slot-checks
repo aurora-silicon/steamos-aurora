@@ -68,6 +68,8 @@ mkdir -p "$out"
     env=$(< /efi/EFI/steamos/grubenv) && [[ $env != *tries=* ]] && echo "start: confirmed" && break
     sleep 1
   done
+  # SteamOS writes its boot configuration there. (Opening it mounts it.)
+  if touch /esp/kit-writes && rm /esp/kit-writes && [[ $(findmnt -n -t vfat -o OPTIONS /esp) == rw,* ]]; then echo "esp: writable"; fi
   # The Steam Frame's factory partition mount, which a Mac has no device for.
   [[ $(systemctl show -P LoadState persist.mount) == masked ]] && echo "frame mounts: masked"
   # A USB drive with an ext4 file system, when the test gave it one, mounted for Steam.

@@ -1,0 +1,96 @@
+#!/bin/bash
+# kit/peripherals without a Mac: against a device tree, input devices, and
+# answers of NetworkManager and BlueZ that are files.
+#
+# usage: test-peripherals
+set -uo pipefail
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+work=$(mktemp -d)
+trap 'kill $(jobs -rp) 2> /dev/null; rm -rf -- "${work:?}"' EXIT
+export KIT_SYS=$work/sys KIT_DEV=$work/dev KIT_WAIT=0 WORK=$work PATH=$work/bin:$PATH
+mkdir "$work/bin"
+stand_in() { { echo "#!/bin/bash"; cat; } > "$work/bin/$1"; chmod +x "$work/bin/$1"; }
+stand_in udevadm <<'SH'
+path=${3#--path=}; cat "$path/properties"
+SH
+stand_in nmcli <<'SH'
+[[ "$*" == '-g SIGNAL device wifi list ifname wlan0 --rescan yes' ]] || exit 2
+cat "$WORK/signals"
+SH
+stand_in busctl <<'SH'
+cat "$WORK/powered"
+SH
+stand_in bluetoothctl <<'SH'
+[[ "$*" != *'scan on' ]] || printf '[\033[0;92mNEW\033[0m] Device 00:00:00:00:00:00 A\n[CHG] Device x\n'
+SH
+
+tree=$KIT_SYS/firmware/devicetree/base
+node() { mkdir -p "$tree/$1"; printf '%s\0' "${@:2}" > "$tree/$1/compatible"; }
+input() { # NUMBER PATH PROPERTY...
+  mkdir -p "$KIT_SYS/devices/$2/event$1" "$KIT_SYS/class/input" "$KIT_DEV/input"
+  printf '%s\n' "${@:3}" > "$KIT_SYS/devices/$2/event$1/properties"
+  ln -s "$KIT_SYS/devices/$2/event$1" "$KIT_SYS/class/input/event$1"
+}
+mac() { # A Mac with a USB keyboard, and radios that work
+  rm -rf -- "${work:?}"/{sys,dev,out}
+  mkdir -p "$tree/aliases" "$KIT_SYS/class/net/wlan0/phy80211" "$KIT_SYS/class/net/end0"
+  touch "$tree"/aliases/{wifi0,bluetooth0}
+  input 0 platform/usb1/1-1 ID_INPUT=1 ID_INPUT_KEYBOARD=1
+  input 1 virtual/input/input9 ID_INPUT=1 ID_INPUT_KEYBOARD=1 ID_INPUT_TOUCHPAD=1
+  input 2 platform/smc/input2 ID_INPUT=1 ID_INPUT_KEY=1
+  printf '70\n40\n' > "$work/signals"; echo 'b true' > "$work/powered"; echo firmware > "$work/firmware"
+}
+macbook() {
+  mac
+  node soc/mtp/input@8000 apple,t6030-dockchannel-hid apple,dockchannel-hid
+  input 3 platform/mtp/input3 ID_INPUT=1 ID_INPUT_KEYBOARD=1
+  input 4 platform/mtp/input4 ID_INPUT=1 ID_INPUT_TOUCHPAD=1
+}
+status=0
+expect() { # NAME, the output on standard input
+  local want got
+  want=$(cat)
+  got=$(bash "$here/../kit/peripherals" check "$work/out" "$work/firmware" 2>&1)
+  if [[ $got == "$want" ]]; then echo "ok    $1"; else echo "FAIL  $1"; diff <(echo "$want") <(echo "$got"); status=1; fi
+}
+wifi='ok Wi-Fi finds networks (wlan0: 2)' bluetooth='ok Bluetooth is on (devices found: 1)'
+
+mac; expect "a Mac without a keyboard of its own" <<< "$wifi
+$bluetooth"
+mac; node soc/mtp/input@8000 apple,dockchannel-hid; printf 'disabled\0' > "$tree/soc/mtp/input@8000/status"
+expect "a keyboard that this Mac has switched off" <<< "$wifi
+$bluetooth"
+mac; node soc/fifo@394b14000/input@0 apple,dockchannel-hid; printf 'disabled\0' > "$tree/soc/fifo@394b14000/status"
+expect "a keyboard in a part that this Mac has switched off" <<< "$wifi
+$bluetooth"
+keys='ok the built-in keyboard is there (event3)' pad='ok the built-in trackpad is there (event4)'
+macbook; expect "a MacBook" <<< "$keys
+$pad
+$wifi
+$bluetooth"
+macbook; rm "$KIT_SYS"/class/input/event{3,4}; expect "a MacBook without its keyboard and trackpad" <<< "FAIL the Mac has a built-in keyboard, but SteamOS does not
+FAIL the Mac has a built-in trackpad, but SteamOS does not
+$wifi
+$bluetooth"
+macbook; rm "$KIT_SYS/class/input/event4" "$work/firmware"; expect "a MacBook in a kit without its firmware" <<< "$keys
+skip the trackpad (no firmware in the kit)
+skip Wi-Fi and Bluetooth (no firmware in the kit)"
+mac; rm -r "$KIT_SYS/class/net/wlan0"; echo 'b false' > "$work/powered"; expect "no Wi-Fi interface, Bluetooth off" <<< "FAIL the Mac has Wi-Fi, but SteamOS has no such interface
+FAIL the Mac has Bluetooth, but SteamOS has it not turned on"
+mac; : > "$work/signals"; expect "no network in reach" <<< "FAIL Wi-Fi finds no network (wlan0)
+$bluetooth"
+mac; rm "$tree"/aliases/*; expect "a Mac with neither radio in its device tree" <<< "skip Wi-Fi (not in the device tree)
+skip Bluetooth (not in the device tree)"
+
+# What a person does while the kit holds.
+macbook
+mkfifo "$KIT_DEV"/input/event{3,4}
+exec 3<> "$KIT_DEV/input/event3" 4<> "$KIT_DEV/input/event4"
+bash "$here/../kit/peripherals" count "$work/out"
+head -c 72 /dev/zero >&3
+sleep 0.5
+got=$(bash "$here/../kit/peripherals" used "$work/out" 2>&1)
+want="ok the built-in keyboard was used (3 events)
+note nobody used the built-in trackpad, or it does nothing"
+if [[ $got == "$want" && -z $(ls "$work/out") ]]; then echo "ok    what a person used"; else echo "FAIL  what a person used"; echo "$got"; ls "$work/out"; status=1; fi
+exit "$status"

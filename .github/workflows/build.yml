@@ -146,6 +146,19 @@ jobs:
           path: /home/runner/steamos-aurora/kit
           compression-level: 0
           retention-days: 3
+
+  # By itself: the tests of the kit don't wait for it.
+  names:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build the builder container
+        run: .github/scripts/builder builder
       - name: Names and partitions while udev loses reloads or probes the disk
         run: |
           units=(systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service)
@@ -264,6 +277,8 @@ jobs:
           diff <(cut -d' ' -f2- "$RUNNER_TEMP/keys.txt" | grep ^key) <(printf 'key shift+up\nkey down\n')
           tools/test-reinstall
           tools/test-boot-menu
+          tests/test-peripherals
+          tests/test-speakers kit/speakers
 
   lifecycle:
     needs: image

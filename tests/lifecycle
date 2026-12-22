@@ -170,6 +170,18 @@ ExecStart=/bin/bash /run/test/run
 StandardOutput=journal+console
 UNIT
 ln -s ../lifecycle.service "$units_dir/multi-user.target.wants/"
+# systemd shares its mounts with services that have mounts of their own, such as
+# RAUC, except in a container, for which it takes this.
+cat > "$units_dir/lifecycle-mounts.service" <<'UNIT'
+[Unit]
+DefaultDependencies=no
+Before=sysinit.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mount --make-rshared /
+UNIT
+mkdir "$units_dir/sysinit.target.wants"
+ln -s ../lifecycle-mounts.service "$units_dir/sysinit.target.wants/"
 # A start that fails in the slot's initramfs ends there, and keeps its journal.
 cat > "$units_dir/emergency.service" <<'UNIT'
 [Unit]
@@ -223,7 +235,7 @@ check_slot() {
   finished "$2"
   echo "-- slot $1 ($2)"; cat "$checks"
   for line in "slot: $1, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" "BUILD_ID=$BUILD_ID" \
-    "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed" "home: kept" "steam client: loads"; do
+    "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed" "esp: writable" "home: kept" "steam client: loads"; do
     grep -qxF -- "$line" "$checks" || fail "slot $1 ($2) lacks '$line'"
   done
   grep -q '^/usr .*overlay' "$checks" || fail "slot $1 ($2): the Aurora layer is not merged"
@@ -237,66 +249,87 @@ refused() {
   cat "$dir/refused/refused.txt"
   [[ -e $dir/refused/refused.txt && ! -s $dir/problems.txt ]] || { cat "$dir/problems.txt"; fail "$1: an update that must be refused"; }
 }
-say "slot A: checks, and two updates that must be refused"
+say "slot A: checks, and updates that must be refused"
 start_slot A first <<RUN
 echo kept > /home/lifecycle
 bash slot-checks first; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> first/A/checks.txt
-bash slot-refused first/refused $bundle_url > first/problems.txt
+bash slot-refused first/refused $bundle_url no-layer no-count > first/problems.txt
 RUN
 check_slot A first
 refused first
 
-cut_off() { # NAME
+# SteamOS says that a start worked only some seconds after it. One that is cut off
+# before counts as failed, and three of those in a row are another test.
+confirmed='for _ in $(seq 120); do grep -q ^tries= /efi/EFI/steamos/grubenv || break; sleep 1; done'
+# An update that ends with the power going, at one of kit/slot-cut's moments.
+cut_off() { # NAME MOMENT
   local killer
   mkdir "$work/test/$1"
-  ( until [[ -e $work/test/$1/writing ]]; do sleep 0.2; done; docker kill lifecycle > /dev/null ) &
+  ( until [[ -e $work/test/$1/now ]]; do sleep 0.2; done; docker kill lifecycle > /dev/null ) &
   killer=$!
   start_slot A "$1" <<RUN
-bash slot-cut $1 $bundle_url touch $1/writing > $1/problems.txt 2>&1
+$confirmed
+bash slot-cut $1 $bundle_url $2 touch /run/test/$1/now > $1/problems.txt 2>&1
 RUN
   kill "$killer" 2> /dev/null || :
-  [[ -e $work/test/$1/writing && ! -e $work/test/$1.done ]] || { cat "$work/test/$1/problems.txt"; fail "$1: the update was not cut off"; }
+  [[ -e $work/test/$1/now && ! -e $work/test/$1.done ]] || { cat "$work/test/$1/problems.txt"; fail "$1: the update was not cut off"; }
 }
-say "slot A: the update, cut off while it writes slot B for the first time"
-cut_off cut
-
-say "slot A: the update, to its end"
+b_starts() { bash "$root/kit/slot-starts" "$(sfdisk -J "$loop" | jq -r '.partitiontable.partitions[] | select(.name == "efi-B") | .node')"; }
+# An update to its end, into slot B.
 # At the next restart SteamOS copies slot A's /var over slot B's once more. The
 # update is to the same build, so both slots have the same layer: a file only
 # slot B's has stands for a newer one.
-start_slot A update <<RUN
-bash slot-update update $bundle_url
+update() { # NAME
+  local dir=$work/test/$1
+  start_slot A "$1" <<RUN
+$confirmed
+bash slot-update $1 $bundle_url
 mount /dev/disk/by-partsets/B/var /mnt
 touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/slot-b /mnt/boot/steamos-aurora/layer/slot-b
 umount /mnt
 RUN
-finished update
-cat "$work"/test/update/{rauc,bootconf}.txt
-grep -qx 'rauc exit 0' "$work/test/update/rauc.txt" || { tail -n 60 "$work/test/update/rauc-journal.txt"; fail "the update failed"; }
-[[ $(< "$work/test/update/starts.txt") == all ]] || fail "slot B is to start next, but its count of starts says '$(< "$work/test/update/starts.txt")'"
+  finished "$1"
+  cat "$dir"/{rauc,bootconf}.txt
+  grep -qx 'rauc exit 0' "$dir/rauc.txt" || { tail -n 60 "$dir/rauc-journal.txt"; fail "$1: the update failed"; }
+  [[ $(< "$dir/starts.txt") == all ]] || fail "$1: slot B is to start next, but its count of starts says '$(< "$dir/starts.txt")'"
+}
+say "slot A: the update, cut off while it writes slot B for the first time"
+cut_off cut writing
+
+# Slot A starts by itself now, or this stops.
+say "slot A: the update again, cut off when slot B is complete but for its starts"
+cut_off cut-before-starts starts
+starts=$(b_starts)
+[[ $starts == tries=3 ]] || fail "slot B did not get its starts back, but its count of them says '$starts'"
+
+say "slot A: the update, to its end"
+update update
 
 say "slot B: checks and the refused updates, now with slot A complete, then slot A is asked for"
 start_slot B updated <<RUN
 bash slot-checks updated; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> updated/B/checks.txt
 [[ -e /usr/lib/steamos-aurora/slot-b && -e /var/boot/steamos-aurora/layer/slot-b ]] && echo "layer: slot B's own" >> updated/B/checks.txt
-bash slot-refused updated/refused $bundle_url > updated/problems.txt
+bash slot-refused updated/refused $bundle_url no-layer mounted no-count > updated/problems.txt
 steamos-bootconf --image A set-mode reboot
 RUN
 check_slot B updated
 grep -qxF "layer: slot B's own" "$work/test/updated/B/checks.txt" || fail "the restart after the update replaced slot B's layer with slot A's"
 refused updated
 
-say "slot A again, which the refused updates left as it was"
-start_slot A rollback <<'RUN'
-bash slot-checks rollback; [[ $(< /home/lifecycle) == kept ]] && echo "home: kept" >> rollback/A/checks.txt
+say "slot A again, as the refused updates left it: one more, then the same without its reason"
+start_slot A rollback <<RUN
+bash slot-checks rollback; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> rollback/A/checks.txt
+bash slot-refused rollback/refused $bundle_url mounted complete > rollback/problems.txt
+steamos-bootconf --image A set-mode reboot
 RUN
 check_slot A rollback
+refused rollback
 
 # Slot B could start before. Half written it must not, also not as the slot
 # that A's GRUB falls back to.
 say "slot A: another update, cut off while it writes slot B"
-cut_off cut-again
-starts=$(bash "$root/kit/slot-starts" "$(sfdisk -J "$loop" | jq -r '.partitiontable.partitions[] | select(.name == "efi-B") | .node')")
+cut_off cut-again writing
+starts=$(b_starts)
 [[ $starts == tries=3 ]] || fail "after an update that was cut off, slot B's count of starts says '$starts'"
 selected=$(first_boot /repo/kit/boot-disk unpack "$loop" /work/after-cut | tail -n 1)
 [[ $selected == A ]] || fail "after an update that was cut off, the boot configuration selects '$selected', not A"

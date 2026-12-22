@@ -26,6 +26,7 @@ hardware() {
   session
   graphics
   sound ''
+  results peripherals check "$out/peripherals" "$kit/firmware.cpio"
   if [[ $task == checks ]]; then
     # A size the panel does not take could stop the Mac: what there is, first.
     send_report "$(< "$kit/step")-$task-before-sizes"
@@ -34,17 +35,21 @@ hardware() {
   fi
 }
 
-# A MacBook's screen and keyboard: kit/panel's results. A Mac without them only
-# gets a note.
-panel() {
+# A MacBook's screen and keyboard. A Mac without them only gets a note.
+panel() { results panel "$1" "$out/panel" "${@:2}"; }
+
+# A script of the kit that prints "ok ...", "FAIL ...", "skip ..." and "note ..."
+# lines.
+results() { # SCRIPT ARGUMENT...
   local word rest
   while read -r word rest; do
     case $word in
       ok) pass "$rest" ;;
       FAIL) fail "$rest" ;;
-      *) echo "kit: $word $rest"; echo "$rest" >> panel-notes.txt ;;
+      skip) skip "$rest" ;;
+      *) note "$rest" ;;
     esac
-  done < <(bash "$kit/panel" "$1" "$out/panel" "${@:2}" 2>> panel-errors.txt)
+  done < <(bash "$kit/$1" "${@:2}" 2>> "$1-errors.txt")
 }
 
 session() {
@@ -89,7 +94,7 @@ sound() {
 slot_checks() {
   bash /run/initramfs/kit/slot-checks "$out"
   local checks=$out/$slot/checks.txt line
-  local lines=("slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed"
+  local lines=("slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed" "esp: writable"
     "steam client: loads")
   # A layer without its compiled packages, which only a test without a Mac may
   # have, has no FEX.
@@ -124,20 +129,28 @@ failed_units() {
 }
 
 # Updates that must be refused before they change anything of the other slot.
-refused_updates() {
+refused_updates() { # CASE...
   local line before=${#failures[@]}
-  while read -r line; do fail "$line"; done < <(bash "$kit/slot-refused" "$out/refused" "$(rauc_url)" 2>&1)
-  (( ${#failures[@]} > before )) || pass "refused updates left the other slot as it was"
+  while read -r line; do fail "updates that must be refused ($*): $line"; done < <(bash "$kit/slot-refused" "$out/refused" "$(rauc_url)" "$@" 2>&1)
+  (( ${#failures[@]} > before )) || pass "refused updates left the other slot as it was ($*)"
+}
+# SteamOS says some seconds after a start that it worked.
+confirmed() {
+  for _ in $(seq 120); do grep -q ^tries= /efi/EFI/steamos/grubenv || return 0; sleep 1; done
+  fail "SteamOS did not confirm this start"
 }
 
-# An update that is stopped while it writes slot B, as by a power cut, for
-# which there is no time to clean up. Slot B can't start any more, and the next
-# start is slot A's (kit/start looks at the disk for that).
-cut_update() {
+# An update that is stopped while it writes slot B (MOMENT writing), or when all
+# of slot B is written but its starts are not given back yet (starts). SteamOS's
+# updater is killed, which leaves it no time to clean up. A loss of power is
+# more than that: what the disk had not written yet would be gone too. Slot B
+# can't start any more, and the next start is slot A's (kit/start looks at the
+# disk for that).
+cut_update() { # MOMENT
   local line
-  while read -r line; do fail "a cut-off update: $line"; done < <(bash "$kit/slot-cut" "$out/cut" "$(rauc_url)" systemctl kill --signal=KILL rauc.service 2>&1)
+  while read -r line; do fail "a cut-off update: $line"; done < <(bash "$kit/slot-cut" "$out/cut" "$(rauc_url)" "$1" systemctl kill --signal=KILL rauc.service 2>&1)
   ! grep -qx 'rauc exit 0' cut/rauc.txt || fail "the update that was cut off says it is done"
-  if [[ $(cat cut/starts.txt) == tries=3 ]]; then pass "the cut-off update left slot B no starts"
+  if [[ $(cat cut/starts.txt) == tries=3 ]]; then pass "the update that was cut off ($1) left slot B no starts"
   else fail "after a cut-off update, slot B's count of starts says '$(cat cut/starts.txt)'"; fi
 }
 
@@ -150,7 +163,7 @@ rauc_url() {
 }
 
 case $task in
-  checks|checks-and-cut)
+  checks|checks-and-cut|checks-after-cuts)
     slot_checks
     hardware
     # Time for a person at the Mac: Steam's sign-in and the games in the runbook.
@@ -168,17 +181,30 @@ case $task in
         send_report "$(< "$kit/step")-$task-before-sleep"
         panel sleep "$(argument sleep)"
       fi
+      bash "$kit/peripherals" count "$out/peripherals"
       for (( i = 0; i < hold * 6; i++ )); do [[ -e /run/kit-continue ]] && break; sleep 10; done
       kill "$watcher"
       panel person
+      results peripherals used "$out/peripherals"
       bash /run/initramfs/kit/games > games.txt 2>&1 || fail "$(tail -n 1 games.txt)"
       [[ -e $kit/other-kernel ]] || sound -after-games
     fi
     failed_units
     # The next start is with a size saved.
     if [[ $task == checks && ! -e $kit/other-kernel ]]; then panel save; fi
-    [[ $task != checks-and-cut ]] || cut_update ;;
+    case $task in
+      checks-and-cut) cut_update writing ;;
+      # A refused update must leave nothing behind that stops the next one, in
+      # the same start.
+      checks-after-cuts) refused_updates mounted complete ;;
+    esac ;;
+  # Slot A started by itself after the first cut. Slot B's GRUB is whole this time.
+  cut-before-starts)
+    slot_checks
+    failed_units
+    cut_update starts ;;
   update)
+    confirmed
     bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
     grep -qx 'rauc exit 0' rauc.txt || fail "the update failed (rauc.txt, rauc-journal.txt)"
     [[ $(tail -n 1 bootconf.txt) != "$slot" ]] || fail "after the update, SteamOS still starts slot $slot"
@@ -194,7 +220,7 @@ case $task in
   checks-and-back)
     slot_checks
     hardware
-    refused_updates
+    refused_updates no-layer mounted no-count
     failed_units
     other=A
     [[ $slot == A ]] && other=B

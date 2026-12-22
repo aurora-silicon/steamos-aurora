@@ -1,30 +1,54 @@
 #!/bin/bash
-# An update from the booted slot that is cut off while it writes the other one,
-# for tests/lifecycle and the hardware kit.
+# An update from the booted slot that is cut off, for tests/lifecycle and the
+# hardware kit.
 #
-# usage: slot-cut DIR BUNDLE_URL COMMAND...
+# usage: slot-cut DIR BUNDLE_URL MOMENT COMMAND...
 #   DIR      gets what slot-update leaves
-#   COMMAND  cuts the update off; run once 256 MiB of the slot are written
+#   MOMENT   writing: once 256 MiB of the other slot are written
+#            starts: at the end of post-install.sh. The slot is complete, its
+#            GRUB too, but does not have its starts back yet
+#   COMMAND  cuts the update off. At "starts" it runs as a part of the update
 export PATH=/usr/bin
-here=$(dirname "$(realpath "$0")") out=$1 url=$2
-shift 2
+here=$(dirname "$(realpath "$0")") out=$1 url=$2 moment=$3
+shift 3
 disk=$(realpath /dev/disk/by-partsets/other/rootfs)
-written() { awk '{print $7}' "/sys/class/block/${disk##*/}/stat"; }
-# An update writes only what the slot doesn't have yet, which is nothing when it
-# already holds the same build. So 2 GiB of it go first.
 ! findmnt --source "$disk" || { echo "$disk is mounted"; exit 1; }
-dd if=/dev/zero of="$disk" bs=1M seek=1024 count=2048 oflag=direct status=none || exit 1
-before=$(written)
+written() { awk '{print $7}' "/sys/class/block/${disk##*/}/stat"; }
+grubenv=/usr/lib/steamos-aurora/grubenv
+case $moment in
+  writing)
+    # An update writes only what the slot doesn't have yet, which is nothing when
+    # it already holds the same build. So 2 GiB of it go first.
+    dd if=/dev/zero of="$disk" bs=1M seek=1024 count=2048 oflag=direct status=none || exit 1
+    before=$(written)
+    reached() { (( $(written) - before > 524288 )); } ;;
+  starts)
+    # Without a variable to set, grubenv gives a slot its starts back.
+    cut=$(mktemp -d /run/slot-cut.XXXXXX) || exit 1
+    cp "$grubenv" "$cut/grubenv"
+    { echo '#!/bin/bash'
+      echo "(( \$# == 1 )) || exec $cut/grubenv \"\$@\""
+      echo "sync; touch $cut/reached"
+      printf '%q ' "$@"; echo
+      echo 'sleep infinity'; } > "$cut/instead"
+    chmod +x "$cut"/{grubenv,instead}
+    mount --bind "$cut/instead" "$grubenv" || exit 1
+    reached() { [[ -e $cut/reached ]]; }
+    set -- : ;;
+  *) echo "slot-cut: no moment '$moment'"; exit 2 ;;
+esac
 # (Without the shell's own words about a client that is stopped further down.)
 bash "$here/slot-update" "$out" "$url" 2> /dev/null &
-update=$!
-until (( $(written) - before > 524288 )); do
-  kill -0 "$update" 2> /dev/null || { echo "the update ended before it could be cut off"; exit 1; }
+update=$! status=0
+until reached; do
+  kill -0 "$update" 2> /dev/null || { echo "the update ended before it could be cut off"; status=1; break; }
   sleep 0.2
 done
-"$@"
+(( status )) || "$@"
 # Only where the command leaves the system running: RAUC's client may wait for
 # the service that is gone.
 for _ in $(seq 20); do kill -0 "$update" 2> /dev/null || break; sleep 1; done
 pkill -x rauc
 wait "$update"
+[[ $moment != starts ]] || umount "$grubenv"
+exit "$status"

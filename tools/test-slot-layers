@@ -35,7 +35,7 @@ for file in steamos/holo-sync-var steamos/holo-post-update-shutdown rauc/atomic-
   cp "$rootfs/usr/lib/$file" "$valve/lib/$file"
 done
 stand_in() { { echo "#!/bin/bash"; cat; } > "$stand_ins/bin/$1"; chmod +x "$stand_ins/bin/$1"; } # NAME
-cp /usr/bin/{mount,mv} "$stand_ins/lib/test/"
+cp /usr/bin/{curl,mount,mv} "$stand_ins/lib/test/"
 stand_in mount <<'SH'
 [[ ! -e /slots/no-mount || $1 != /dev/disk/by-partsets/?/efi ]] || { echo "mount: $1: can't read superblock" >&2; exit 32; }
 exec /usr/lib/test/mount --bind "${@: -2:1}" "${@: -1}"
@@ -75,10 +75,20 @@ if [[ $1 == list-units ]]; then
   printf '%s.timer loaded active waiting\n' one two three
 else
   echo "$1 $2" >> /run/timers
-  [[ $* != "stop $(cat /slots/stuck 2> /dev/null)" ]]
+  [[ $* != "stop $(cat /slots/stuck 2> /dev/null)" ]] || exit 1
+  # A timer that systemd-run made is gone once it has stopped.
+  [[ $* != "start $(cat /slots/gone 2> /dev/null)" ]] || { echo "Failed to start $2: Unit $2 not found." >&2; exit 5; }
 fi
 SH
 stand_in curl <<'SH'
+if [[ -e /slots/feed/port ]]; then
+  # The real one with a server that hangs, and a twentieth of its patience.
+  arguments=("$@")
+  for (( i = 1; i < $#; i++ )); do
+    [[ ${arguments[i - 1]} != --@(connect-timeout|speed-time) ]] || arguments[i]=$(( arguments[i] / 20 ))
+  done
+  exec timeout 20 /usr/lib/test/curl --cacert /slots/feed/server.pem --connect-to "::127.0.0.1:$(< /slots/feed/port)" "${arguments[@]}"
+fi
 while [[ $1 != -o ]]; do shift; done
 [[ $3 != */layer.json ]] || echo feed >> /run/feed
 # Another address than this has no layer.
@@ -143,7 +153,9 @@ mkdir -p "$root"/{usr,etc,var,mnt,efi,esp,run,tmp,proc,sysroot,slots,dev/disk/by
 for link in bin lib lib64 sbin; do if [[ -L /\$link ]]; then cp -P "/\$link" "$root/"; fi; done
 for file in null zero urandom full; do : > "$root/dev/\$file"; mount --bind "/dev/\$file" "$root/dev/\$file"; done
 ln -s /proc/self/fd "$root/dev/fd"
-for part in {A,B}/{rootfs,var,efi}; do ln -s "/slots/\$part" "$root/dev/disk/by-partsets/\$part"; done
+for part in {A,B}/{rootfs,var,efi}; do
+  [[ -e $slots/no-link && \$part == A/rootfs ]] || ln -s "/slots/\$part" "$root/dev/disk/by-partsets/\$part"
+done
 mount --rbind /proc "$root/proc"
 mount --rbind /etc "$root/etc"
 mount -t tmpfs tmpfs "$root/run"
@@ -245,7 +257,8 @@ echo renamed > /var/lib/overlays/etc/upper/hostname
 echo saved > /var/lib/a-program
 RUN
 check "  with the layer from the feed, downloaded once" grep -qx "downloaded a layer: 1" "$work/log"
-check "  and without timers during it" grep -qx "timers: $(printf '%s.timer ' "stop "{one,two,three} "start "{one,two,three})" "$work/log"
+all_timers="$(printf '%s.timer ' "stop "{one,two,three} "start "{one,two,three})"
+check "  and without timers during it" grep -qx "timers: $all_timers" "$work/log"
 check "  and slot B has no starts until it is complete" starts_were "nothing to start"
 check "  then all three" starts B ""
 check "slot B, updated: starts with layer two" has B two
@@ -262,7 +275,11 @@ check "slot B again: starts with layer two" has B two
 
 bundle 3
 own_b=$(own B)
-check "slot B: updates slot A to a newer build" run B <<< "rauc install"
+echo two.timer > "$slots/gone"
+check "slot B: updates slot A to a newer build, when a timer is gone once it has stopped" run B <<< "rauc install"
+check "  and warns of that, and starts the others" eval 'grep -qF "post-install: warning: two.timer does not start again" "$work/log" \
+  && grep -qx "timers: $all_timers" "$work/log"'
+rm "$slots/gone"
 check "  and slot A has no starts from before the write until it is complete" starts_were tries=3
 check "  then all three" starts A ""
 check "slot A, updated: starts with layer three" has A three
@@ -278,6 +295,10 @@ refused() { # MESSAGE [TIMERS]
     && grep -q "; the other slot stays as it is" "$work/log" && starts A tries=1 || { cat "$work/log"; return 1; }
 mkdir /run/steamos-atomupd
 echo earlier > /run/steamos-atomupd/reboot_for_update
+if [[ -e /slots/mounted ]]; then
+  mkdir /tmp/other
+  /usr/lib/test/mount -t tmpfs "$(realpath /dev/disk/by-partsets/A/rootfs)" /tmp/other
+fi
 if rauc install; then exit 1; fi
 [[ $(< /run/steamos-atomupd/reboot_for_update) == earlier && ! -e /run/rauc/active-timers && ! -e /run/steamos-aurora/update-layer ]]
 RUN
@@ -293,6 +314,28 @@ for answer in "6 000 Could not resolve host: aurorasilicon.org" "22 503 The requ
   check "    and it doesn't say there is no layer" eval '! no_layer'
 done
 rm "$slots/feed/answer"
+# Two connections: one that isn't answered, one that stops after a byte.
+openssl req -x509 -newkey ed25519 -nodes -keyout "$work/server.key" -out "$slots/feed/server.pem" \
+  -subj /CN=test -addext subjectAltName=DNS:aurorasilicon.org 2> /dev/null
+python3 - "$slots/feed" "$work/server.key" <<'PY' &
+import os, signal, socket, ssl, sys
+signal.alarm(60)
+server = socket.create_server(('127.0.0.1', 0))
+with open(sys.argv[1] + '/port.new', 'w') as file:
+    file.write(str(server.getsockname()[1]))
+os.rename(sys.argv[1] + '/port.new', sys.argv[1] + '/port')
+silent = server.accept()[0]
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(sys.argv[1] + '/server.pem', sys.argv[2])
+stalled = context.wrap_socket(server.accept()[0], server_side=True)
+stalled.recv(65536)
+stalled.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{')
+stalled.recv(1)
+PY
+for (( i = 0; i < 100; i++ )); do [[ ! -e $slots/feed/port ]] || break; sleep 0.1; done
+check "  and with a server that doesn't answer" refused "/4/layer.json failed (curl: (28) "
+check "  and with one that stops sending" refused "/4/layer.json failed (curl: (28) Operation too slow."
+rm "$slots/feed"/{port,server.pem}
 layer 4 four
 rm "$slots/feed/4/layer.tar.zst"
 check "  and with a layer without its archive" refused "/4/layer.tar.zst failed (curl: (22) The requested URL returned error: 404)"
@@ -311,7 +354,12 @@ layer 4 four
 echo two.timer > "$slots/stuck"
 check "  and when a timer doesn't stop, but starts those it stopped" refused "pre-install: two.timer does not stop" "stop one.timer stop two.timer start one.timer "
 rm "$slots/stuck"
-all_timers="$(printf '%s.timer ' "stop "{one,two,three} "start "{one,two,three})"
+: > "$slots/mounted"
+check "  and when slot A is mounted, and starts all timers" refused "pre-install: slot A is mounted on /tmp/other" "$all_timers"
+rm "$slots/mounted"
+: > "$slots/no-link"
+check "  and when slot A's root partition has no name, and starts all timers" refused "pre-install: slot A has no root file system" "$all_timers"
+rm "$slots/no-link"
 : > "$slots/no-mount"
 check "  and when slot A's starts can't be taken away, and starts all timers" refused "pre-install: its starts can't be taken away" "$all_timers"
 rm "$slots/no-mount"
