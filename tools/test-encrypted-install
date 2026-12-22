@@ -533,6 +533,33 @@ check((root / 'home/marker').read_text() == MARKER, 'slot A has the same home')
 slot.stop()
 
 
+def home_password(old, new):
+    """Give only home another password, as a change that stopped partway leaves it."""
+    run('cryptsetup', 'luksKillSlot', '--batch-mode', '--key-file=-', device('home'), '1', input=recovery)
+    (work / 'new-password').write_text(new)
+    run('cryptsetup', 'luksAddKey', '--batch-mode', '--key-file=-', '--key-slot=1', device('home'),
+        work / 'new-password', input=recovery)
+    (work / 'new-password').unlink()
+
+
+def two_passwords(console, process):
+    console.type(SECOND + '\r')
+    console.wait('but not your games and files', process)
+    check(starts('A') == '1', 'slot A: this start is not counted at the second question')
+    console.type('not it\r')
+    console.wait("That didn't unlock your games and files", process)
+    console.type(PASSWORD + '\r')
+
+
+step('Slot A after a password change that did not reach home')
+home_password(SECOND, PASSWORD)
+slot = Slot('A', two_passwords)
+slot.start()
+check((root / 'home/marker').read_text() == MARKER, 'home opens at the second question')
+slot.stop()
+home_password(PASSWORD, SECOND)
+
+
 def choose_reinstall(console, process):
     console.wait('SteamOS is installed on this Mac', process, 300)
     console.type('\x1b[B\r')
@@ -571,6 +598,53 @@ slot = Slot('A', password(SECOND))
 slot.start()
 check((root / 'home/marker').read_text() == MARKER, 'the second install kept home')
 check(not (root / 'var/lib/steamos-aurora/marker').exists(), 'and made a new var')
+slot.stop()
+new_run()
+
+
+
+def reinstall_damaged(console, process):
+    choose_reinstall(console, process)
+    console.type(recovery + '\r')
+    console.wait("One of SteamOS's own partitions is damaged", process)
+    console.type(SECOND + '\r')
+
+
+step('var-B loses its header, and SteamOS is installed again')
+run('dd', 'if=/dev/zero', f'of={device("var-B")}', 'bs=1M', 'count=16', 'conv=notrunc,fsync', 'status=none')
+_, report = first_boot(reinstall_damaged, 'damaged')
+print(report)
+check(SECOND not in report and recovery not in report, 'neither secret is in the report')
+for name in ('var-A', 'var-B', 'home'):
+    opens = [subprocess.run(['cryptsetup', 'open', '--test-passphrase', '--key-file=-', device(name)],
+                            input=secret.encode(), capture_output=True).returncode == 0
+             for secret in (SECOND, recovery)]
+    check(opens == [True, True], f'{name}: the password and the recovery key open it')
+slot = Slot('A', password(SECOND))
+slot.start()
+check((root / 'home/marker').read_text() == MARKER, 'home is kept')
+slot.stop()
+
+
+def reinstall_plain(console, process):
+    console.wait('SteamOS is installed on this Mac', process, 300)
+    console.type('\x1b[B\r')
+    console.wait('SteamOS is downloaded and installed again', process)
+    console.type('\t\r')
+
+
+step('install.conf says encrypt=0 over the encrypted SteamOS')
+with mounted(f'{loop}p2') as esp:
+    conf = esp / 'omarchy/install.conf'
+    conf.write_text(conf.read_text().replace('encrypt=1', 'encrypt=0'))
+before = esp_files()
+_, report = first_boot(reinstall_plain, 'encrypt0', installs=False)
+print(report)
+check('home is encrypted, and omarchy/install.conf says encrypt=0' in report, 'the report says why')
+check(before == esp_files(), 'the ESP is as it was')
+slot = Slot('A', password(SECOND))
+slot.start()
+check((root / 'home/marker').read_text() == MARKER, 'home is untouched')
 slot.stop()
 new_run()
 
