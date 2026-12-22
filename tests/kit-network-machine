@@ -19,6 +19,7 @@ trap 'rm -rf -- "${work:?}"' EXIT
 tree=$work/tree
 
 mkdir -p "$tree/var/lib/pacman" "$work"/{uml,packages}
+chmod 755 "$work"    # pacman downloads as a user of its own
 "$root/tests/uml" "$work/uml"
 pacman --root "$tree" --cachedir "$work/packages" --noconfirm --noprogressbar -Sy bash coreutils grep sed gawk findutils \
   util-linux procps-ng kmod systemd systemd-sysvcompat dbus-broker-units jq curl tar gzip iproute2 networkmanager \

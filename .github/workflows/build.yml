@@ -26,6 +26,8 @@ jobs:
   kit:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    outputs:
+      uploaded: ${{ steps.uploaded.outcome }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -53,6 +55,14 @@ jobs:
             -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder kit/build-kit /work/bundle /work/payload /work/kit
           sudo chown -R "$(id -u):$(id -g)" "$WORK/kit"
           { echo '### Hardware test kit'; echo '```'; ls -l "$WORK/kit"; cat "$WORK/kit/cmdline"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # Before it is looked at: its tests below then run all the same.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: uploaded
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+          compression-level: 0
+          retention-days: 3
       - name: The kit refuses to start on this machine
         run: |
           docker run --rm --privileged --security-opt apparmor=unconfined \
@@ -63,16 +73,11 @@ jobs:
           docker run --rm --privileged --security-opt apparmor=unconfined \
             -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder .github/scripts/kit-content /work/kit /work/pins
           cat "$WORK/kit/SHA256SUMS"; sha256sum "$WORK/kit/SHA256SUMS"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: kit
-          path: /home/runner/steamos-aurora/kit
-          compression-level: 0
-          retention-days: 3
 
   # By itself: the tests of the kit don't wait for it.
   boot:
     needs: kit
+    if: ${{ !cancelled() && needs.kit.outputs.uploaded == 'success' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     strategy:
@@ -166,6 +171,7 @@ jobs:
 
   silence:
     needs: kit
+    if: ${{ !cancelled() && needs.kit.outputs.uploaded == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
