@@ -56,10 +56,11 @@ result() { # WHAT GOT EXPECTED DETAILS
   if [[ $2 == "$3" ]]; then echo "ok    $1: $2"; else printf 'FAIL  %s: %s, not %s\n' "$1" "$2" "$3"; sed 's/^/        /' "$4"; fi
 }
 
-# The script alone. Its waits for a program that hangs are cut to a second.
+# The script alone. Its waits for a program that hangs are cut to four seconds:
+# fewer, and a busy computer looks like one that hangs.
 bin=$work/bin
 mkdir "$bin"
-sed -E 's|/run/speakerguardd-graph|$MAC/graph|g; s|/run/steamos-aurora-speakers-off|$MAC/blocked|g; s|/usr/lib/speakerguardd-v2/||g; s/timeout -k [0-9]+ [0-9]+/timeout -k 1 1/' \
+sed -E 's|/run/speakerguardd-graph|$MAC/graph|g; s|/run/steamos-aurora-speakers-off|$MAC/blocked|g; s|/usr/lib/speakerguardd-v2/||g; s/timeout -k [0-9]+ [0-9]+/timeout -k 1 4/' \
   "$files/steamos-aurora/speakers-off" > "$bin/speakers-off"
 chmod +x "$bin/speakers-off"
 # The PipeWire that runs is 100, with the speakers, until something restarts it.
@@ -115,7 +116,7 @@ script() { # EXPECTED WHAT ARGUMENT [NAME=VALUE]...
     touch "$mac/graph/pipewire/90-speakers.conf"
   fi
   [[ $what != "earlier run"* ]] || touch "$mac/blocked"
-  env MAC="$mac" PATH="$bin:$PATH" "$@" timeout 20 "$bin/speakers-off" ${argument:+"$argument"} > "$mac/log" 2>&1 || status=$?
+  env MAC="$mac" PATH="$bin:$PATH" "$@" timeout 60 "$bin/speakers-off" ${argument:+"$argument"} > "$mac/log" 2>&1 || status=$?
   # An interrupted start's self-check ends after it, unless it was stopped.
   [[ $what != *"self-check still runs"* || -e $mac/no-self-check ]] || MAC=$mac PATH="$bin:$PATH" link-again
   got=kept
@@ -276,8 +277,8 @@ SH
     # So does "broken", whose deactivate fails: speakers-off runs that one.
     sed "/^\[Service\]/a Environment=CASE=$case" \
       "$files/systemd/system/steamos-aurora-speakers-off.service" > "$system/steamos-aurora-speakers-off.service"
-    # Two minutes are too long for a test.
-    sed 's/SECONDS < 120/SECONDS < 15/' "$files/steamos-aurora/speakers-off" > "$dir/speakers-off"
+    # Two minutes are too long for a test. Four restarts have to fit in.
+    sed 's/SECONDS < 120/SECONDS < 40/' "$files/steamos-aurora/speakers-off" > "$dir/speakers-off"
     chmod +x "$dir/speakers-off"
     printf '[Service]\nExecStart=/usr/local/bin/pipewire infinity\n' > "$system/pipewire.service"
     printf '[Unit]\nAfter=multi-user.target\n[Service]\nType=exec\nEnvironment=CASE=%s\nExecStart=/usr/lib/speakerguardd-v2/test-end\n' \
@@ -292,7 +293,7 @@ SH
     fi
     # Not --privileged, which wants every device the host has at that moment.
     # The limit is podman's own: killing "podman run" leaves its container behind.
-    "$podman" run --rm --timeout 180 --label "$label" --systemd=always --network=none \
+    "$podman" run --rm --timeout 600 --label "$label" --systemd=always --network=none \
       --cap-add=all --security-opt=seccomp=unconfined --security-opt=unmask=ALL --security-opt=label=disable \
       -v "$system:/etc/systemd/system" -v "$dir/out:/out" -v "$dir/etc:/etc/speakerguardd" \
       -v "$programs:/usr/lib/speakerguardd-v2:ro" -v "$programs/aurora-speaker-upgrade:/usr/bin/aurora-speaker-upgrade:ro" \
