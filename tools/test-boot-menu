@@ -6,6 +6,10 @@
 # not load, a slot chosen by hand starts, recovery starts when asked for, and
 # nothing loops.
 #
+# The emulator starts no kernel and no EFI program. Stand-ins below take the
+# place of linux, initrd, boot and chainloader, so this does not show that a Mac
+# starts anything.
+#
 # usage: test-boot-menu [GRUB_EMU]
 # Needs grub-emu 2.12 (Debian and Ubuntu: grub-emu), mtools, dosfstools,
 # sfdisk and script.
@@ -41,26 +45,91 @@ TABLE
 }
 at() { case $1 in esp) echo "$disk@@1M" ;; A) echo "$disk@@17M" ;; B) echo "$disk@@25M" ;; esac; }
 
-# What a slot's setup writes, in a directory and then on its partition. The
-# firmware's side is only named: grub-emu starts no kernel and no EFI program.
-# Left as it is, "linux" finds no file: a kernel that does not load.
-slot() { # SLOT [broken]
-  local dir=$work/$1 other=B stand_ins='linux|initrd|chainloader'
+# What GRUB 2.12 does, as far as the configuration depends on it. A path without
+# a device is on $root. A program started by chainloader is told it came from
+# $root, wherever its file is, and a GRUB reads its configuration from there. A
+# kernel that the firmware refuses still loads, and only boot fails. A command
+# that fails leaves what was loaded before, and GRUB boots that at the end of an
+# entry. FILE.refused beside a file marks what the firmware refuses.
+stand_ins=$(cat <<'GRUB'
+set loaded=
+function stand_in_linux {
+  echo "TRY $1"
+  if test -s "$1"; then
+    set loaded="linux $*"
+    set from="$root"
+    set refused=
+    if test -f "$1.refused"; then set refused=1; fi
+    return 0
+  fi
+  cat "$1"
+  return 1
+}
+function stand_in_initrd {
+  if test -s "$1"; then
+    set loaded="$loaded, initrd $1"
+    return 0
+  fi
+  cat "$1"
+  return 1
+}
+function stand_in_chainloader {
+  if test -s "$1"; then
+    if test -f "$1.refused"; then
+      cat "$1.refused.by-firmware"
+      return 1
+    fi
+    set loaded="chainloader $1"
+    set from="$root"
+    set refused=
+    return 0
+  fi
+  cat "$1"
+  return 1
+}
+function stand_in_boot {
+  if [ -z "$refused" ]; then
+    echo "RUN $loaded, from $from"
+    exit
+  fi
+  cat "/refused.by-firmware"
+  return 1
+}
+GRUB
+)
+with_stand_ins() { # < grub.cfg
+  local commands='linux|initrd|boot|chainloader'
+  printf '%s\n' "$stand_ins"
+  sed -E "s/^(\s*)(if )?($commands)( |;|$)/\1\2stand_in_\3\4/" | awk '
+    /^menuentry / { entry = 1 }
+    entry && /^}/ { print "  if [ -n \"$loaded\" ]; then stand_in_boot; fi"; entry = 0 }
+    { print }'
+}
+
+# What a slot's setup writes, in a directory and then on its partition.
+slot() { # SLOT
+  local dir=$work/$1 other=B
   [[ $1 == B ]] && other=A
-  mkdir -p "$dir/SteamOS/partsets" "$dir/EFI/steamos"
+  mkdir -p "$dir/SteamOS/partsets" "$dir/EFI/steamos" "$dir/aurora"
   echo "efi $efi_a" > "$dir/SteamOS/partsets/A"
   echo "efi $efi_b" > "$dir/SteamOS/partsets/B"
   echo "esp $esp" > "$dir/SteamOS/partsets/shared"
   cp "$dir/SteamOS/partsets/$1" "$dir/SteamOS/partsets/self"
   cp "$dir/SteamOS/partsets/$other" "$dir/SteamOS/partsets/other"
   echo "GRUB of slot $1" > "$dir/EFI/steamos/grubaa64.efi"
-  "$lib/grub-config" "$dir" "SteamOS test" "root=/dev/test ro steamos.efi=PARTUUID=$1 quiet" > "$dir/EFI/steamos/grub.cfg"
-  [[ ${2:-} != broken ]] || stand_ins=chainloader
-  sed -i -E "s/^(\\s*)($stand_ins) (.*)/\\1echo \"RUN \\2\" \\3\\n\\1exit/" "$dir/EFI/steamos/grub.cfg"
-  [[ ${2:-} == broken ]] \
-    || sed -i -E 's/^(\s*)if linux (.*); then$/\1echo "RUN linux" \2\n\1exit\n\1if true; then/' "$dir/EFI/steamos/grub.cfg"
-  mcopy -s -o -i "$(at "$1")" "$dir/EFI" "$dir/SteamOS" ::/
+  echo "kernel of slot $1" > "$dir/aurora/vmlinuz"
+  echo "initramfs of slot $1" > "$dir/aurora/initramfs.img"
+  "$lib/grub-config" "$dir" "SteamOS test" "root=/dev/test ro steamos.efi=PARTUUID=$1 quiet" > "$dir/grub.cfg"
+  with_stand_ins < "$dir/grub.cfg" > "$dir/EFI/steamos/grub.cfg"
+  mcopy -s -o -i "$(at "$1")" "$dir/aurora" "$dir/EFI" "$dir/SteamOS" ::/
 }
+recovery_system() { # as the first-boot system leaves it
+  mmd -i "$(at esp)" ::/aurora
+  echo "Aurora's GRUB" | mcopy -i "$(at esp)" - ::/aurora/firstboot.efi
+}
+asks_first() { echo | mcopy -i "$(at esp)" - ::/aurora/recovery; }
+gone() { mdel -i "$(at "$1")" "::/$2"; } # PARTITION FILE
+refuse() { echo | mcopy -i "$(at "$1")" - "::/$2.refused"; } # PARTITION FILE
 tries() { # SLOT [NAME=VALUE]...: write its grubenv as SteamOS does
   local slot=$1
   shift
@@ -78,12 +147,12 @@ set prefix=(hd0,gpt$number)/EFI/steamos
 configfile (hd0,gpt$number)/EFI/steamos/grub.cfg
 GRUB
   shift
-  timeout 12 script -qec "stty cols 100 rows 40; '$emu' -m '$work/device.map' -d '$work/grub' -r host" /dev/null \
+  timeout 12 script -qec "stty cols 200 rows 40; '$emu' -m '$work/device.map' -d '$work/grub' -r host" /dev/null \
     < <(sleep 0.4; for key; do printf '%b' "$key"; sleep 0.4; done; exec sleep 12) > "$work/output" 2>&1 || :
   tr -d '\r' < "$work/output" | grep -aoE 'RUN .*' | head -n 1 | sed 's/^RUN //'
 }
 in_menu() { # after a start: it waits in the menu, and tried the kernel at most once
-  (( $(grep -ac 'cannot find kernel file' "$work/output") < 2 )) \
+  (( $(grep -ac 'TRY ' "$work/output") < 2 )) \
     && grep -aq 'GNU GRUB' "$work/output" && echo "the menu" || echo "no menu, or a loop"
 }
 # GRUB shows an error for ten seconds or until a key: this one does nothing else.
@@ -105,12 +174,11 @@ expect() { # WHAT GOT WANT
     failures=$(( failures + 1 ))
   fi
 }
-linux_a='linux /aurora/vmlinuz root=/dev/test ro steamos.efi=PARTUUID=A quiet'
-linux_b='linux /aurora/vmlinuz root=/dev/test ro steamos.efi=PARTUUID=B quiet'
-recovery='chainloader (hd0,gpt1)/aurora/firstboot.efi'
-grub_a='chainloader (hd0,gpt3)/EFI/steamos/grubaa64.efi'
-grub_b='chainloader (hd0,gpt4)/EFI/steamos/grubaa64.efi'
-
+linux_a='linux /aurora/vmlinuz root=/dev/test ro steamos.efi=PARTUUID=A quiet, initrd /aurora/initramfs.img, from hd0,gpt3'
+linux_b='linux /aurora/vmlinuz root=/dev/test ro steamos.efi=PARTUUID=B quiet, initrd /aurora/initramfs.img, from hd0,gpt4'
+recovery='chainloader (hd0,gpt1)/aurora/firstboot.efi, from hd0,gpt1'
+grub_a='chainloader (hd0,gpt3)/EFI/steamos/grubaa64.efi, from hd0,gpt3'
+grub_b='chainloader (hd0,gpt4)/EFI/steamos/grubaa64.efi, from hd0,gpt4'
 
 count() {
   slot A
@@ -123,6 +191,7 @@ count() {
   expect "the count stays at three" "$(env_of A)" "tries=3"
   tries A
   expect "confirmed: slot A at once" "$(start A)" "$linux_a"
+  expect "without a word about a failure" "$(grep -a 'does not load' "$work/output")" ""
 }
 other_slot() {
   slot A
@@ -142,22 +211,18 @@ menu() {
   expect "Esc, then the second entry: slot B" "$(start A '\e' '\x0e' '\r')" "$grub_b"
   expect "choosing slot B is no failed start of slot A" "$(env_of A)" "tries=1"
   expect "slot B's menu offers slot A" "$(start B '\e' '\x0e' '\r')" "$grub_a"
-  mmd -i "$(at esp)" ::/aurora
-  : > "$work/empty"
-  mcopy -i "$(at esp)" "$work/empty" ::/aurora/firstboot.efi
-  mcopy -i "$(at esp)" "$work/empty" ::/aurora/recovery
+  recovery_system
+  asks_first
   expect "Esc, then the last entry: recovery" "$(start A '\e' '\x0e' '\x0e' '\r')" "$recovery"
 }
 recovery() {
   slot A
   tries A tries=1 recovery=1
   expect "recovery asked for, not there: slot A" "$(start A)" "$linux_a"
-  mmd -i "$(at esp)" ::/aurora
-  : > "$work/empty"
-  mcopy -i "$(at esp)" "$work/empty" ::/aurora/firstboot.efi
+  recovery_system
   tries A recovery=1
   expect "an installer that doesn't ask first is not started" "$(start A)" "$linux_a"
-  mcopy -i "$(at esp)" "$work/empty" ::/aurora/recovery
+  asks_first
   tries A tries=1 recovery=1
   expect "recovery asked for" "$(start A)" "$recovery"
   expect "it is asked for once, and is no failed start" "$(env_of A)" "tries=1"
@@ -165,33 +230,79 @@ recovery() {
 }
 
 # A kernel that does not load.
-broken() {
-  slot A broken
+other_at_once() { # WHAT
+  slot B
+  tries A
+  tries B tries=2
+  expect "$1: slot B at once" "$(follow A)" "AB, then $linux_b"
+  expect "$1: slot B has no start more than it had" "$(env_of B)" "tries=3"
+}
+no_kernel() {
+  slot A
+  gone A aurora/vmlinuz
   tries A
   expect "no kernel, slot B empty: the menu" "$(start A "${on[@]}"; in_menu)" "the menu"
   expect "that start is counted" "$(env_of A)" "tries=1"
-  tries A
+  other_at_once "no kernel"
+}
+no_start_left() {
+  slot A
   slot B
-  tries B tries=2
-  expect "no kernel: slot B at once" "$(follow A)" "AB, then $linux_b"
-  expect "slot B has no start more than it had" "$(env_of B)" "tries=3"
+  gone A aurora/vmlinuz
   tries A
+  tries B tries=3
   expect "no kernel, slot B without a start left: the menu" "$(follow A)" "A, then the menu"
   expect "from there slot B" "$(start A "${on[@]}" '\x0e' '\r')" "$grub_b"
 }
 broken_both() {
-  slot A broken
-  slot B broken
+  slot A
+  slot B
+  gone A aurora/vmlinuz
+  gone B aurora/vmlinuz
   tries A
   tries B
-  expect "no kernel in both: three starts each, then the menu" "$(follow A)" "ABABAB, then the menu"
-  expect "and again: the menu" "$(follow A)" "A, then the menu"
+  expect "no kernel starts in either: three starts each, then the menu" "$(follow A)" "ABABAB, then the menu"
+  expect "all are counted" "$(env_of A) $(env_of B)" "tries=3 tries=3"
+}
+used_up() {
+  slot A
+  slot B
+  gone A aurora/vmlinuz
+  gone B aurora/vmlinuz
+  tries A tries=3
+  tries B tries=3
+  expect "no start left in either: the menu" "$(start A "${on[@]}"; in_menu)" "the menu"
 }
 uncounted() {
-  slot A broken
-  slot B broken
+  slot A
+  slot B
+  gone A aurora/vmlinuz
   tries B
   expect "no kernel, and the start cannot be counted: the menu" "$(follow A)" "A, then the menu"
+}
+
+# What this slot goes on to does not start: its own kernel, from its own
+# partition.
+refused_other() {
+  slot A
+  slot B
+  refuse B EFI/steamos/grubaa64.efi
+  tries A tries=3
+  # A key before the five seconds are over would open the menu.
+  expect "after three, slot B's GRUB refused: slot A" "$(start A '' '' '' '' '' '' '' '' '' '' '' '' '' '' ' ' ' ' ' ' ' ' ' ')" "$linux_a"
+  tries A
+  expect "chosen by hand, slot B's GRUB refused, then slot A" "$(start A '\e' '\x0e' '\r' ' ' '\x10' '\r')" "$linux_a"
+  gone A aurora/vmlinuz
+  tries A
+  expect "no kernel, and slot B's GRUB refused: the menu" "$(follow A)" "A, then the menu"
+}
+refused_recovery() {
+  slot A
+  recovery_system
+  asks_first
+  refuse esp aurora/firstboot.efi
+  tries A recovery=1
+  expect "recovery asked for, but refused: slot A" "$(start A "${on[@]}")" "$linux_a"
 }
 by_hand() {
   slot A
@@ -206,7 +317,7 @@ by_hand() {
 
 # Each group on its own disk, all at once.
 all=$work
-for group in count other_slot menu recovery broken broken_both uncounted by_hand; do
+for group in count other_slot menu recovery no_kernel no_start_left broken_both used_up uncounted by_hand refused_other refused_recovery; do
   ( work=$all/$group; new_disk; "$group"; exit "$(( failures > 0 ))" ) > "$all/$group.log" 2>&1 &
   groups[$!]=$group
 done
