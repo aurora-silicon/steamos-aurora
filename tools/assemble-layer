@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # Assemble and sign the Aurora layer for one SteamOS build: a systemd system
-# extension that slot-setup installs into a slot's /var/lib/extensions.
+# extension that slot-setup installs into a slot's /var/boot/steamos-aurora.
 #
 # usage: assemble-layer ROOTFS BUILD CACHE KEY OUT
 #   ROOTFS  the SteamOS root filesystem the layer is for

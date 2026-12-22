@@ -12,6 +12,9 @@
 59c8109c15282104f8f23898eb3b3bf726dfb98a010a3d02f0c7ff3c9aa327cf  /usr/bin/steamos-chroot
 f0db5cfc8fb5fd142056e4a700a0c9b0375c5f694de861e1425f2fef526cc392  /usr/bin/steamos-finalize-install
 c00c9172fb38a5eb607662201b04e009a49810693c83ed67a8e54b868f70154e  /usr/lib/steamos/holo-sync-var
+# Runs holo-sync-var again at the restart after an update. What belongs to one
+# slot only must be in a folder it leaves alone (slot-setup: /var/boot).
+2309f3e55c891a900074ce2eaefb86d63d9d128dffbc6d5e5e814e37d8e859e7  /usr/lib/steamos/holo-post-update-shutdown
 805cac2cfac298f8a1bb8aeb18d73dd742b25494cdc7b6449c22724d49a12c27  /etc/rauc/system.conf
 # The EFI boot configuration tool the layer selects as steamos-bootconf.
 6cda675f394681493c377686fc703a30ed7ca6e09715d2c1c96e079111be53fc  /usr/lib/steamos-efi/steamos-bootconf
