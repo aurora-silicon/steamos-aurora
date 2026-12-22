@@ -232,8 +232,10 @@ mkdir -p "\$out"
   chmod +x \$c/ubuntu12_32/steam-runtime/run.sh \$c/steamrtarm64/steam \$c/steamapps/common/FEX-Emu/fex-compat-tool
   HOME=\$h /usr/lib/steamos-aurora/steam && cat \$c/logs/steam_output.log \
     && grep -qx 'runtime /vm-test/lib pages 4096' \$c/logs/steam_output.log && echo "steam launcher: x86 runtime through FEX"
-  # Steam's FEX app now runs Aurora's FEX, as Steam calls it for an x86 game.
-  [[ \$(HOME=\$h userpages 4k \$c/steamapps/common/FEX-Emu/fex-compat-tool run -- \$g/usr/bin/uname -m 2> /dev/null) == x86_64 ]] \
+  # Steam's FEX app now runs Aurora's FEX, as Steam calls it for an x86 game:
+  # with a directory for the game's own data.
+  [[ \$(HOME=\$h STEAM_COMPAT_DATA_PATH=\$c/steamapps/compatdata/1 userpages 4k \
+    \$c/steamapps/common/FEX-Emu/fex-compat-tool run -- \$g/usr/bin/uname -m 2> /dev/null) == x86_64 ]] \
     && echo "steam fex app: aurora fex"
   # Windows games' default tool, in the config.vdf the launcher wrote for Steam.
   grep -A2 -x \$'\\t\\t\\t\\t\\t"0"' \$c/config/config.vdf | grep -qxF \$'\\t\\t\\t\\t\\t\\t"name"\\t\\t"proton-experimental-arm64"' \
