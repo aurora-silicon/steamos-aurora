@@ -55,7 +55,7 @@ case $booted in
 esac
 # RAUC doesn't write to a mounted slot either, but it looks only after this
 # handler, when the slot's starts are gone.
-rootfs=$(realpath "/dev/disk/by-partsets/$other/rootfs") || refuse "slot $other has no root file system"
+rootfs=$(realpath -e "/dev/disk/by-partsets/$other/rootfs") || refuse "slot $other has no root file system"
 ! mounted=$(findmnt --noheadings --output TARGET --source "$rootfs") || refuse "slot $other is mounted on ${mounted//$'\n'/ and }"
 
 # GRUB starts a slot by itself only if it has starts left (grub-config).

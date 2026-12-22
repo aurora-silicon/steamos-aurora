@@ -153,7 +153,9 @@ mkdir -p "$root"/{usr,etc,var,mnt,efi,esp,run,tmp,proc,sysroot,slots,dev/disk/by
 for link in bin lib lib64 sbin; do if [[ -L /\$link ]]; then cp -P "/\$link" "$root/"; fi; done
 for file in null zero urandom full; do : > "$root/dev/\$file"; mount --bind "/dev/\$file" "$root/dev/\$file"; done
 ln -s /proc/self/fd "$root/dev/fd"
-for part in {A,B}/{rootfs,var,efi}; do ln -s "/slots/\$part" "$root/dev/disk/by-partsets/\$part"; done
+for part in {A,B}/{rootfs,var,efi}; do
+  [[ -e $slots/no-link && \$part == A/rootfs ]] || ln -s "/slots/\$part" "$root/dev/disk/by-partsets/\$part"
+done
 mount --rbind /proc "$root/proc"
 mount --rbind /etc "$root/etc"
 mount -t tmpfs tmpfs "$root/run"
@@ -355,6 +357,9 @@ rm "$slots/stuck"
 : > "$slots/mounted"
 check "  and when slot A is mounted, and starts all timers" refused "pre-install: slot A is mounted on /tmp/other" "$all_timers"
 rm "$slots/mounted"
+: > "$slots/no-link"
+check "  and when slot A's root partition has no name, and starts all timers" refused "pre-install: slot A has no root file system" "$all_timers"
+rm "$slots/no-link"
 : > "$slots/no-mount"
 check "  and when slot A's starts can't be taken away, and starts all timers" refused "pre-install: its starts can't be taken away" "$all_timers"
 rm "$slots/no-mount"
