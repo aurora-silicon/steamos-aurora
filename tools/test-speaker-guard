@@ -66,7 +66,7 @@ result() { # WHAT GOT EXPECTED DETAILS
 bin=$work/bin
 mkdir "$bin"
 sed -E -e 's|/run/speakerguardd-graph|$MAC/graph|g; s|/run/steamos-aurora-speakers-off|$MAC/blocked|g; s|/run/steamos-aurora-speakers-linked|$MAC/linked|g; s|/run/steamos-aurora-supervisor-ended|$MAC/ended|g; s|/run/speakerguardd-sleep/hold|$MAC/hold|g' \
-  -e 's|/run/aurora-speaker-upgrade.lock|$MAC/lock|g; s|/usr/lib/speakerguardd-v2/||g; s/timeout -k [0-9]+ [0-9]+/timeout -k 1 4/; s/limit=300/limit=4/' \
+  -e 's|/run/aurora-speaker-upgrade.lock|$MAC/lock|g; s|/usr/lib/speakerguardd-v2/||g; s/timeout -k [0-9]+ [0-9]+/timeout -k 1 4/; s/limit=120/limit=${LIMIT:-120}/; s/limit=300/limit=4/' \
   "$files/steamos-aurora/speakers-off" > "$bin/speakers-off"
 chmod +x "$bin/speakers-off"
 # The PipeWire that runs is 100, with the speakers, until something restarts it.
@@ -75,6 +75,8 @@ echo "systemctl $*" >> "$MAC/calls"
 answer() { case $1 in nothing) exit 1 ;; hangs) exec /bin/sleep 60 ;; *) echo "$1" ;; esac; }
 [[ $* != "show -P ActiveState speakerguardd-v2-sleep.service" ]] || { answer "${SLEEP:-inactive}"; exit; }
 state=$SHOW
+# An upgrade links the speakers between two looks of the script.
+[[ -z ${LINKED_NOW:-} || $1 != show || -e $MAC/linked-now ]] || { touch "$MAC/linked-now"; link-again; }
 [[ ! -e $MAC/stopped || $SHOW == nothing || $SHOW == hangs ]] || state=inactive
 case $1 in
   show)
@@ -145,9 +147,10 @@ script() { # EXPECTED WHAT ARGUMENT [NAME=VALUE]...
     got=removed
     [[ $(< "$mac/pipewire") != 100 ]] || got+=", PipeWire still has them"
   fi
-  [[ $what != *"no speakers"* ]] || { got=untouched; ! grep -qE 'stop|provision|kill' "$mac/calls" || got=touched; }
+  [[ $what != *"no speakers"* || $what == *"no speakers yet"* ]] || { got=untouched; ! grep -qE 'stop|provision|kill' "$mac/calls" || got=touched; }
   # Or it is started again and again.
   [[ ! -e $mac/ended || $what == *"by the shutdown" || $what == "ended by itself" ]] || got+=", the end not seen"
+  [[ $what != *"longer than it may"* ]] || ! flock -n "$mac/lock" true || got+=", but only after the upgrade"
   if (( status == 0 )); then
     [[ ! -e $mac/blocked ]] || got+=", units still blocked"
     [[ $got != removed || ! -e $mac/linked ]] || got+=", still marked"
@@ -173,6 +176,7 @@ start script kept "supervisor reloading" "" SHOW=reloading
 start script removed "supervisor failed" "" SHOW=failed
 start script removed "supervisor inactive" "" SHOW=inactive
 start script removed "supervisor stuck without a job" "" SHOW=stuck
+start script removed "supervisor starting for ever" "" SHOW=activating LIMIT=4
 start script untouched "supervisor inactive, no speakers" "" SHOW=inactive
 start script "$gave_up" "no answer from systemd" "" SHOW=nothing
 start script "$gave_up" "systemd hangs" "" SHOW=hangs
@@ -196,6 +200,8 @@ start script kept "upgrade runs, supervisor active after seconds: 2" "" SHOW=aft
 start script removed "upgrade runs, supervisor failed, seconds: 2" "" SHOW=failed
 start script removed "upgrade runs longer than it may, seconds: 12" "" SHOW=inactive
 start script untouched "upgrade runs, no speakers, seconds: 12" "" SHOW=inactive
+start script kept "no speakers yet, upgrade runs, supervisor active after seconds: 2" "" SHOW=after-upgrade LINKED_NOW=1
+start script removed "no speakers yet, then without an upgrade" "" SHOW=inactive LINKED_NOW=1
 start script "$gave_up" "everything fails" "" SHOW=nothing STOP=1 DEACTIVATE=fails
 for cause in signal timeout oom-kill exit-code; do
   start script removed "cut short ($cause), supervisor starting" now SERVICE_RESULT=$cause SHOW=activating
@@ -219,7 +225,7 @@ for state in inactive failed nothing hangs; do
   start end "looked at" "supervisor ends, sleep's file, its unit $state" SLEEP=$state
 done
 wait
-expected=52
+expected=55
 
 # The units. What each stand-in does depends on the case's name.
 if [[ -n $units ]]; then
@@ -477,6 +483,8 @@ SH
       "$image" /usr/lib/systemd/systemd --unit=multi-user.target > "$dir/log" 2>&1 || :
     got=$(cat "$dir/out/end" 2> /dev/null || echo "no result")
     uniq -c "$dir/out/calls" >> "$dir/log"
+    # Five starts are systemd's limit. speakers-off has to be done before that.
+    [[ $case != @(endless|slow) ]] || (( $(grep -c '^supervisor$' "$dir/out/calls") < 5 )) || got+=", but only at systemd's limit"
     [[ -z ${3:-} ]] || got+=", ended: $(sed -n '/^end$/q; s/^ended: //p' "$dir/out/calls" | tail -n 1)"
     ! sed '1,/^end$/d' "$dir/out/calls" | grep -qx 'provision deactivate' || got+=", removed at the shutdown"
     result "$case" "$got" "$2${3:+, ended: $3}" "$dir/log"

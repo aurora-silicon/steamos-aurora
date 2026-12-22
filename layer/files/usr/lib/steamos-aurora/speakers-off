@@ -47,13 +47,13 @@ fi
 # "activating" with no job left to start it. One that is still crashing after
 # two minutes is given up, and so is systemd if it gives no answer three times.
 state="stopped by a run that did not end"
-runs() { # [now]
-  local stuck=0 silent=0 limit=120 upgrade key value
+runs() { # [now]: also true without a supervisor when there are no speakers
+  local stuck=0 silent=0 limit=120 seen upgrade key value
   local -A is
   while :; do
-    is=() upgrade=
+    is=() seen= upgrade=
     # First: it starts the supervisor before it ends.
-    ! may_be_linked || ! upgrading || upgrade=1
+    if may_be_linked; then seen=1; ! upgrading || upgrade=1; fi
     while IFS='=' read -r key value; do [[ -z $key ]] || is[$key]=$value; done \
       < <(timeout -k 2 10 systemctl show --property=ActiveState,SubState,Job "$unit")
     state="${is[ActiveState]:-no answer} (${is[SubState]:-})"
@@ -61,8 +61,11 @@ runs() { # [now]
       active | reloading | refreshing) return 0 ;;
       activating | deactivating) silent=0 ;;
       "") silent=$(( silent + 1 )) ;;
-      # Down, unless its start is queued or an upgrade has yet to start it.
-      *) if [[ -n $upgrade ]]; then limit=300; elif [[ ${is[Job]:-0} == 0 ]]; then return 1; fi ;;
+      # Down, unless its start is queued or an upgrade has yet to start it. One
+      # that has linked the speakers since the look above gets another look.
+      *)
+        if [[ -n $upgrade ]]; then limit=300
+        elif [[ ${is[Job]:-0} == 0 ]]; then [[ -z $seen ]] || return 1; may_be_linked || return 0; fi ;;
     esac
     if [[ ${is[SubState]:-} == auto-restart-queued && ${is[Job]:-0} == 0 ]]; then stuck=$(( stuck + 1 )); else stuck=0; fi
     [[ ${1:-} != now ]] && (( silent < 3 && stuck < 3 && SECONDS < limit )) || return 1
