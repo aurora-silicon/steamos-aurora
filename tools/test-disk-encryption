@@ -148,32 +148,59 @@ for only in 0a 0b 0c; do
   grep -q "$text" "$work/prompts" || fail "a password that opens only $only: $(tail -n 1 "$work/prompts")"
   rm -rf -- "$work/some"
 done
-# A damaged var, without a header or without its recovery key, has to be made
-# new: that takes both secrets, whichever comes first, and each checked.
-damage() { # DEVICE none|unfinished
+# A damaged var, without a header, without its recovery key or with key slots
+# that nothing opens, has to be made new: that takes both secrets, whichever
+# comes first, and each checked. For damaged key slots the password alone looks
+# like a change that stopped partway; the recovery key settles it.
+damage() { # DEVICE none|unfinished|slots
+  if [[ $2 == slots ]]; then
+    dd if=/dev/zero of="$1" bs=1K seek=512 count=1024 conv=notrunc status=none
+    return
+  fi
   rm -- "$1"
   truncate -s 20M "$1"
   [[ $2 == none ]] || luks_format "$1" "$work/first/password"
 }
-for var in 0a 0b; do for how in none unfinished; do
+for var in 0a 0b; do for how in none unfinished slots; do
   cp -r "$work/links/by-partuuid" "$work/some"
   damage "$work/some/$var" $how
-  if luks_whole "$work/some/$var"; then fail "a var with $how is whole"; fi
+  if [[ $how != slots ]] && luks_whole "$work/some/$var"; then fail "a var with $how is whole"; fi
   for order in "password recovery-key" "recovery-key password"; do
     rm -rf -- "$work/both"; mkdir "$work/both"
     read -r one two <<< "$order"
-    { cat "$work/first/$one"; echo; cat "$work/first/$one"; echo; echo wrong; cat "$work/first/$two"; echo; } > "$work/answers"
+    : > "$work/prompts"
+    first=
+    if [[ $how$one == slotspassword ]]; then first=$password one=recovery-key two=password; fi
+    { [[ -z $first ]] || echo "$first"; cat "$work/first/$one"; echo; echo wrong; cat "$work/first/$two"; echo; } > "$work/answers"
     first_boot "$work/both" "${some[@]}" > "$work/said" || fail "disk-password does not take the $order for a damaged var: $(cat "$work/said")"
     [[ ! -s $work/answers ]] || fail "disk-password does not check the second secret for a damaged var"
     cmp -s "$work/both/unlock" "$work/first/$one" && cmp -s "$work/both/password" "$work/first/password" \
       && cmp -s "$work/both/recovery-key" "$work/first/recovery-key" || fail "disk-password saved other secrets for a damaged var ($order)"
     grep -q "$var is damaged" "$work/said" || fail "disk-password does not say which var is damaged"
+    [[ -z $first ]] || grep -q "not all of SteamOS" "$work/prompts" || fail "the password alone makes a var damaged"
   done
   printf '%s\n' "$password" NO > "$work/answers"
   if first_boot "$work/stopped" "${some[@]}" > /dev/null; then fail "a damaged var is made new with one secret"; fi
   [[ ! -s $work/answers && ! -e $work/stopped/unlock ]] || fail "Stop at the second secret does not stop"
   rm -rf -- "$work/some"
 done; done
+# Both vars, each in its own way.
+cp -r "$work/links/by-partuuid" "$work/some"
+damage "$work/some/0a" none
+damage "$work/some/0b" slots
+rm -rf -- "$work/both"; mkdir "$work/both"
+printf '%s\n' "$password" "$key" "$password" > "$work/answers"
+first_boot "$work/both" "${some[@]}" > "$work/said" && [[ $(grep -c "is damaged" "$work/said") == 2 && ! -s $work/answers ]] \
+  && cmp -s "$work/both/unlock" "$work/first/recovery-key" && cmp -s "$work/both/password" "$work/first/password" \
+  || fail "two damaged vars: $(cat "$work/said")"
+rm -rf -- "$work/some"
+# A home with damaged key slots is no damaged var: nothing opens it, and nothing is made new.
+cp -r "$work/links/by-partuuid" "$work/some"
+damage "$work/some/0c" slots
+printf '%s\n' "$password" "$key" NO > "$work/answers"
+if first_boot "$work/stopped" "${some[@]}" > "$work/said"; then fail "disk-password goes on with a home that stays closed"; fi
+[[ ! -s $work/answers && ! -e $work/stopped/unlock ]] && ! grep -q "is damaged" "$work/said" || fail "a home that stays closed: $(cat "$work/said")"
+rm -rf -- "$work/some"
 # A damaged home stops it, before a question.
 cp -r "$work/links/by-partuuid" "$work/some"
 damage "$work/some/0c" none

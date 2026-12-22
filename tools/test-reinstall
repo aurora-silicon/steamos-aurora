@@ -289,6 +289,8 @@ lose_header() { # DIR PARTITION: what is in the container is still there
   : > "$1/labels/$2"
   [[ $2 != home ]] || cp "$homes/nothing" "$1/dev/home/filesystem"
 }
+# Its header can still be read, but nothing opens it any more.
+lose_slots() { sed -i 's/^\([0-9]\) .*/\1 lost/' "$1/dev/$2/luks"; } # DIR PARTITION
 recovery=ABCD-EFGH-JKLM-NPQR-STUV-WXYZ
 run() { # DIR [NAME=VALUE]...: start the first-boot system once
   local mac=${1:?} typed=secret
@@ -398,11 +400,11 @@ typed() { # NAME TYPED
     check "$1: SteamOS installed again" finishes "$mac" encrypted
   fi
 }
-# An encrypted SteamOS with a partition that lost its header.
-damaged() { # PARTITION NAME TYPED
+# An encrypted SteamOS with a partition that lost its header, or its key slots.
+damaged() { # PARTITION NAME TYPED [lose_slots]
   local mac=$work/mac-damaged-$1-${2//[^a-zA-Z]/-}
   new_mac "$mac" encrypted
-  lose_header "$mac" "$1"
+  "${4:-lose_header}" "$mac" "$1"
   noted "$mac"
   run "$mac" TYPED="$3"
   if [[ $1 == home || $3 == *STOP ]]; then
@@ -411,7 +413,8 @@ damaged() { # PARTITION NAME TYPED
     check "  before the network" is_not_in "$mac/steps" network
   else
     check "damaged $1, $2: made new, with home kept" finishes "$mac" "damaged-$1"
-    check "  after two questions, before the network" eval '[[ $(grep -x -e password -e network "$mac/steps" | xargs) == "password password network" ]]'
+    check "  after a question for each secret, before the network" \
+      [ "$(grep -x -e password -e network "$mac/steps" | xargs)" = "$(sed 's/[^ ]*/password/g' <<< "$3") network" ]
   fi
 }
 is_not_in() { ! grep -qx "$2" "$1"; }
@@ -560,7 +563,11 @@ for part in var-A var-B; do
   start damaged $part "the password, then the recovery key" "secret $recovery"
   start damaged $part "the recovery key, then the password" "$recovery secret"
   start damaged $part "only the password, then Stop" "secret secret STOP"
+  start damaged $part "key slots, the recovery key, then the password" "$recovery secret" lose_slots
+  start damaged $part "key slots, the password, the recovery key, then the password" "secret $recovery secret" lose_slots
+  start damaged $part "key slots, only the password, then Stop" "secret STOP" lose_slots
 done
+start damaged home "key slots, both secrets, then Stop" "secret $recovery STOP" lose_slots
 start damaged home "the password" secret
 start typed "a wrong password" "wrong STOP"
 start typed "no password" "STOP"
@@ -592,7 +599,7 @@ wait
 cat "$work"/result-* | tee "$work/results"
 stops=$(( 13 + 18 + 5 + 5 * 4 + 5 + 3 ))
 home_checks=$(( 2 * (2 * 2 + 2 * 6 + 1) + 4 * 6 + 6 + 2 * 2 ))
-expected=$(( 5 + home_checks + 2 * 4 + 3 * 5 + 2 + 2 * (2 * 2 + 3) + 3 + 2 * 2 * stops + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
+expected=$(( 5 + home_checks + 2 * 4 + 3 * 5 + 2 + 2 * 2 * (2 * 2 + 3) + 2 * 3 + 2 * 2 * stops + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
 passed=$(grep -c '^ok ' "$work/results" || :)
 (( passed == expected && $(wc -l < "$work/results") == expected )) \
   || { echo "test-reinstall: $passed of $expected checks passed" >&2; exit 1; }

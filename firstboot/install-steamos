@@ -172,13 +172,22 @@ open_container() {
 }
 # Installing an encrypted SteamOS again keeps its containers, with their keys.
 # Opening them writes nothing: their headers have the options they were made with.
+# Only a damaged var gets a new one. disk-password hands over the recovery key
+# if there is one, and that key opens home: a var it does not open is damaged.
+damaged() { # NAME
+  local status=0
+  luks_whole "${dev[$1]}" || return 0
+  [[ -s $keys/recovery-key ]] || return 1
+  luks_unlock "${dev[$1]}" "$(< "$keys/recovery-key")" || status=$?
+  (( status == 2 ))
+}
 new=()
 [[ -z $keys ]] || new=(var-A var-B home)
 if [[ -n $keys && -e $keys/unlock ]]; then
   new=()
   open_container home "$keys/unlock"
   for name in var-A var-B; do
-    if luks_whole "${dev[$name]}"; then
+    if ! damaged "$name"; then
       open_container "$name" "$keys/unlock"
     else
       [[ -s $keys/password && -s $keys/recovery-key ]] || fail "$name is damaged, and a new one needs the disk password and the recovery key"
