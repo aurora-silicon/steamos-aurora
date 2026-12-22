@@ -35,9 +35,19 @@ The slot's initramfs is Aurora's systemd initramfs (vendor firmware, early KMS, 
 
 The Frame build's boot pieces stay unused: its `steamos-bootconf` keeps A/B state in the Frame's boot firmware, and its `/boot/kernelsetup.sh` writes the Frame's U-Boot. The layer selects SteamOS's EFI `steamos-bootconf`, which the same image ships, and the update hook does not run `kernelsetup.sh`.
 
+### Failed starts
+
+On the Steam Deck, SteamOS's GRUB counts boot attempts with Valve's `steamenv` module, `steamos-boot.service` clears the count once `graphical.target` is reached, and `steamcl` offers the other slot when a slot keeps failing. SteamOS for ARM's GRUB has no such module and `steamcl` only reads the count, so nothing would ever fall back. The slot's own GRUB configuration (`grub-config`) counts instead, in GRUB's environment block on the slot's `efi` partition (`EFI/steamos/grubenv`): each start of the slot adds one before Linux starts, and a drop-in on `steamos-boot.service` clears it where SteamOS marks the slot booted. After three starts in a row without that, the slot's GRUB starts the other slot's GRUB, found by the partition UUID in SteamOS's partition sets, and keeps doing so until an update writes the slot again or it is chosen in the menu and starts. If the other slot is empty or used up its three starts too, the menu opens instead, with recovery in it.
+
+A start that fails must end for that to work by itself: the kernel restarts 30 s after a panic (`panic=30`), and so does the initramfs's emergency mode, which has no shell to wait for (`steamos-aurora-restart.service`). The initramfs hands over to SteamOS only with the layer merged: without it SteamOS would start with no driver for the Mac and with the Frame's services. A Mac that hangs still needs its power button; each such start counts. So does a start the user ends before the desktop or Game Mode is up.
+
+### Recovery
+
+Esc in the second after the slot's GRUB starts opens its menu: this slot, the other slot, and Recovery, which starts `aurora/firstboot.efi`, Aurora's GRUB, and with it Boot's first-boot system. `sudo steamos-aurora-recovery` in SteamOS restarts into it once, for a Mac whose keyboard doesn't work that early. The first-boot system sees that SteamOS is installed (`aurora/recovery` on the ESP, which a finished install writes) and asks before it changes anything: restart into SteamOS, or install SteamOS again, which keeps home. A reinstall first puts Aurora's GRUB back in `steamcl`'s place, so an interrupted one resumes like a first install. Installations made before this have no `aurora/recovery`, and their menu doesn't start their installer, which would not ask.
+
 ## Updates
 
-SteamOS's updater writes Valve's next root filesystem into the other slot, then runs RAUC's post-install handler. With the layer merged that handler is Aurora's (`layer/files/usr/lib/rauc/post-install.sh`): it does SteamOS's update steps with SteamOS's own tools (the other slot's partition sets and boot configuration, `holo-sync-var`, `steamos-finalize-install --no-boot-install` in the new slot) and, in place of the bootloader step, runs `slot-setup` for the new slot with the Aurora layer built for the new SteamOS build: the one the slot already has if the build is the same, otherwise Aurora's, downloaded and checked against the layer key. If any step fails, the new slot is not marked to boot and the current slot keeps booting. Valve's boot counting and rollback stay as they are.
+SteamOS's updater writes Valve's next root filesystem into the other slot, then runs RAUC's post-install handler. With the layer merged that handler is Aurora's (`layer/files/usr/lib/rauc/post-install.sh`): it does SteamOS's update steps with SteamOS's own tools (the other slot's partition sets and boot configuration, `holo-sync-var`, `steamos-finalize-install --no-boot-install` in the new slot) and, in place of the bootloader step, runs `slot-setup` for the new slot with the Aurora layer built for the new SteamOS build: the one the slot already has if the build is the same, otherwise Aurora's, downloaded and checked against the layer key. If any step fails, the new slot is not marked to boot and the current slot keeps booting. `slot-setup` also gives the new slot three starts to prove itself (below).
 
 `layer/valve-interfaces` pins the SteamOS scripts this follows; the layer build stops when a release changes one, so each change is reviewed before a layer for that release exists.
 
@@ -70,6 +80,4 @@ SteamOS for ARM is the Steam Frame's build: its Game Mode is a VR session (games
 ## Open questions
 
 - Valve's update channel: SteamOS for ARM 0.4.5 updates from the Steam Frame (`vr`) channel. Ask Valve for a generic arm64 build or channel once the proof of concept works, and for a hook in `steamos-finalize-install` for platform boot setup, which would replace the layer's post-install handler.
-- Boot counting: the Steam Deck's GRUB counts boot attempts with Valve's steamenv module; the Frame build's GRUB has no such module, so a slot that fails before SteamOS marks it booted is not yet rolled back on its own.
-- Recovery: steamcl does not offer Boot's first-boot system once SteamOS is installed.
 - Steam itself: x86 games need FEX and the x86 Mesa (`mesa-aurora-fex-guest`) in SteamOS's FEX root.

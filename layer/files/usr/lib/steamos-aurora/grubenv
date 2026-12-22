@@ -1,0 +1,19 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Write a GRUB environment block (the slot's EFI/steamos/grubenv; see
+# grub.cfg) with only the given variables. SteamOS has no grub-editenv.
+#
+# usage: grubenv FILE [NAME=VALUE]...
+set -euo pipefail
+(( $# )) || { echo "usage: grubenv FILE [NAME=VALUE]..." >&2; exit 2; }
+file=$1
+shift
+block=$'# GRUB Environment Block\n'
+for variable; do block+=$variable$'\n'; done
+# GRUB takes 1024 bytes, filled up with #.
+(( ${#block} <= 1024 )) || { echo "grubenv: more than 1024 bytes" >&2; exit 1; }
+printf -v fill '%*s' $(( 1024 - ${#block} )) ''
+printf '%s' "$block${fill// /#}" > "$file.new"
+sync -f "$file.new"
+mv -- "$file.new" "$file"
+sync -f "$file"
