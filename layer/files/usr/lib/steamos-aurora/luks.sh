@@ -108,8 +108,10 @@ keymap_load() { loadkeys -q --clearcompose -C "$1" "$2"; }
 # of them, and so does one that only a key types which not every keyboard has,
 # such as the one beside the left Shift key (86): a keymap says nothing about the
 # keyboard. A saved KEYMAP names those of them that this Mac's keyboard has.
+# With TABLES only that many of the keymap's tables count: 2 for what a key types
+# alone and with Shift.
 # Returns 1 if there are any, 2 if loadkeys refuses KEYMAP.
-# usage: keymap_lacks KEYMAP TEXT
+# usage: keymap_lacks KEYMAP TEXT [TABLES]
 keymap_lacks() {
   local LC_ALL=C.UTF-8 values value code i=-1 lacks= keys
   local -A types=()
@@ -120,8 +122,9 @@ keymap_lacks() {
   values=$(loadkeys --bkeymap --unicode "$1" 2> /dev/null | tail -c +264 | od -An -v -tu2 -w2) && [[ -n $values ]] || return 2
   keys=" $(echo {2..13} {16..27} {30..41} {43..53} 57) $(sed -n '/^# more keys: /{s///p;q}' "$1" 2> /dev/null) "
   for value in $values; do
-    i=$(( (i + 1) % 128 ))  # each table has 128 keys
-    [[ $keys == *" $i "* ]] || continue
+    i=$(( i + 1 ))  # each table has 128 keys
+    (( i < 128 * ${3:-256} )) || break
+    [[ $keys == *" $(( i % 128 )) "* ]] || continue
     case $(( value >> 8 )) in
       0 | 11) types[$(( value & 0xff ))]=1 ;;
       [1-9] | 1[0-5]) ;;

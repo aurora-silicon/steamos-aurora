@@ -172,14 +172,17 @@ for typed in "" "password" "${key%?}" "${key}A" "${key/%?/0}"; do
 done
 
 # Layouts on the console, as the first boot puts them there. macOS's: the keys
-# that differ from the US layout's; Serbian has | only beside the left Shift key,
-# which an ANSI keyboard lacks. And two like kbd's, with dead keys: a dump
-# loses the combinations of the Greek one, whose letters are not in Latin-1.
+# that differ from the US layout's. Serbian has q and w on Option, and Italian-Pro
+# has | only beside the left Shift key, which an ANSI keyboard lacks. And two like
+# kbd's, with dead keys: a dump loses the combinations of the Greek one, whose
+# letters are not in Latin-1.
 printf '%s\n' 'keymaps 0-2,4-6,8-9,12' 'keycode 13 = dead_acute' 'keycode 115 = VoidSymbol' "compose '\\'' 'r' to U+0155" "compose '\\'' 'l' to U+013a" > "$work/Slovak.map"
 printf '%s\n' 'altgr keycode 13 = dead_acute' 'altgr keycode 30 = U+03b1' "compose '\\'' U+03b1 to U+03ac" > "$work/Greek.map"
 declare -A keymaps=(
   [German]="12:df,3f,bf,2d9 21:7a,5a,3a9,2c7 26:fc,dc,2022,b0 39:f6,d6,153,152 40:e4,c4,e6,c6 44:79,59,a5,2021"
-  [Serbian]="16:459,409,71,51 43:436,416,," [Serbian-ISO]="16:459,409,71,51 43:436,416,, 86:3c,3e,7c,"
+  [Italian-Pro]="43:f9,a7,," [Italian-Pro-ISO]="43:f9,a7,, 86:3c,3e,7c,"
+  [French]="2:26,31,, 3:e9,32,, 4:22,33,, 5:27,34,, 6:28,35,, 7:a7,36,, 8:e8,37,, 9:21,38,, 10:e7,39,, 11:e0,30,,"
+  [Serbian]="16:459,409,71,51 17:45a,40a,77,57"
   [Lithuanian]="2:105,104,, 3:10d,10c,, 4:119,118,, 5:117,116,, 6:12f,12e,, 7:161,160,, 8:173,172,, 9:16b,16a,, 13:17e,17d,,"
   [Russian]="16:439,419,, 17:446,426,, 18:443,423,, 19:43a,41a,, 20:435,415,, 21:43d,41d,, 22:433,413,, 23:448,428,, 24:449,429,, 25:437,417,,
     26:445,425,, 27:44a,42a,, 30:444,424,, 31:44b,42b,, 32:432,412,, 33:430,410,, 34:43f,41f,, 35:440,420,, 36:43e,41e,, 37:43b,41b,, 38:434,414,,
@@ -219,6 +222,9 @@ for name in 86 89 99 124; do
   sed '1i # layout: Test\n# more keys: 85 '"$name" "$work/one-more" > "$work/has-it"
   lacks "$work/has-it" 'aß' '' 0
 done
+echo 'altgr keycode 16 = U+0040' | cat "$work/us" - > "$work/option"
+sed -i 's/^keycode 3 = .*/keycode 3 = U+0032 U+0022/' "$work/option"
+[[ $(keymap_lacks "$work/option" 'Aa2@' 2) == '@' && -z $(keymap_lacks "$work/option" 'Aa2@') ]] || fail "keymap_lacks counts Option where it should not, or not where it should"
 lacks "$work/refused" a "" 2
 lacks "$work/gone" a "" 2
 [[ -z $(keymap_name "$work/gone")$(keymap_name "$work/us") ]] || fail "a keymap without a name has one"
@@ -271,11 +277,11 @@ modifiers "$work/asked" || fail "disk-password: a modifier can stay pressed"
   || fail "a question does not say what was wrong: $(cat "$work/prompts")"
 mkdir "$work/none"
 if KEYMAP_BROKEN=any first_boot "$work/none" > /dev/null; then fail "a keymap that does not load back is accepted"; fi
-# A layout that can't type the recovery key: the disk password is typed with the
-# US one, here and at each start, and each question says so. The questions after
-# these have the Mac's own again.
-declare -A keys=([Russian]="0:16 0:17 1:18" [Lithuanian]="0:2 0:3 1:4")
-for name in Russian Lithuanian; do
+# A layout that can't type the recovery key, or only with Option: the disk
+# password is typed with the US one, here and at each start, and each question
+# says so. The questions after these have the Mac's own again.
+declare -A keys=([Russian]="0:16 0:17 1:18" [Lithuanian]="0:2 0:3 1:4" [Serbian]="0:16 0:17 1:16")
+for name in Russian Lithuanian Serbian; do
   console $name
   own=$(typed "$work/console" ${keys[$name]})
   mkdir "$work/$name"
@@ -286,24 +292,30 @@ for name in Russian Lithuanian; do
   cp "$work/asked" "$work/typed/$name"
   typed=$(cat "$work/$name/recovery-key")
   lacks "$work/$name/keymap" "$typed${typed,,}" "" 0
-  [[ $(grep -c "Keyboard layout: US\..*$name, can't type the recovery key" "$work/prompts") == 2 ]] || fail "with $name it asks: $(cat "$work/prompts")"
-  [[ $out == *"typed with the US keyboard layout, because $name can't"* ]] || fail "with $name it reports: $out"
+  [[ $(grep -c "Keyboard layout: US\..*$name, doesn't type the recovery key directly" "$work/prompts") == 2 ]] || fail "with $name it asks: $(cat "$work/prompts")"
+  [[ $out == *"typed with the US keyboard layout, because $name doesn't"* ]] || fail "with $name it reports: $out"
   [[ $(typed "$work/asked" ${keys[$name]}) != "$own" && $(typed "$work/console" ${keys[$name]}) == "$own" ]] || fail "disk-password leaves the console without the $name layout"
   [[ $(cd "$work/$name" && echo *) == "keymap password recovery-key" ]] || fail "disk-password leaves $(cd "$work/$name" && echo *)"
   if KEYMAP_MISSING=us first_boot "$work/none" > /dev/null; then fail "goes on with the $name layout"; fi
 done
 [[ ! -e $work/none/password && ! -e $work/none/recovery-key ]] || fail "a secret for a layout that was refused"
-# Dead keys: their combinations are saved, too. Where a dump loses them they are
-# lost before the password is typed, not only when SteamOS starts.
+# Digits with Shift are no reason to give way.
+console French
+mkdir "$work/French"
+printf '%s\n' own own yes > "$work/answers"
+first_boot "$work/French" > /dev/null || fail "disk-password with the French layout"
+[[ $(head -n 1 "$work/French/keymap") == "# layout: French" && $(typed "$work/asked" 0:3 1:3) == é2 ]] || fail "the French layout gives way"
 # Which keys the installer found is in the file, for the change of password.
-for name in Serbian Serbian-ISO; do
+for name in Italian-Pro Italian-Pro-ISO; do
   console $name
   mkdir "$work/$name"
   printf '%s\n' own own yes > "$work/answers"
   first_boot "$work/$name" > /dev/null || fail "disk-password with the $name layout"
   [[ $(typed "$work/console" 2:86) == '|' && $(head -n 1 "$work/$name/keymap") == "# layout: $name" ]] || fail "the $name layout is not on the console"
 done
-[[ $(sed -n 2p "$work/Serbian-ISO/keymap") == "# more keys: 86" ]] && ! grep -q '^# more keys' "$work/Serbian/keymap" || fail "the keys the installer found are not in the file"
+[[ $(sed -n 2p "$work/Italian-Pro-ISO/keymap") == "# more keys: 86" ]] && ! grep -q '^# more keys' "$work/Italian-Pro/keymap" || fail "the keys the installer found are not in the file"
+# Dead keys: their combinations are saved, too. Where a dump loses them they are
+# lost before the password is typed, not only when SteamOS starts.
 declare -A types=([Slovak]="ŕ'e" [Slovak-full]="'r'e")
 for name in Slovak Greek Slovak-full; do
   console ${name%-full}
@@ -708,8 +720,8 @@ refuses 'пароль' German 'пароль'
 keymap=$work/Russian/keymap
 refuses 'пароль 1' US 'пароль'
 refuses 'größe' US 'öß'
-keymap=$work/Serbian/keymap
-refuses 'pass|word <' Serbian '|'
+keymap=$work/Italian-Pro/keymap
+refuses 'pass|word <' Italian-Pro '|'
 keymap=$work/Slovak/keymap
 echo 'keycode 86 = U+00df' | sed -i '/^keycode  *86 = /d; $r /dev/stdin' "$keymap"
 refuses 'groß' Slovak 'ß'
@@ -720,7 +732,7 @@ keymap=$work/first/keymap
 [[ $(sha256sum "${containers[@]}") == "$before" ]] && all_open "$password" || fail "a refused change changed something"
 change "$password" 'new one' 'new one' > /dev/null 2>&1 || fail "the change failed"
 all_open 'new one' && none_open "$password" && all_open "$key" || fail "after the change"
-keymap=$work/Serbian-ISO/keymap
+keymap=$work/Italian-Pro-ISO/keymap
 change 'new one' 'pass|word <' 'pass|word <' > /dev/null 2>&1 && change 'pass|word <' 'new one' 'new one' > /dev/null 2>&1 || fail "a password with a key the installer found"
 keymap=$work/first/keymap
 change 'new one' "$long" "$long" > /dev/null 2>&1 && change "$long" 'new one' 'new one' > /dev/null 2>&1 || fail "a password of 512 bytes"
