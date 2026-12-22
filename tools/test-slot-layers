@@ -100,7 +100,8 @@ start() {
   unshare --mount --propagation private /bin/bash -euo pipefail -s <<START
 mount -t tmpfs tmpfs "$root"
 mkdir -p "$root"/{usr,etc,var,mnt,efi,esp,run,tmp,proc,sysroot,slots,dev/disk/by-partsets/{A,B}}
-for link in bin lib lib64 sbin; do cp -P "/\$link" "$root/"; done
+# Not every architecture has all of them.
+for link in bin lib lib64 sbin; do if [[ -L /\$link ]]; then cp -P "/\$link" "$root/"; fi; done
 for file in null zero urandom full; do : > "$root/dev/\$file"; mount --bind "/dev/\$file" "$root/dev/\$file"; done
 ln -s /proc/self/fd "$root/dev/fd"
 for part in {A,B}/{rootfs,var,efi}; do ln -s "/slots/\$part" "$root/dev/disk/by-partsets/\$part"; done
@@ -136,12 +137,14 @@ START
 }
 update="/usr/lib/rauc/post-install.sh"
 
-failed=0 checks=0
+# Every check builds on the starts before it, so the first that fails is the last.
+checks=0
 check() { # WHAT COMMAND...
   local what=$1
   shift
   checks=$(( checks + 1 ))
-  if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; failed=$(( failed + 1 )); fi
+  "$@" || { echo "FAIL  $what"; echo "test-slot-layers: check $checks failed" >&2; exit 1; }
+  echo "ok    $what"
 }
 is() { [[ -f $1 && $(< "$1") == "$2" ]]; } # FILE CONTENT
 # SLOT LAYER: the slot starts with it, and has its kernel and its signed archive.
@@ -152,7 +155,7 @@ has() {
     && [[ $(jq -r .version "$slots/$1/var/boot/steamos-aurora/layer/layer.json") == "$2" ]]
 }
 run() { start "$@" > "$work/log" 2>&1 || { cat "$work/log"; return 1; }; }
-own() { (cd "$slots/$1/var/boot" && find . -type f -print0 | sort -z | xargs -0 sha256sum) || echo "slot $1 has none"; }
+own() { (cd "$slots/$1/var/boot" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
 
 # Slot A as the first boot leaves it.
 layer 1 one
@@ -234,5 +237,4 @@ rm -r "$slots/feed"
 check "slot B: writes its own build to slot A, without a feed" run B <<< "$update"
 check "slot A: starts with layer two" has A two
 
-(( failed == 0 )) || { echo "test-slot-layers: $failed of $checks checks failed" >&2; exit 1; }
 echo "test-slot-layers: all $checks checks passed"
