@@ -1,0 +1,107 @@
+#!/usr/bin/python3
+"""Repeat a slot's start up to its partition set names, and show udev's view when one is missing.
+
+usage: try-udev BUNDLE WORK    as test-encrypted-install, whose code this runs
+"""
+import sys
+from pathlib import Path
+source = (Path(__file__).resolve().parent / 'test-encrypted-install').read_text()
+definitions, rest = source.split("\nwork.mkdir(parents=True, exist_ok=True)\n")
+exec(compile(definitions, 'test-encrypted-install', 'exec'))
+setup, rest = rest.split("\nstep('An install with encrypt=0')\n")
+exec(compile('work.mkdir(parents=True, exist_ok=True)\n' + setup, 'setup', 'exec'))
+
+print(output('bash', '-c', 'systemctl status "systemd-udevd*" --no-pager -n 0 2>&1 || :; systemctl --version | head -1'))
+make_disk(1)
+recovery, report = first_boot(choose_password, 'encrypted')
+
+with mounted(device('efi-A'), '-o', 'ro') as efi:
+    config = (efi / 'EFI/steamos/grub.cfg').read_text()
+    shutil.copy(efi / 'aurora/initramfs.img', work / 'initramfs.img')
+cmdline = re.search(r'^ *(?:if )?linux /aurora/vmlinuz (.*?)(?:; then)?$', config, re.M).group(1)
+initramfs = work / 'initramfs'
+initramfs.mkdir()
+tools = System(firstboot_root, work / 'run')
+tools.mount('--bind', str(initramfs), 'mnt')
+shutil.copy(work / 'initramfs.img', initramfs / '.image')
+tools('sh', '-c', 'cd /mnt && lsinitcpio -x .image > /dev/null && rm .image')
+tools.close()
+
+links = Path('/dev/disk/by-partsets')
+rootfs = Path(device('rootfs-A')).resolve()
+number = output('lsblk', '-dno', 'MAJ:MIN', rootfs).strip()
+nodes = {name: device(name) for name in ('var-A', 'var-B', 'home')}
+uuids = {name: part_uuid(name) for name in nodes}
+debug_log = work / 'udevd.log'
+
+
+def debug_udevd(self):
+    self.udevd = subprocess.Popen(self.command('/usr/lib/systemd/systemd-udevd', '--debug'),
+                                  stdout=debug_log.open('w'), stderr=subprocess.STDOUT)
+    for _ in range(100):
+        if (self.run_directory / 'udev/control').exists():
+            break
+        time.sleep(0.05)
+    self('udevadm', 'trigger', '--type=subsystems', '--action=add')
+    self('udevadm', 'trigger', '--type=devices', '--action=add')
+    self('udevadm', 'settle', '--timeout=60')
+
+
+def udevds():
+    return output('bash', '-c', 'for p in $(pgrep -f "systemd-udevd|udev-worker"); do echo "$p $(ps -o ppid=,lstart=,args= -p $p) root=$(readlink /proc/$p/root)"; done')
+
+
+def start(number_, prepare, debug):
+    """One start; true when self/rootfs is there."""
+    directory = new_run()
+    initrd = System(initramfs, directory, cmdline)
+    (debug_udevd if debug else System.start_udevd)(initrd)
+    events = (work / 'events').open('w+')
+    monitor = subprocess.Popen(['udevadm', 'monitor', '--kernel', '--udev', '--subsystem-match=block'], stdout=events)
+    time.sleep(0.1)
+    initrd('/usr/lib/steamos-aurora/initrd/steamos-partsets')
+    good = (links / 'self/rootfs').resolve() == rootfs
+    if not good:
+        print(f'\n===== start {number_}: no self/rootfs', flush=True)
+        for wait in (0, 1, 5):
+            time.sleep(wait)
+            print(f'after {wait} s more: {sorted(str(p.relative_to(links)) for p in links.rglob("*") if p.is_symlink())}')
+        print(udevds())
+        print((directory / f'udev/data/b{number}').read_text())
+        print(output('bash', '-c', 'ls -la --time-style=full-iso "$1"; wc -l "$1"/*', '_', directory / 'udev/rules.d'))
+        monitor.terminate(); monitor.wait()
+        events.seek(0)
+        print(events.read())
+        if debug:
+            print(output('bash', '-c', 'grep -nE "ules|eload|$1|orker|ignal|lock" "$2" | tail -n 400', '_', rootfs.name, debug_log))
+    else:
+        monitor.terminate(); monitor.wait()
+    if prepare:
+        for name, node in nodes.items():
+            run('cryptsetup', 'open', '--key-file=-', '--key-slot=0', node, f'luks-{uuids[name]}', input=recovery)
+        run('mount', links / 'self/rootfs', work / 'top') if good else None
+        run('umount', work / 'top') if good else None
+    initrd.stop_udevd()
+    initrd.close()
+    if prepare:
+        run('cryptsetup', 'luksKillSlot', '--batch-mode', '--key-file=-', nodes['home'], '1', input=recovery)
+        (work / 'new').write_text(SECOND)
+        run('cryptsetup', 'luksAddKey', '--batch-mode', '--key-file=-', '--key-slot=1', nodes['home'], work / 'new', input=recovery)
+    return good
+
+
+(work / 'top').mkdir()
+bad = 0
+for title, count, limit, prepare, debug in (('plain', 250, 240, False, False), ('containers and a new key', 40, 300, True, False),
+                                            ('debug', 200, 240, False, True)):
+    step(title)
+    begin, tried, missing = time.time(), 0, 0
+    while tried < count and missing < 3 and time.time() - begin < limit:
+        tried += 1
+        missing += not start(tried, prepare, debug)
+    bad += missing
+    print(f'{title}: {missing} of {tried} starts without self/rootfs, {(time.time() - begin) / tried:.1f} s each', flush=True)
+print(udevds())
+new_run()
+drop_disk()
+raise SystemExit(bad > 0)
