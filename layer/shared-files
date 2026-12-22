@@ -12,9 +12,16 @@ usr/share/glvnd/egl_vendor.d/50_mesa.json  usr/share/glvnd/egl_vendor.d/50_mesa.
 usr/share/guestos/fex-mesa/usr/share/glvnd/egl_vendor.d/50_mesa.json  usr/share/guestos/fex-mesa/usr/share/glvnd/egl_vendor.d/50_mesa.json  Mesa for x86, which tools/build-layer builds from its source
 usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json  usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json  gamescope, which tools/build-layer builds from its public source
 
+# The texts of public licences, which other packages have too. Only a file that
+# SteamOS keeps as a licence text can be the same.
+usr/share/licenses/steamos-aurora/*  usr/share/licenses/*  a public licence's text
+usr/share/licenses/steamos-aurora/*  usr/share/doc/*/COPYING*  a public licence's text
+usr/share/licenses/steamos-aurora/*  usr/share/doc/*/LICENSE*  a public licence's text
+usr/share/licenses/steamos-aurora/*  usr/share/automake-*/COPYING  a public licence's text
+usr/share/licenses/steamos-aurora/*  usr/lib/firmware/GPL-*  a public licence's text
+
 # Only in the compiled packages, which a pull request's cache keeps; the layer
 # leaves headers out.
 usr/include/EGL/egl*ext*.h  usr/include/EGL/egl*ext*.h  Mesa, which tools/build-layer builds from its source
 usr/include/GL/internal/dri_interface.h  usr/include/GL/internal/dri_interface.h  Mesa, which tools/build-layer builds from its source
 usr/include/gbm*.h  usr/include/gbm*.h  Mesa, which tools/build-layer builds from its source
-usr/share/licenses/lsp-plugins-lv2/COPYING  usr/share/*/COPYING  the GNU GPL's text, from lsp-plugins' source

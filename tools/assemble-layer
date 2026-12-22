@@ -14,8 +14,9 @@
 # Stops when the release changes a SteamOS file the layer is written against
 # (layer/valve-interfaces), when the layer would replace a SteamOS file not in
 # layer/overrides or layer/masked, when a unit or udev rule running Steam
-# Frame or VR code is neither masked nor reviewed (layer/kept), or when an ELF
-# file in it does not run on the release.
+# Frame or VR code is neither masked nor reviewed (layer/kept), when an ELF
+# file in it does not run on the release, or when a package has no licence text
+# or no public source (lib/licences.py).
 import fnmatch
 import hashlib
 import io
@@ -33,6 +34,7 @@ from pathlib import Path
 repo = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo / 'lib'))
 import aurora_layer  # noqa: E402
+import licences  # noqa: E402
 
 
 def fail(message):
@@ -70,7 +72,7 @@ def main():
     work = Path(tempfile.mkdtemp(dir=cache))
     tree = work / 'tree'
     repositories = {'aurora': aurora_layer.database(cache)}
-    versions = {}
+    versions, taken = {}, {}
     # The drivers and FEX rebuilt here are the ones the snapshot's kernel ships with.
     for name, commit in (('mesa-aurora', 'MESA_COMMIT'), ('fex-emu-steam', 'FEX_COMMIT')):
         version = repositories['aurora'][name]['VERSION'][0]
@@ -89,6 +91,7 @@ def main():
         if entry[0] not in versions:
             aurora_layer.package(cache, packages[name]).extractall(work / name, filter='tar')
             versions[entry[0]] = packages[name]['VERSION'][0]
+            taken[name] = source_repo, versions[entry[0]]
         origin = work / name / source
         if not origin.exists():
             fail(f'{name} has no {source}')
@@ -100,7 +103,7 @@ def main():
             shutil.copy2(origin, target, follow_symlinks=False)
 
     # Mesa (arm64 and x86), gamescope, alsa-lib and FEX from build-layer: the runtime only.
-    for built in ('mesa', 'gamescope', 'alsa-lib', 'fex', 'mesa-x86'):
+    for built in licences.BUILT:
         shutil.copytree(build / 'stage' / built / 'usr', tree / 'usr', symlinks=True, dirs_exist_ok=True)
     for development in ('usr/include', 'usr/lib/pkgconfig'):
         shutil.rmtree(tree / development, ignore_errors=True)
@@ -111,8 +114,10 @@ def main():
 
     public = subprocess.run(['openssl', 'pkey', '-in', key, '-pubout'], check=True, capture_output=True).stdout
     (tree / 'usr/lib/steamos-aurora/layer-key.pub').write_bytes(public)
-    revision = subprocess.run(['git', '-C', repo, 'rev-parse', '--short=12', 'HEAD'],
-                              check=True, capture_output=True, text=True).stdout.strip()
+    commit = subprocess.run(['git', '-C', repo, 'rev-parse', 'HEAD'],
+                            check=True, capture_output=True, text=True).stdout.strip()
+    revision = commit[:12]
+    licences.add(repo, cache, taken, work, build / 'stage', tree, commit)
     kernels = sorted(p.parent.name for p in tree.glob('usr/lib/modules/*/vmlinuz'))
     if len(kernels) != 1:
         fail(f'expected one kernel, found {kernels}')
