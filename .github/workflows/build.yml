@@ -56,6 +56,20 @@ jobs:
           sudo umount /mnt
           sudo blockdev --rereadpt "$DISK"
           lsblk -f "$DISK"
+      # Why kit/test-disk removes udev's socket: it stays when udevd ends, and
+      # "udevadm trigger --settle" then waits for nobody.
+      - name: What udevd leaves behind
+        run: |
+          sudo unshare --mount --net --pid --fork --mount-proc bash -euc '
+            mount -t tmpfs tmpfs /run; mkdir /run/udev
+            export SYSTEMD_IN_CHROOT=0
+            /usr/lib/systemd/systemd-udevd --daemon; udevadm control --exit
+            while pgrep -x systemd-udevd > /dev/null; do sleep 0.1; done
+            ls -l /run/udev
+            [[ -S /run/udev/control ]]
+            status=0; timeout 20 udevadm trigger --settle "$1" || status=$?
+            echo "udevadm trigger --settle: $status (124: it still waited after 20 seconds)"
+            [[ $status == 124 ]]' - "${DISK}2"
       - if: always()
         run: sudo dmesg | grep -iE 'usb|vudc|vhci|gadget|scsi|sd[a-z]' | tail -n 60
 
@@ -71,7 +85,12 @@ jobs:
           # This branch's: all steps pass.
           - kit: this-branch
             files: kit/test-disk kit/start kit/checks
-          # no-rule and check-only run in 51116575508.
+          # Without the rule and the check for it: the update has to fail.
+          - kit: no-rule
+            files: kit/test-disk
+          # The check has to find that the rule is missing.
+          - kit: check-only
+            files: kit/test-disk kit/checks
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
