@@ -68,7 +68,7 @@ cat > "$work/bin/dumpkeys" <<STUB
 #!/bin/bash
 printf 'keycode 15 = Tab Backtab\nkeycode 16 = +a\nstring Backtab = "\\\\033[Z"\n'; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
 STUB
-printf '#!/bin/bash\n' > "$work/bin/udevadm"
+printf '#!/bin/bash\n[[ $1 != wait ]] || echo "$*" >> "%s/waits"\n' "$work" > "$work/bin/udevadm"
 printf '#!/bin/bash\n[[ -z ${KEYMAP_REFUSED:-} ]]\n' > "$work/bin/loadkeys"
 cp "$work/bin/udevadm" "$work/bin/clear"
 chmod 755 "$work"/bin/*
@@ -255,12 +255,17 @@ names() { sed -n "s/.*$1.*SYMLINK+=\"disk.by-partsets.\([^\"]*\)\".*/\1/p" "$wor
 every="all/efi-A all/esp all/home all/rootfs-A all/var-A all/var-B other/efi other/rootfs other/var self/efi self/rootfs self/var shared/esp shared/home"
 for encrypted in 0 1; do
   (( encrypted )) && touch "$work/initrd/unlock.keymap"
+  : > "$work/waits"
+  touch "$work/links/by-partuuid"/{e0,e1,e2,r1,r2,v1,v2,h0}
   bash "$work/partsets.sh" || fail "steamos-partsets fails"
   raw=$every
   (( encrypted )) && raw="all/efi-A all/esp all/rootfs-A other/efi other/rootfs self/efi self/rootfs shared/esp"
   [[ $(names ID_PART_ENTRY_UUID) == "$raw" && $(names DM_NAME) == "$every" ]] || fail "encrypted=$encrypted names the partitions $(names ID_PART_ENTRY_UUID)"
+  # It waits for exactly the names that a partition gets.
+  [[ $(sed -n '$s/^wait --timeout=2 //p' "$work/waits" | tr ' ' '\n' | sed 's|.*/by-partsets/||' | sort | xargs) == "$raw" ]] \
+    || fail "encrypted=$encrypted waits for $(tail -n 1 "$work/waits")"
 done
-rm -rf -- "$work/links/by-partuuid/$efi"
+rm -rf -- "$work/links/by-partuuid/$efi" "$work/links/by-partuuid"/{e0,e1,e2,r1,r2,v1,v2,h0}
 
 # The initramfs, in slot A and in slot B. No secret stays in a variable.
 printf 'esp 0e\nhome 0c\n' > "$work/partsets/shared"

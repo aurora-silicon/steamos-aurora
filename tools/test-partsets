@@ -1,0 +1,94 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run steamos-partsets against a udev that drops the first reloads, as udev 257
+# does now and then, and check that every partition gets its names or the log
+# says which are missing. The disk and udev are stand-ins.
+#
+# usage: test-partsets [SCRIPT]    needs no root, disk or network
+set -euo pipefail
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+script=$(realpath "${1:-$repo/layer/files/usr/lib/steamos-aurora/initrd/steamos-partsets}")
+if [[ ${2:-} != inside ]]; then
+  map=()
+  (( EUID == 0 )) || map=(--user --map-root-user)
+  exec unshare "${map[@]}" --mount --propagation private "$0" "$script" inside
+fi
+work=$(mktemp -d)
+mount -t tmpfs tmpfs "$work"
+trap 'umount --lazy "$work"; rmdir "$work"' EXIT
+mkdir "$work/stand-ins"
+stand_in() { { echo "#!/bin/bash"; cat; } > "$work/stand-ins/$1"; chmod +x "$work/stand-ins/$1"; } # NAME
+stand_in mount <<< 'ln -s /efi/SteamOS "${@: -1}/SteamOS"'
+stand_in umount <<< ''
+# udevd reads the rules at a reload, unless it is one of the first /drop, and
+# a trigger names the partitions with the rules it has read.
+stand_in udevadm <<'SH'
+case $1 in
+  wait)
+    [[ $2 == --timeout=* ]] || echo "no limit" >> /unlimited
+    shift 2; for device; do [[ -e $device ]] || exit 1; done ;;
+  control)
+    [[ $* == *--timeout=* ]] || echo "no limit" >> /unlimited
+    drop=$(< /drop)
+    if (( drop )); then echo $(( drop - 1 )) > /drop; else cat /run/udev/rules.d/*.rules > /read; fi ;;
+  trigger)
+    [[ $* != *--settle* ]] || echo "no limit" >> /unlimited
+    echo >> /triggers
+    rule='UUID}=="([^"]*)".*SYMLINK\+="([^"]*)"'
+    while read -r line; do
+      [[ $line =~ $rule && -e /dev/disk/by-partuuid/${BASH_REMATCH[1]} ]] || continue
+      mkdir -p "/dev/${BASH_REMATCH[2]%/*}"
+      ln -sf "/dev/disk/by-partuuid/${BASH_REMATCH[1]}" "/dev/${BASH_REMATCH[2]}"
+    done < /read ;;
+esac
+SH
+
+failed=0
+check() { # WHAT CONDITION...
+  local what=$1; shift
+  if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; failed=1; fi
+}
+uuid() { printf '00000000-0000-0000-0000-%012d' "$1"; }
+count=0
+start() { # DROPPED-RELOADS PARTITION...
+  local name number
+  root=$work/start-$(( ++count ))
+  mkdir -p "$root"/{usr,stand-ins,dev/disk/by-partuuid,run,proc,efi/SteamOS/partsets}
+  mount --bind /usr "$root/usr"
+  mount --bind "$work/stand-ins" "$root/stand-ins"
+  for name in lib lib64; do [[ ! -e /$name ]] || ln -s "usr/$name" "$root/$name"; done
+  ln -s usr/bin "$root/bin"
+  install -m 755 "$script" "$root/steamos-partsets"
+  echo "$1" > "$root/drop"; shift
+  : > "$root/read"
+  echo "ro steamos.efi=PARTUUID=$(uuid 1)" > "$root/proc/cmdline"
+  for number; do : > "$root/dev/disk/by-partuuid/$(uuid "$number")"; done
+  printf '%s\n' "efi $(uuid 1)" "rootfs $(uuid 2)" "var $(uuid 3)" > "$root/efi/SteamOS/partsets/self"
+  printf '%s\n' "efi $(uuid 4)" "rootfs $(uuid 5)" "var $(uuid 6)" > "$root/efi/SteamOS/partsets/other"
+  printf '%s\n' "home $(uuid 7)" > "$root/efi/SteamOS/partsets/shared"
+  status=0
+  chroot "$root" /usr/bin/env -i PATH=/stand-ins:/usr/bin /steamos-partsets > "$root/log" 2>&1 || status=$?
+  tries=$(wc -l < "$root/triggers")
+  limited=1
+  [[ ! -e $root/unlimited ]] || limited=0
+  names=0
+  [[ ! -d $root/dev/disk/by-partsets ]] || names=$(find "$root/dev/disk/by-partsets" -type l | wc -l)
+}
+
+start 0 {1..7}
+check "every partition has its name after one trigger" test "$status $tries $names" = "0 1 7"
+check "and it is the right one" test "$(readlink "$root/dev/disk/by-partsets/self/rootfs")" = "/dev/disk/by-partuuid/$(uuid 2)"
+check "and the log is empty" test ! -s "$root/log"
+start 1 {1..7}
+check "a dropped reload is sent again" test "$status $tries $names" = "0 2 7"
+check "and the log names what was missing" grep -q "try 1: .*/dev/disk/by-partsets/self/rootfs" "$root/log"
+start 1000 {1..7}
+check "a udev that never reads the rules fails the unit" test "$status $tries $names" = "1 6 0"
+check "and no wait is without a limit" test "$limited" = 1
+check "and the log says so" grep -q "^steamos-partsets: gave up" "$root/log"
+start 0 1 2 3 4 6 7
+check "the other slot may lack a partition" test "$status $tries $names" = "0 1 6"
+start 0 1 2 4 5 6 7
+check "this slot may not" test "$status $names" = "1 6"
+check "and the log names it" grep -q "try 6: udev has not made /dev/disk/by-partsets/self/var$" "$root/log"
+exit "$failed"
