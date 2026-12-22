@@ -4,8 +4,8 @@
 # link (USB Ethernet) through systemd-networkd at once, otherwise Wi-Fi
 # through iwd: a network macOS saved, if the owner chose to bring those along
 # (macos_wireless=1 in the Aurora installer's omarchy/install.conf), or one
-# chosen from a menu with the arrow keys. Only a passphrase is typed, with the
-# keyboard layout firstboot set.
+# chosen from a menu with the arrow keys. Only a password and a hidden
+# network's name are typed, with the keyboard layout firstboot set or the US one.
 #
 # usage: network [ESP_MOUNT]
 set -uo pipefail
@@ -64,6 +64,56 @@ if [[ -n $esp ]] && grep -qx 'macos_wireless=1' "$esp/omarchy/install.conf"; the
   fi
 fi
 
+# iwd takes every printable ASCII character in a password, and no other. Some of
+# macOS's layouts have no key for a few of them: the question names those, and
+# offers the US layout. One that lacks some of a to z and 2 to 9, such as Russian,
+# or has them only on Option, such as Serbian, gives way to it at once, as for the
+# disk password. console.map is what the Mac's keys type. Linux's own layouts,
+# loaded by name or chosen from the menu, have no such file. They have a key for
+# every character, but nothing here says whether this keyboard has that key.
+keyboard=/run/steamos-aurora/keyboard
+layout=$(< "$keyboard/name")
+missing= us=0 only_us=0
+if [[ -e $keyboard/console.map ]]; then
+  keys=$(< "$keyboard/console.map")
+  direct=$(grep -E '^(plain|shift) keycode' "$keyboard/console.map")
+  for i in {32..126}; do
+    printf -v code 'U+%04x' "$i"
+    printf -v char '%b' "\\x${code: -2}"
+    [[ $keys == *"$code"* ]] || missing+=$char
+    [[ $char != [a-z2-9] || $direct == *"$code"* ]] || us=1
+  done
+fi
+[[ $missing != *[a-z2-9]* ]] || only_us=1
+offer_us=$us
+
+# Ask for a network's KIND, name or password, and leave it in typed. The question
+# names the layout it is typed with. The Mac's own, which keyboard-setup loaded
+# over the US one, is back after it.
+ask_typed() { # KIND TITLE OPTION...
+  local kind=$1 title=$2 note size other status
+  shift 2
+  [[ $kind == name ]] || (( ! only_us )) || us=1
+  while :; do
+    (( ! us )) || loadkeys -q -C /dev/tty us > /dev/null 2>&1 || us=0
+    note="Keyboard layout: $layout" size=(10 60) other=()
+    if (( us )); then
+      note="Keyboard layout: US. Type with US keys here, not with those of the Mac's own layout, $layout." size=(0 0)
+      [[ $kind == password ]] && (( only_us )) || other=(--extra-button --extra-label "Mac's layout")
+    elif [[ -n $missing ]] || (( offer_us )); then
+      other=(--extra-button --extra-label "US layout")
+      if [[ -n $missing ]] && (( ! only_us )); then
+        note+=". It has no key for: ${missing//?/& }\nIf the $kind has one of these, choose US layout and type with US keys." size=(0 0)
+      fi
+    fi
+    typed=$(ask --title "$title" "${other[@]}" "$@" "${kind^}\n\n$note" "${size[@]}")
+    status=$?
+    (( ! us )) || loadkeys -q -u -C /dev/tty "$keyboard/console.map" > /dev/null 2>&1
+    (( status == 3 )) || return "$status"  # 3: the button for the other layout
+    us=$(( ! us ))
+  done
+}
+
 settle
 while :; do
   # Networks strongest first, as iwd orders them: name, security, signal.
@@ -107,7 +157,8 @@ while :; do
       settle
       continue ;;
     hidden)
-      name=$(ask --title "Hidden network" --inputbox "Network name" 8 60) || continue
+      ask_typed name "Hidden network" --inputbox || continue
+      name=$typed
       [[ -n $name ]] || continue
       type=psk connect=connect-hidden ;;
     *)
@@ -122,9 +173,9 @@ while :; do
   # always gets one from the menu.
   credentials=()
   if [[ $type == psk ]]; then
-    passphrase=$(ask --title "$name" --insecure --passwordbox "Password" 8 60) || continue
-    [[ -n $passphrase ]] || continue
-    credentials=(--passphrase "$passphrase")
+    ask_typed password "$name" --insecure --passwordbox || continue
+    [[ -n $typed ]] || continue
+    credentials=(--passphrase "$typed")
   fi
   dialog --backtitle "Install SteamOS" --infobox "Connecting to $name…" 3 60 > /dev/tty
   if ! iwctl "${credentials[@]}" station "$device" "$connect" "$name" > /dev/null 2>&1 < /dev/null; then
