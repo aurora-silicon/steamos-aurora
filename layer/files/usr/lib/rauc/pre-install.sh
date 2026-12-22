@@ -34,7 +34,9 @@ timers=/run/rauc/active-timers
 : > "$timers"
 refuse() { # REASON: with the timers it stopped running again
   local timer
-  while read -r timer; do systemctl start "$timer" || :; done < "$timers"
+  while read -r timer; do
+    systemctl start "$timer" || log "warning: $timer does not start again"
+  done < "$timers"
   rm -rf -- "$timers" /run/steamos-aurora/update-layer
   log "$1; the other slot stays as it is"
   exit 1
@@ -45,16 +47,21 @@ while read -r timer _; do
   echo "$timer" >> "$timers"
 done < <(systemctl list-units --full --no-legend --type=timer --state=active)
 
+booted=$(steamos-bootconf this-image) || refuse "SteamOS does not say which slot is booted"
+case $booted in
+  A) other=B ;;
+  B) other=A ;;
+  *) refuse "the booted slot is '$booted', not A or B" ;;
+esac
+# RAUC doesn't write to a mounted slot either, but it looks only after this
+# handler, when the slot's starts are gone.
+rootfs=$(realpath -e "/dev/disk/by-partsets/$other/rootfs") || refuse "slot $other has no root file system"
+! mounted=$(findmnt --noheadings --output TARGET --source "$rootfs") || refuse "slot $other is mounted on ${mounted//$'\n'/ and }"
+
 # GRUB starts a slot by itself only if it has starts left (grub-config).
 # post-install.sh gives them back when the slot is complete.
 take_starts() {
-  local booted other efi status=0
-  booted=$(steamos-bootconf this-image) || return
-  case $booted in
-    A) other=B ;;
-    B) other=A ;;
-    *) log "the booted slot is '$booted', not A or B"; return 1 ;;
-  esac
+  local efi status=0
   efi=$(mktemp -d /run/steamos-aurora-efi.XXXXXX) || return
   if mount "/dev/disk/by-partsets/$other/efi" "$efi"; then
     # Before SteamOS's first update slot B has nothing to start.
