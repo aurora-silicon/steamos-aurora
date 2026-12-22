@@ -22,7 +22,7 @@ It checks what CI cannot: Aurora's kernel and drivers with this layer, Game Mode
 | 16 or 18 GB | the install, then SteamOS in slot A; the update needs a USB drive |
 | 8 GB | only with a USB drive |
 
-The RAM disk is compressed and may take at most 60% of the memory. With `kit.disk=usb:SERIAL` the test disk is that USB drive, which must be empty and at least 48 GB; all of the test then runs on any Mac, and a second start of the kit goes on with the installation that is on it.
+The RAM disk is compressed and may take at most 60% of the memory. SteamOS's root filesystem takes about 3.9 GiB of it for each slot, Boot and the layer about 1 GiB. An 18 GB Mac may hold both slots, just: `kit.stages=all` tries. With `kit.disk=usb:SERIAL` the test disk is that USB drive, which must be empty and at least 48 GB; all of the test then runs on any Mac, and a second start of the kit goes on with the installation that is on it.
 
 The Mac needs a wired network, built in or a USB adapter, for the 4.5 GB from Valve. Wi-Fi works too, but someone has to choose the network at the Mac (type the password as on a Belgian keyboard, the layout this test sets), and needs the Mac's own Wi-Fi firmware, which is normally on its disk; see below.
 
@@ -38,6 +38,7 @@ Start it from another computer through the m1n1 or aura proxy, over USB: the ker
 | `kit.disk=usb:SERIAL` | use this USB drive instead of RAM (`lsblk -o NAME,SERIAL`) |
 | `kit.mirror=http://ADDRESS:PORT` | get SteamOS from a `tools/valve-mirror` on the network; its signature is checked all the same |
 | `kit.stages=install` | end after the first checks in slot A |
+| `kit.stages=all` | update into slot B as well, whatever the memory |
 | `kit.hold=MINUTES` | after the first checks, leave Game Mode to a person for so long |
 | `kit.wait=SECONDS` | how long the summary stays on the screen (600) |
 

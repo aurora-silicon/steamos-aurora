@@ -22,11 +22,13 @@ swapoff -a 2> /dev/null
 
 # Each start of the plan: what the disk must start, and its task there
 # (kit/checks). With too little memory for a second slot, the test ends after
-# the first; a USB drive has room for both.
+# the first, unless kit.stages=all; a USB drive has room for both.
 step=$(cat /kit/step 2> /dev/null || echo 0)
 if [[ ! -e /kit/plan ]]; then
   printf '%s\n' 'firstboot install' 'A checks' > /kit/plan
-  if [[ $(argument stages) != install ]] && { [[ $(< /kit/disk) == usb* ]] || (( $(< /kit/memory) >= 22 * 1024 ** 3 )); }; then
+  stages=$(argument stages)
+  if [[ -z $stages && $(< /kit/disk) != usb* ]] && (( $(< /kit/memory) < 22 * 1024 ** 3 )); then stages=install; fi
+  if [[ $stages != install ]]; then
     printf '%s\n' 'A update' 'B checks-and-back' 'A checks' >> /kit/plan
   fi
 fi
