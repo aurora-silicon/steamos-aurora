@@ -29,7 +29,7 @@ work=$(mktemp -d)
 mount -t tmpfs tmpfs "$work"
 trap 'umount --lazy "$work"; rmdir "$work"' EXIT
 slots=$work/slots stand_ins=$work/stand-ins/usr valve=$work/valve/usr root=$work/root
-mkdir -p "$slots"/{A,B}/{rootfs/{usr/lib,etc,run,var,proc},var,efi} "$slots"/{esp,feed,bundle} "$root" "$stand_ins"/{bin,lib/test} "$valve"/lib/{steamos,rauc}
+mkdir -p "$slots"/{A,B}/{rootfs/{usr/lib,etc,run,var,proc},var,efi} "$slots"/{esp/aurora,feed,bundle} "$root" "$stand_ins"/{bin,lib/test} "$valve"/lib/{steamos,rauc}
 
 for file in steamos/holo-sync-var steamos/holo-post-update-shutdown rauc/atomic-update-keep.conf; do
   cp "$rootfs/usr/lib/$file" "$valve/lib/$file"
@@ -235,7 +235,7 @@ tree=$work/first
 mkdir "$tree"
 mount -t tmpfs tmpfs /run
 zstd -dc "$slots/feed/1/layer.tar.zst" | tar -x -C "$tree"
-PATH=$stand_ins/bin:$PATH "$tree/usr/lib/steamos-aurora/slot-setup" "$slots/feed/1" "$slots/A/rootfs" "$var" "$slots/A/efi" > /dev/null
+PATH=$stand_ins/bin:$PATH "$tree/usr/lib/steamos-aurora/slot-setup" "$slots/feed/1" "$slots/A/rootfs" "$var" "$slots/A/efi" "$slots/esp" > /dev/null
 check "slot A, installed: starts with layer one" has A one
 
 # The first update, which stops when slot B has just got its GRUB: the write

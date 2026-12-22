@@ -5,7 +5,7 @@
 # slot's own SteamOS tools, and write them to the slot's efi partition, where
 # SteamOS's chainloader (steamcl) starts \EFI\steamos\grubaa64.efi.
 #
-# usage: slot-setup LAYER_DIR ROOTFS VAR EFI [TRIES]
+# usage: slot-setup LAYER_DIR ROOTFS VAR EFI ESP [TRIES]
 #        slot-setup --check LAYER_DIR BUILD   only whether it takes the layer
 #                                             for that SteamOS build
 #   LAYER_DIR  layer.json, layer.json.sig and the archive it names
@@ -14,6 +14,8 @@
 #   VAR        the slot's var partition, mounted read-write
 #   EFI        the slot's efi partition, mounted read-write; its
 #              SteamOS/partsets/self names this slot's partitions
+#   ESP        the ESP, mounted: aurora/steamos-cmdline on it, if it is there,
+#              adds kernel arguments to every slot
 #   TRIES      failed starts the slot begins with (grub-config), none if left
 #              out. With 3 the other slot's GRUB does not fall back to it: the
 #              update hook clears that when the slot is complete
@@ -25,8 +27,8 @@ set -euo pipefail
 fail() { echo "slot-setup: $*" >&2; exit 1; }
 case $#:${1:-} in
   3:--check) layer=$2 build=$3 ;;
-  [45]:*) layer=$1 rootfs=$2 var=$3 efi=$4 tries=${5:-} build=$(. "$2/usr/lib/os-release" && echo "$BUILD_ID") ;;
-  *) fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI [TRIES]" ;;
+  [56]:*) layer=$1 rootfs=$2 var=$3 efi=$4 esp=$5 tries=${6:-} build=$(. "$2/usr/lib/os-release" && echo "$BUILD_ID") ;;
+  *) fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI ESP [TRIES]" ;;
 esac
 here=$(dirname "$(readlink -f "$0")")
 key=$here/layer-key.pub
@@ -129,6 +131,27 @@ done
 cmdline="root=/dev/disk/by-partsets/self/rootfs rootfstype=btrfs ro steamos.efi=PARTUUID=$efi_uuid"
 # A kernel that panics restarts, so that GRUB can count it (grub-config).
 cmdline+=" ${GRUB_CMDLINE_LINUX} ${GRUB_CMDLINE_LINUX_DEFAULT} loglevel=3 panic=30"
+
+# This Mac's own arguments, last: one line in aurora/steamos-cmdline on the ESP.
+# A Mac may depend on them, to stay silent for example. So a file that cannot be
+# read, is not understood or has almost that name stops this: the slot is never
+# set up without them. The line ends up in GRUB's configuration, so only
+# characters that mean nothing to GRUB may be in it.
+names=$(ls -A -- "$esp/aurora") || fail "cannot read aurora on the ESP ($esp)"
+while IFS= read -r name; do
+  [[ ${name,,} == steamos-cmdline* ]] || continue
+  file="aurora/$name on the ESP"
+  [[ ${name,,} == steamos-cmdline ]] || fail "$file: is this meant to be aurora/steamos-cmdline? Rename or remove it"
+  own=$(tr '\0' '?' < "$esp/aurora/$name") || fail "cannot read $file"
+  own=${own%$'\r'}
+  [[ $own == *[![:space:]]* ]] || fail "$file is empty. Remove it if this Mac needs no arguments of its own"
+  [[ $own != *$'\n'* ]] || fail "$file has more than one line"
+  ! LC_ALL=C grep -q '[^A-Za-z0-9._=:,/@ -]' <<< "$own" \
+    || fail "$file may contain only letters, digits, spaces and . _ = : , / @ -"
+  cmdline+=" $own"
+done <<< "$names"
+# The kernel cuts off what is longer than 2047, and GRUB puts BOOT_IMAGE= first.
+(( ${#cmdline} <= 2000 )) || fail "the kernel's arguments are ${#cmdline} characters long, with this Mac's own; 2000 fit"
 
 # The efi partition: new files first, then renamed into place.
 mkdir -p "$efi/aurora" "$efi/EFI/steamos"

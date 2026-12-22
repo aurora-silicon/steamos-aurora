@@ -37,6 +37,8 @@ m1n1, U-Boot and the ESP are Aurora's, as for every Aurora system. From there it
 
 The slot's initramfs is Aurora's systemd initramfs (vendor firmware, early KMS, the Apple storage and display chain), built by the slot's own mkinitcpio, with SteamOS's boot steps as systemd units in place of SteamOS's busybox hooks: name the partitions by partition set from `steamos.efi=PARTUUID=` (as `partsets` does), mount the slot's `var` and the `/etc` overlay on it (as `etc_overlay` does), and merge the Aurora layer into `/usr` (below). The kernel command line is SteamOS's root and partition set plus Aurora's own arguments, from the same GRUB snippets Aurora's other systems use.
 
+A Mac's own kernel arguments go into `aurora/steamos-cmdline` on the ESP, which macOS can write before the first boot, like `aurora/steamos-mirror`: one line of letters, digits, spaces and `. _ = : , / @ -`. `slot-setup` puts them after Aurora's in every slot it sets up, at the first boot and at each update. An update is the work of the layer that is running: one from before this file ignores it, and the new slot starts without the arguments. If the file cannot be read or is not such a line, the installation or the update stops and says why: a Mac may need these arguments to stay silent. A slot that is set up keeps its arguments. To take them out, remove the file, and delete them from the `linux` line in `/efi/EFI/steamos/grub.cfg` as well.
+
 The Frame build's boot pieces stay unused: its `steamos-bootconf` keeps A/B state in the Frame's boot firmware, and its `/boot/kernelsetup.sh` writes the Frame's U-Boot. The layer selects SteamOS's EFI `steamos-bootconf`, which the same image ships, and the update hook does not run `kernelsetup.sh`.
 
 ### Failed starts
@@ -76,7 +78,24 @@ A systemd system extension (`/var/boot/steamos-aurora/extension` in each slot, s
 - gamescope from the commit SteamOS's own gamescope is built from, with `layer/patches/gamescope/` and without OpenVR: its DRM backend otherwise scans out on the GPU's own node, which on a Mac has no display (the display controller is a separate DRM device);
 - the SteamOS integration in `layer/files`.
 
-The layer replaces no SteamOS file except those `layer/overrides` lists (Mesa's drivers, gamescope, the update handlers, the EFI `steamos-bootconf`) and `layer/masked`, and every ELF file in it must run on the release. Audio is Aurora's for the headphone jack and microphones: aurora-audio's WirePlumber and microphone configuration, Aurora's UCM profiles, and alsa-lib 1.2.16.1 built against SteamOS, which reads them (UCM syntax 7; SteamOS has 1.2.11). The speakers stay off (`60-steamos-aurora-speakers-off.conf`, no node for any Mac's speaker or sense PCM) until speakerguardd v2 and the PipeWire it needs are in the layer.
+The layer replaces no SteamOS file except those `layer/overrides` lists (Mesa's drivers, gamescope, PipeWire, the update handlers, the EFI `steamos-bootconf`) and `layer/masked`, and every ELF file in it must run on the release. Audio is Aurora's for the headphone jack and microphones: aurora-audio's WirePlumber and microphone configuration, Aurora's UCM profiles, and alsa-lib 1.2.16.1 built against SteamOS, which reads them (UCM syntax 7; SteamOS has 1.2.11).
+
+### Built-in speakers
+
+Wrong limits can damage a Mac's speakers. They exist for SteamOS only behind speakerguardd v2, the speaker protection of Aurora's other systems, and only with this Mac's own limits:
+
+- **No other path.** `60-steamos-aurora-speakers-off.conf` keeps WirePlumber from creating a node for any Mac's speaker or sense PCM. speakerguardd's nodes come from a PipeWire graph made for this boot in `/run/speakerguardd-graph`, after its silent self-check has passed for this Mac, kernel and tuning.
+- **This Mac's limits.** `aurora-speaker-upgrade.service` reads the Mac's speaker tuning from Apple's restore image, about 26 MB of it, at the first boot with a network and keeps it in `/var/lib/aurora-speaker-upgrade`. It turns the speakers on by itself only where protected playback on that speaker is on record. On other Macs `sudo aurora-speaker-upgrade` does, if the self-check passes.
+- **No protection, no speakers.** `steamos-aurora-speakers-off.service` looks after every start of `speakerguardd-v2.service`, also one that a condition or a failed dependency ended before it began, and at every end of it: a crash, a clean exit, `systemctl stop`, a restart for another user that speakerguardd's own check refuses. `steamos-aurora-speakers-end.service` sees the end also when the supervisor's unit was masked or changed while it ran. It also looks each time the speakers were linked or dropped, and when an upgrade ends, also one started by hand and killed (`steamos-aurora-speakers-off.path`). The speakers stay only if systemd reports the supervisor as running. An upgrade that has yet to start it gets five minutes. The speakers go when the supervisor was stopped or refused, has failed for good, has crashed five times in two minutes, is still not ready after two minutes, or when systemd gives no answer, and also when the service itself is killed or runs out of time. It first blocks and stops everything that links the speakers, the self-check of an interrupted start included, then removes them and watches for five seconds that they stay away. If they come back, or any of this cannot be done or seen, it deletes the graph's files, kills PipeWire, which starts again without speakers, and is left as failed. Then nothing links them before the next start of the Mac.
+- **What PipeWire may still have counts**, not which files are there. When provisioning or the self-check fails, speakerguardd deletes the graph's files and does not restart PipeWire, which keeps the speakers. So speakerguardd's units set `/run/steamos-aurora-speakers-linked` before they link the speakers, and do not link them if that fails. Only a removal that went through takes the mark away.
+- **Asleep.** Only for a sleep, and at the shutdown, may the supervisor end and the speakers stay listed: speakerguardd unlinks them, stops the supervisor itself and starts it again after the sleep. That start is looked at like every other, and so is a sleep that ends without one. Whenever speakerguardd does not hold the speakers, the kernel keeps them at its own limit.
+- **Updates.** SteamOS's updater carries `/var` to the other slot, but only listed files of `/etc`. `/etc/atomic-update.conf.d/steamos-aurora.conf` lists speakerguardd's. The self-check runs again on the new kernel.
+
+The speaker graph needs Aurora's PipeWire, so its library, modules and graph plugins (1.6.12) replace SteamOS's (1.6.8). SteamOS's PipeWire programs, settings, Bluetooth codecs and JACK stay.
+
+To keep the speakers off, stop both services with `sudo systemctl stop speakerguardd-v2.service aurora-speaker-upgrade.service`, then mask them with `sudo systemctl mask` and the same two names, then restart the Mac. A mask alone does not stop a service that runs, and `systemctl disable` changes nothing: the layer's own links start them.
+
+`tools/test-speaker-guard` and `tools/test-speaker-rule` check all of this without a Mac. [speaker-test.md](speaker-test.md) is the test on a Mac without a sound; muting the speakers is not enough for that.
 
 ## Game Mode on a Mac
 
@@ -87,12 +106,12 @@ SteamOS for ARM is the Steam Frame's build: its Game Mode is a VR session (games
 
 The keyboard's backlight follows the room's light (`aurora-kbd-light`, as on Aurora's other systems). Game Mode has no desktop to handle keyboard backlight keys, so `steamos-aurora/keyboard-light-keys` binds them through gamescope's action binding protocol: a keyboard's own, and Shift with the screen brightness keys, since a MacBook's built-in keyboard has none. `80-steamos-aurora-backlight.rules` lets SteamOS's user set both backlights, as SteamOS does for the Frame's panel.
 
-`tools/assemble-layer` stops when a release has a unit or udev rule running Frame or VR code (`layer/frame-patterns`) that is neither masked nor reviewed in `layer/kept`, so a new Frame service in a later release is decided on, not run.
+`tools/assemble-layer` stops when a release has a unit or udev rule running Frame or VR code (`layer/frame-patterns`) that is neither masked nor reviewed in `layer/kept`, so a new Frame service in a later release is decided on, not run. It also stops when a unit that is meant to start has no link in the layer: nothing enables units on the Mac. Meant to start is what a unit's `[Install]` section says, or a link in the package it comes from.
 
 ## Rules this design keeps
 
 - One kernel tree and one command line for every Mac: Aurora's, from its packages, as on Aurora's other systems.
-- Safety values come from the machine: speakers stay muted unless speakerguardd v2 has the machine's limits.
+- Safety values come from the machine: there are no speakers unless speakerguardd v2 runs with the machine's own limits.
 - No Valve software in any Aurora artifact or repository. Valve's public CA certificate is pinned as a trust anchor only.
 
 ## Open questions

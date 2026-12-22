@@ -34,6 +34,12 @@
 /usr/share/alsa/ctl/*
 /usr/share/alsa/pcm/*
 /usr/share/alsa/ucm2/*
+# Aurora's PipeWire 1.6.12 for the built-in speakers (layer/packages), in
+# place of SteamOS's 1.6.8.
+/usr/lib/libpipewire-0.3.so.0
+/usr/lib/pipewire-0.3/*
+/usr/lib/spa-0.2/*
+/usr/share/licenses/libpipewire/*
 # Desktop Mode: Plasma on the Mac's screen, as plasma-workspace's own session
 # starts it, in place of the Steam Frame's (Plasma inside its VR session,
 # from deckard-steamvr-session).

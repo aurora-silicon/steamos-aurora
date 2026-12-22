@@ -23,6 +23,35 @@ env:
   # head until it merges).
   INSTALLER_COMMIT: 5b2e638a82e273b152b80b51a3b9efdef09dc69a
 jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Shell scripts
+        run: |
+          pipx install shellcheck-py==0.11.0.1 > /dev/null
+          .github/scripts/check-shell
+      - name: Python scripts
+        run: |
+          git grep -lE '^#!/usr/bin/(env )?python3' | while read -r script; do
+            python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$script"
+          done
+      - name: Steam's default compatibility tool
+        run: tools/test-steam-compat-default
+      - name: The Mac's own kernel arguments in each slot
+        run: tools/test-slot-arguments
+      - name: The partitions' names in the initramfs
+        # As root: Ubuntu lets no other user mount in a namespace of its own.
+        run: sudo tools/test-partsets
+      # The guard's part that needs no container.
+      - name: No speakers without their protection
+        run: |
+          tools/test-speaker-rule
+          tools/test-speaker-guard
+
   image:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120

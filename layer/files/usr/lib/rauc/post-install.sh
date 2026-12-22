@@ -84,7 +84,7 @@ cp "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img.caibx" /mnt/var/lib/steamos-atomupd/root
 build=$(. /mnt/usr/lib/os-release && echo "$BUILD_ID")
 layer=$("$here/fetch-layer" "$build") || fail "the update stays unfinished"
 # No starts yet, as pre-install.sh left it: the slot isn't complete.
-"$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi" 3
+"$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi" /esp 3
 umount /mnt/var /mnt "$work/efi"
 
 # SteamOS's migrations in the new slot, without its bootloader step.
