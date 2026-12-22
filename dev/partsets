@@ -20,11 +20,14 @@ missing=() number=0
       [[ $rule =~ ID_PART_ENTRY_UUID\}==\"([^\"]+)\".*SYMLINK\+=\"disk/by-partsets/([^\"]+)\" ]] || { echo "not understood: $rule"; continue; }
       partition=/dev/disk/by-partuuid/${BASH_REMATCH[1]} link=${BASH_REMATCH[2]}
       number=$(( number + 1 ))
-      if [[ /dev/disk/by-partsets/$link -ef $partition ]]; then echo "ok      $link"; continue; fi
+      # /dev keeps the links of the kit's start before; udev knows only its own.
+      known=" $(udevadm info -q symlink "$partition") "
+      if [[ $known == *" disk/by-partsets/$link "* && /dev/disk/by-partsets/$link -ef $partition ]]; then echo "ok      $link"; continue; fi
       missing+=("$link")
       if [[ ! -e $partition ]]; then why="its partition is not there either"
-      elif [[ -e /dev/disk/by-partsets/$link ]]; then why="it is another partition's"
-      else why="its partition is there"; fi
+      elif [[ ! -e /dev/disk/by-partsets/$link ]]; then why="its partition is there"
+      elif [[ /dev/disk/by-partsets/$link -ef $partition ]]; then why="it is an earlier start's, udev did not make it in this one"
+      else why="it is another partition's"; fi
       echo "MISSING $link: $why (${partition##*/})"
       if [[ -e $partition ]]; then udevadm info "$partition"; fi
     done < "$rules"
