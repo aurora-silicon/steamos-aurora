@@ -1,0 +1,80 @@
+#!/bin/bash
+# Replace Root on a loop disk again and again with install-steamos's own
+# commands while udev probes the disk, and check that the kernel's partitions
+# match the new table each time.
+#
+# usage: partition-race ROUNDS [without-lock] [slow-probe]
+#   without-lock  leave the disk's lock out, to show what it prevents
+#   slow-probe    a udev rule that keeps each partition open for 0.1 s, as a
+#                 slow disk's probe does, so the race is lost every time
+#
+# Needs root and a running udev. It makes its own image file and loop device
+# and touches no other disk. Prints "ROUNDS rounds, N failed"; exit status 1
+# if any failed.
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+rounds=${1:?usage: partition-race ROUNDS [without-lock] [slow-probe]}
+shift
+work=$(mktemp -d)
+loop='' rule=/run/udev/rules.d/00-partition-race.rules
+cleanup() {
+  rm -f "$rule"; udevadm control --reload
+  [[ -z $loop ]] || losetup -d "$loop"
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+# The replacement itself, from install-steamos: from taking the lock to
+# udev's settling.
+sed -n '/^  exec {lock}< "\$disk"$/,/^  udevadm settle$/p' "$root/firstboot/install-steamos" > "$work/replace"
+grep -q 'partx --delete' "$work/replace" || { echo "partition-race: install-steamos no longer has the commands this runs" >&2; exit 2; }
+for option in "$@"; do
+  case $option in
+    without-lock) sed -i -e '/{lock}/d' -e '/^  flock /d' "$work/replace" ;;
+    slow-probe)
+      mkdir -p "${rule%/*}"
+      echo 'ACTION!="remove", SUBSYSTEM=="block", KERNEL=="loop*p*", IMPORT{program}="/bin/sh -c '"'exec 3< /dev/%k; sleep 0.1'"'"' > "$rule"
+      udevadm control --reload ;;
+    *) echo "partition-race: unknown option $option" >&2; exit 2 ;;
+  esac
+done
+echo "partition-race: running"; sed 's/^/    /' "$work/replace"
+
+# The installer's layout with 4 KiB sectors, as a Mac's disk has, and Root
+# starting off a MiB boundary.
+truncate -s 1G "$work/disk"
+cat > "$work/before" <<'TABLE'
+label: gpt
+start=256, size=65536, name="Another system"
+start=65932, size=16384, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
+start=82316, size=16384
+start=98700, size=131072
+TABLE
+first=98816 layout=$work/layout number=4
+for size in 8192 32768 8192 8192 32768 8192 32768; do
+  echo "start=$first, size=$size, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+  first=$(( first + size ))
+done > "$layout"
+loop=$(losetup --find --show --partscan --sector-size 4096 "$work/disk")
+disk=$loop
+kernel() { for path in /sys/class/block/"${disk#/dev/}"p*; do echo "$(< "$path/start") $(< "$path/size")"; done | sort -n; }
+table() { sfdisk -J "$disk" | jq -r '.partitiontable.partitions[] | "\(.start * 8) \(.size * 8)"' | sort -n; }
+
+failed=0
+for (( round = 1; round <= rounds; round++ )); do
+  udevadm settle
+  wipefs -qa "$disk"
+  flock "$disk" sfdisk -q --wipe always "$disk" < "$work/before"
+  udevadm settle
+  mkfs.ext4 -q -F "${disk}p4"
+  udevadm settle
+  [[ $(kernel) == "$(table)" ]] || { echo "partition-race: round $round did not start from the installer's layout" >&2; exit 2; }
+  if ! ( set -euo pipefail; disk=$disk number=$number layout=$layout; source "$work/replace" ) > "$work/log" 2>&1; then
+    failed=$(( failed + 1 )); echo "round $round: $(tail -n 1 "$work/log")"
+  elif [[ $(kernel) != "$(table)" ]]; then
+    failed=$(( failed + 1 )); echo "round $round: the kernel's partitions are not the table's"
+  fi
+done
+echo "$rounds rounds, $failed failed"
+(( failed == 0 ))
