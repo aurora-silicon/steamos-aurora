@@ -4,8 +4,9 @@
 # with but not their headers, nor glibc's or the compiler's. These Arch Linux
 # packages, at the versions of the image's own libraries (glibc 2.41 and
 # GCC 15.1.1 as built in it), supply only those; Mesa links with the image's
-# libraries; wayland-protocols at SteamOS's own version, as the native Mesa
-# uses. From https://archive.archlinux.org/packages/.
+# libraries. wayland-protocols, XML files only, is newer than SteamOS's 1.49:
+# Mesa asks for 1.50, and the native Mesa is built with this one too.
+# From https://archive.archlinux.org/packages/.
 # PACKAGE FILE SHA256
 expat expat-2.7.1-1-x86_64.pkg.tar.zst 1868255dd1d5a673436887070b4739512529a54af3407ed7d1d0059dadd48d58
 gcc gcc-15.1.1+r7+gf36ec88aa85a-1-x86_64.pkg.tar.zst d8bc5c74e9b58c281c0aca51cc3f6b18cff37cdac5d24ea7f67488eeb6caa27a
@@ -30,4 +31,4 @@ wayland wayland-1.23.1-2-x86_64.pkg.tar.zst 9ca6bb8b3dea22e3858433817291486961f7
 xorgproto xorgproto-2024.1-2-any.pkg.tar.zst 4892d1eecc171a523741f6bbd052feec908b1161640155878a7815a073b1f583
 zlib zlib-1:1.3.1-2-x86_64.pkg.tar.zst 4e44ca417663fbdbadd2aa975cb5f56c2fe771ca76bc1462f63760d813fe2458
 zstd zstd-1.5.7-3-x86_64.pkg.tar.zst d4cf0049137124c8a025eedfad267a3e8a02310c9efb9d1ae4a61aa1d02789fc
-wayland-protocols wayland-protocols-1.49-1-any.pkg.tar.zst 79efa08167c423c6bdbba0efeb05ccc0ef9172c930be96a5b93f8208bdab04a4
+wayland-protocols wayland-protocols-1.50-1-any.pkg.tar.zst 9fc5d6f59513343bf20a994037591373e3d473f005c58c33ed089b01f52a9c84
