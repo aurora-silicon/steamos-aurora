@@ -47,7 +47,7 @@ case $case in
   speakers)
     rm -f /usr/share/wireplumber/wireplumber.conf.d/60-steamos-aurora-speakers-off.conf
     echo 'monitor.alsa.rules = [ { matches = [ { device.name = "~alsa_card.*" } ] actions = { update-props = { api.acp.disable-pro-audio = false device.profile = pro-audio } } } ]' \
-      > /usr/share/wireplumber/wireplumber.conf.d/70-kit-silence.conf ;;
+      > /usr/share/steamos-aurora/wireplumber/wireplumber.conf.d/70-kit-silence.conf ;;
   # A card is there from the start, and a rule before the kit's leaves it open.
   open)
     echo 'SUBSYSTEM=="sound", MODE:="0666"' > /run/udev/rules.d/10-kit-silence.rules
