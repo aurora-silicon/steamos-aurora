@@ -1,0 +1,54 @@
+#!/bin/bash
+# Build the machine tests/kit-network runs: Debian's User Mode Linux, and an
+# image like the kit's with Arch's systemd (the first-boot system's version),
+# iwd, and NetworkManager for the slots. Such a kernel is an ordinary program.
+#
+# usage: kit-network-machine OUTPUT_DIR
+#
+# Runs as root in an x86_64 archlinux container, or in a user namespace with
+# pacman. OUTPUT_DIR gets linux, boot.img, and early/, the first files of the
+# machine's initramfs.
+set -euo pipefail
+trap 'echo "kit-network-machine failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+(( $# == 1 )) || { echo "usage: kit-network-machine OUTPUT_DIR" >&2; exit 2; }
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+mkdir -p "$1"
+out=$(realpath "$1")
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+tree=$work/tree
+
+mkdir -p "$tree/var/lib/pacman" "$work"/{uml,packages}
+"$root/tests/uml" "$work/uml"
+pacman --root "$tree" --cachedir "$work/packages" --noconfirm --noprogressbar -Sy bash coreutils grep sed gawk findutils \
+  util-linux procps-ng kmod systemd systemd-sysvcompat dbus-broker-units jq curl tar gzip iproute2 networkmanager \
+  dialog dosfstools iwd python python-dbus-fast > "$work/pacman.log" 2>&1 || { tail "$work/pacman.log"; exit 1; }
+pacman --root "$tree" -Q systemd networkmanager curl
+rm -rf "$tree"/usr/share/{doc,man,locale,gtk-doc,i18n,info} "$tree"/usr/include "$tree"/usr/lib/python*/{test,idlelib,ensurepip} "$tree/var/cache"/*
+version=$(ls "$work/uml/modules")
+mkdir -p "$tree/usr/lib/modules"
+cp -r "$work/uml/modules/$version" "$tree/usr/lib/modules/"
+cp "$work/uml/linux" "$out/linux"
+# As tools/build-image leaves the first-boot system.
+install -Dm644 -t "$tree/etc/systemd/network" "$root"/firstboot/network.d/*
+ln -sf ../run/systemd/resolve/stub-resolv.conf "$tree/etc/resolv.conf"
+systemd-machine-id-setup --root="$tree" > /dev/null 2>&1
+useradd --root "$tree" -m -u 1000 steamos
+
+# The kit's own first files (kit/build-kit's initramfs), for this processor.
+early=$out/early
+# (kit/build-kit's has these empty directories from mkinitcpio.)
+mkdir -p "$early"/{usr/bin,usr/lib/modules,kit/bundle,dev,proc,run,sys,sysroot,tmp}
+ln -s bin "$early/usr/sbin"; ln -s usr/bin "$early/bin"; ln -s usr/bin "$early/sbin"; ln -s usr/lib "$early/lib"; ln -s usr/lib "$early/lib64"; ln -s lib "$early/usr/lib64"
+tools=(bash mount umount mountpoint mkdir cp cat ln sleep sed uname readlink tail chroot modprobe switch_root)
+for tool in "${tools[@]}"; do cp -L "$tree/usr/bin/$tool" "$early/usr/bin/"; done
+ln -s bash "$early/usr/bin/sh"
+chroot "$tree" ldd "${tools[@]/#//usr/bin/}" | grep -oE '/[^ ]*\.so[^ ]*' | sort -u | while read -r library; do cp -L "$tree$library" "$early/usr/lib/"; done
+cp -r "$work/uml/modules/$version" "$early/usr/lib/modules/"
+
+mkdir -p "$work/boot/steamos"
+mksquashfs "$tree" "$work/boot/steamos/system.sqfs" -comp zstd -Xcompression-level 6 -noappend -quiet -no-progress
+truncate -s "$(( $(stat -c %s "$work/boot/steamos/system.sqfs") + 64 * 1048576 ))" "$out/boot.img"
+mke2fs -q -F -t ext4 -d "$work/boot" "$out/boot.img"
+chmod -R u+w "$out"
+ls -l "$out"

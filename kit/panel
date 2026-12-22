@@ -1,0 +1,192 @@
+#!/bin/bash
+# A MacBook's built-in screen and keyboard in Game Mode, driven the way Steam
+# and a keyboard do it: every size the display's driver scales to the panel, a
+# frame limit at a scaled size, the keyboard's light, and sleep.
+#
+# usage: panel sizes DIR    each size once, then the limit; the panel's own size
+#                           is back at the end, whatever happened in between
+#        panel keys DIR     the light, by a keyboard that is only software
+#        panel save DIR     leave the smallest size chosen
+#        panel saved DIR    after a start with it: is it in use? Then forget it
+#        panel watch DIR    note what the light's keys and lights do, until killed
+#        panel person DIR   what a person's keys did, from watch's notes
+#        panel sleep DIR KIND  sleep until someone wakes the Mac, then look
+#                           again; KIND as in /sys/power/mem_sleep: s2idle or deep
+#
+# Prints a line for each result: "ok ...", "FAIL ...", or "note ..." for what
+# could not be tried here. Ends with exit status 0 whatever it found. Runs as
+# root in SteamOS while Game Mode is up.
+export PATH=/usr/bin
+here=$(dirname "$(realpath "$0")")
+out=$2
+mkdir -p "$out"
+look=15
+as_user() { runuser -u "$(id -nu 1000)" -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
+home=$(getent passwd 1000 | cut -d: -f6)
+modes=$home/.config/gamescope/modes.cfg
+
+# gamescope's and Steam's words for each other: properties of the root window.
+prop() { as_user env DISPLAY=:0 xprop -root "$1" 2> /dev/null | sed -n 's/^[^=]*= "\{0,1\}\([^"\\]*\).*/\1/p'; }
+set_prop() { as_user env DISPLAY=:0 xprop -root -f "$1" 32c -set "$1" "$2"; }
+# gamescope's log from the last mark on.
+mark() { cursor=$(journalctl -b -n 0 --show-cursor | sed -n 's/^-- cursor: //p'); }
+log() { journalctl -b --after-cursor "$cursor" -o cat _SYSTEMD_USER_UNIT=gamescope-session.service; }
+refused() {
+  local lines
+  if lines=$(log); then grep -F 'The driver refused' <<< "$lines" | sed 's/^/FAIL /'
+  else echo "FAIL gamescope's log could not be read"; fi
+}
+# What the kernel really shows, such as 2764x1788@120.
+shown() { cat /sys/kernel/debug/dri/*/state 2> /dev/null | sed -n 's/^[[:space:]]*mode: "\([0-9]*x[0-9]*\)[^"]*": \([0-9]*\) .*/\1@\2/p' | grep -vx '0x0@0' | head -n 1; }
+# Choose a size as Steam does: in the file it keeps, then the nudge.
+choose() { # SIZE@RATE, or nothing for the panel's own
+  as_user mkdir -p "${modes%/*}"
+  { grep -v '^Internal screen:' "$modes" 2> /dev/null; [[ -z ${1:-} ]] || echo "Internal screen:$1"; } > /run/kit-modes.cfg
+  as_user cp /dev/stdin "$modes" < /run/kit-modes.cfg
+  set_prop GAMESCOPE_DISPLAY_MODE_NUDGE 1
+}
+built_in() {
+  [[ $(prop GAMESCOPE_DISPLAY_IS_EXTERNAL) == 0 ]] && compgen -G '/sys/class/drm/card*-eDP-*' > /dev/null
+}
+offered() { prop GAMESCOPE_DISPLAY_MODE_LIST_EXTERNAL; }
+# The sizes, the smallest first.
+sorted() { tr ' ' '\n' <<< "$(offered)" | sort -t x -k 1n; }
+
+show_sizes() {
+  local size number=0 got switches smallest works=
+  built_in || { echo "note the screen in use is not a built-in one: no sizes to try"; return; }
+  sort -u /sys/class/drm/card*-eDP-*/modes > "$out/driver-modes.txt"
+  offered > "$out/offered.txt"
+  if [[ ! -s $out/offered.txt || $(< "$out/offered.txt") != *' '* ]]; then
+    if (( $(wc -l < "$out/driver-modes.txt") > 1 )); then echo "FAIL the driver has $(tr '\n' ' ' < "$out/driver-modes.txt")but gamescope offers no size to choose"
+    else echo "note the driver has one size for the panel"; fi
+    return
+  fi
+  echo "note sizes offered: $(< "$out/offered.txt")"
+  [[ -z $(tr ' ' '\n' < "$out/offered.txt" | cut -d@ -f1 | sort | uniq -d) ]] || echo "FAIL a size is offered twice"
+  [[ $(tr ' ' '\n' < "$out/offered.txt" | cut -d@ -f2 | sort -u | wc -l) == 1 ]] || echo "FAIL the sizes are offered at different rates"
+  smallest=$(sorted | head -n 1)
+  trap 'choose' EXIT
+  while read -r size; do
+    number=$(( number + 1 ))
+    mark; choose "$size"
+    echo "$(date +%T) $size" >> "$out/shown.txt"
+    sleep "$look"
+    got=$(shown); switches=$(log | grep -c 'selecting mode')
+    as_user env GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 gamescopectl screenshot /run/user/1000/kit-size.png > /dev/null 2>&1; sleep 1
+    mv /run/user/1000/kit-size.png "$out/$number-$size.png" 2> /dev/null
+    refused
+    if [[ $got != "$size" ]]; then echo "FAIL $size was chosen, but the screen runs at ${got:-nothing}"
+    elif (( switches != 1 )); then echo "FAIL $size: $switches mode switches, not one"
+    else echo "ok $size"; works+=" $size"; fi
+  done < <(sorted)
+  if [[ " $works " == *" $smallest "* ]]; then limit "$smallest"; else echo "note the frame limit was not tried: the scaled size does not work"; fi
+}
+
+# A frame limit at a scaled size: Steam asks for a lower rate, which counts
+# while a game is on the screen. A test window with a game's number is one.
+limit() {
+  local size=$1 low window='' app=4242 before got
+  low=${size%@*}@60
+  [[ $size != "$low" ]] || { echo "note the panel has no higher rate than 60 Hz to lower"; return; }
+  mark; choose "$size"; sleep 3
+  as_user env DISPLAY=:1 glxgears -fullscreen > "$out/window.txt" 2>&1 &
+  local client=$!
+  for _ in $(seq 20); do
+    window=$(as_user env DISPLAY=:1 xwininfo -name glxgears 2> /dev/null | sed -n 's/.*Window id: \(0x[0-9a-f]*\).*/\1/p')
+    [[ -z $window ]] || break
+    sleep 0.5
+  done
+  before=$(prop GAMESCOPECTRL_BASELAYER_APPID)
+  [[ -z $window ]] || as_user env DISPLAY=:1 xprop -id "$window" -f STEAM_GAME 32c -set STEAM_GAME "$app"
+  set_prop GAMESCOPECTRL_BASELAYER_APPID "$app"
+  set_prop GAMESCOPE_DYNAMIC_REFRESH 60; set_prop GAMESCOPE_FPS_LIMIT 60
+  sleep 5
+  got=$(shown)
+  if [[ $(prop GAMESCOPE_FOCUSED_APP) != "$app" ]]; then echo "note the frame limit was not tried: the test window did not get the screen"
+  elif [[ $got == "$low" ]]; then echo "ok a frame limit of 60 keeps the size: $got"
+  else echo "FAIL with a frame limit of 60 at $size the screen runs at ${got:-nothing}"; fi
+  set_prop GAMESCOPE_DYNAMIC_REFRESH 0; set_prop GAMESCOPE_FPS_LIMIT 0
+  set_prop GAMESCOPECTRL_BASELAYER_APPID "${before:-769}"
+  sleep 3
+  got=$(shown)
+  [[ $got == "$size" ]] && echo "ok without the limit it is $got again" || echo "FAIL without the limit the screen runs at ${got:-nothing}, not $size"
+  refused
+  as_user pkill -x glxgears; wait "$client" 2> /dev/null
+}
+
+level() { cat "$1/brightness"; }
+keys() {
+  local light screen before after action screen_before file moved
+  for light in /sys/class/leds/*kbd_backlight; do break; done
+  for screen in /sys/class/backlight/*; do break; done
+  [[ -e $light ]] || { echo "note this Mac has no keyboard light"; return; }
+  as_user systemctl --user is-active --quiet steamos-aurora-keyboard-light.service && echo "ok the light's keys are bound" || echo "FAIL steamos-aurora-keyboard-light.service does not run"
+  echo "note aurora-kbd-light.service: $(systemctl is-active aurora-kbd-light.service); the room's light sensor: $(grep -qx aop-sensors-als /sys/bus/iio/devices/*/name 2> /dev/null && echo there || echo 'not there')"
+  for file in "$light/brightness" "$screen/brightness"; do
+    as_user test -w "$file" && echo "ok SteamOS's user can set ${file%/brightness}" || echo "FAIL SteamOS's user cannot set ${file%/brightness}"
+  done
+  for action in up down; do
+    before=$(level "$light") screen_before=$(level "$screen")
+    [[ $action != down || $before != 0 ]] || { echo "note the light is off, so it cannot go down"; continue; }
+    python3 -I "$here/panel-keys" press shift "$action" || { echo "FAIL a software keyboard could not be made"; return; }
+    sleep 1
+    after=$(level "$light")
+    if [[ $action == up ]]; then moved=$(( after > before || before == $(< "$light/max_brightness") )); else moved=$(( after < before )); fi
+    (( moved )) && echo "ok Shift with brightness $action: the light went from $before to $after" \
+      || echo "FAIL Shift with brightness $action: the light went from $before to $after"
+    [[ $(level "$screen") == "$screen_before" ]] || echo "FAIL Shift with brightness $action also changed the screen, from $screen_before to $(level "$screen")"
+  done
+}
+
+# watch's notes: "SECONDS key [shift+]up|down|..." and "SECONDS light|screen OLD NEW".
+person() {
+  local shifted lights plain
+  [[ -s $out/watch.txt ]] || { echo "note nobody pressed a brightness key"; return; }
+  shifted=$(grep -c ' key shift+' "$out/watch.txt"); plain=$(grep -cE ' key (up|down)$' "$out/watch.txt")
+  lights=$(grep -c ' light ' "$out/watch.txt")
+  echo "note a person's keys: $plain brightness, $shifted with Shift, $(grep -c ' key light-' "$out/watch.txt") light; the keyboard's light changed $lights times, the screen's $(grep -c ' screen ' "$out/watch.txt") times"
+  (( ! shifted )) || (( lights )) || echo "FAIL Shift with the brightness keys did not change the keyboard's light"
+}
+
+sleep_now() { # KIND
+  local kinds chosen asleep before
+  kinds=$(< /sys/power/mem_sleep)
+  echo "note kinds of sleep here, with the usual one marked: $kinds"
+  [[ " ${kinds//[\[\]]/} " == *" $1 "* ]] || { echo "FAIL this Mac's kernel has no $1 sleep"; return; }
+  echo "$1" > /sys/power/mem_sleep
+  chosen=$(shown); before=$(cat /sys/power/suspend_stats/success)
+  mark
+  systemctl suspend || { echo "FAIL the Mac does not go to sleep"; return; }
+  # systemctl returns before it does. Someone wakes it: that takes as long as it takes.
+  for _ in $(seq 60); do (( $(cat /sys/power/suspend_stats/success) == before )) || break; sleep 1; done
+  sleep 10
+  asleep=$(journalctl -b -k --after-cursor "$cursor" -o short-monotonic | grep -E 'PM: (suspend (entry|exit)|.*[Ff]ail)')
+  echo "$asleep" > "$out/sleep.txt"
+  if (( $(cat /sys/power/suspend_stats/success) == before )); then echo "FAIL the Mac did not sleep: $(tail -n +1 /sys/power/suspend_stats/{last_failed_dev,last_failed_step} | tr '\n' ' ')"; return; fi
+  echo "ok the Mac slept ($1) and woke"
+  refused
+  [[ $(shown) == "$chosen" ]] && echo "ok after sleep the screen still runs at $chosen" || echo "FAIL the screen ran at $chosen before sleep and at $(shown) after"
+  as_user systemctl --user is-active --quiet gamescope-session.service && echo "ok Game Mode still runs" || echo "FAIL Game Mode did not survive sleep"
+}
+
+case $1 in
+  sizes) show_sizes ;;
+  keys) keys ;;
+  save) built_in && [[ $(offered) == *' '* ]] && choose "$(sorted | head -n 1)" ;;
+  saved)
+    size=$(sed -n 's/^Internal screen://p' "$modes" 2> /dev/null)
+    [[ -n $size ]] || { echo "note no size was saved"; exit 0; }
+    # From the start of the session on: one mode, the saved one.
+    journalctl -b -o cat _SYSTEMD_USER_UNIT=gamescope-session.service --since "$(systemctl show --timestamp=unix -P InitRDTimestamp)" | grep -E 'selecting mode|The driver refused' > "$out/start.txt"
+    grep -F 'The driver refused' "$out/start.txt" | sed 's/^/FAIL /'
+    if [[ $(shown) != "$size" ]]; then echo "FAIL $size was saved, but Game Mode started at $(shown)"
+    elif (( $(grep -c 'selecting mode' "$out/start.txt") != 1 )); then echo "FAIL Game Mode started with $(grep -c 'selecting mode' "$out/start.txt") mode switches, not one"
+    else echo "ok Game Mode started at the saved $size"; fi
+    choose ;;
+  watch) exec python3 -I "$here/panel-keys" watch "$out/watch.txt" ;;
+  person) person ;;
+  sleep) sleep_now "$3" ;;
+  *) echo "usage: panel sizes|keys|save|saved|watch|person|sleep DIR [KIND]" >&2; exit 2 ;;
+esac
+exit 0

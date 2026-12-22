@@ -5,8 +5,13 @@ kit=/run/initramfs/kit
 report=/run/initramfs/report
 read -r slot task < /run/kit-task
 out=$report/$(< "$kit/step")-$task
-failures=() skipped=()
+failures=() skipped=() stops=
 fail() { failures+=("$*"); echo "kit: FAIL $*"; echo "FAIL $*" >> "$out/results.txt"; }
+# After a step whose checks fail, the test goes on with the next: one thing that
+# does not work must not cost all the others. Not after this: what could play a
+# sound or reach the Mac's storage, a kernel that broke, and an update that the
+# next steps start from.
+stop() { stops=1; fail "$*"; }
 pass() { echo "kit: ok $*"; echo "ok $*" >> "$out/results.txt"; }
 note() { echo "kit: note $*"; echo "note $*" >> "$out/results.txt"; }
 # What could not be tried here: no failure, but the step's result names it.
@@ -26,48 +31,71 @@ mute() { local id; for id in $(sinks); do as_user wpctl set-volume "$id" 0; as_u
 # No sound can leave the Mac: the session's user can open no sound card, and
 # PipeWire has none, so there is no output anybody could turn up.
 silent() {
-  local dump name status
+  local dump names status
   dump=$(as_user pw-dump 2> /dev/null)
   if jq -e 'any(.[]; .type == "PipeWire:Interface:Core")' <<< "$dump" > /dev/null 2>&1; then
-    while read -r name; do fail "PipeWire has a sound device: $name"; done < <(jq -r '.[] | .info.props // {}
-      | select((."media.class" // "" | startswith("Audio/")) and (has("device.api") or has("api.alsa.path"))) | ."node.name" // ."device.name"' <<< "$dump")
+    names=$(jq -r '.[] | .info.props // {}
+      | select((."media.class" // "" | startswith("Audio/")) and (has("device.api") or has("api.alsa.path"))) | ."node.name" // ."device.name"' <<< "$dump") \
+      || stop "PipeWire's sound devices could not be listed"
+    [[ -z $names ]] || stop "PipeWire has a sound device: ${names//$'\n'/, }"
   else
-    fail "PipeWire does not answer"
+    stop "PipeWire does not answer"
   fi
   closed_to_user
   for status in /proc/asound/card*/pcm*p/sub*/status; do
-    [[ ! -r $status || $(< "$status") == closed ]] || fail "something plays on ${status#/proc/asound/}"
+    [[ ! -e $status || $(< "$status") == closed ]] || stop "something plays on ${status#/proc/asound/}"
   done
 }
 closed_to_user() {
-  local node
+  local nodes
   # shellcheck disable=SC2016
-  while read -r node; do fail "the session's user can open $node"; done < <(as_user bash -c \
-    'for node in /dev/snd/*C[0-9]*; do if [[ -r $node || -w $node ]]; then echo "$node"; fi; done')
+  nodes=$(as_user bash -c 'for node in /dev/snd/*C[0-9]*; do if [[ -r $node || -w $node ]]; then echo "$node"; fi; done; echo looked')
+  # Without its last word, nobody looked.
+  [[ ${nodes##*$'\n'} == looked ]] || { stop "what the session's user can open could not be looked at"; return; }
+  nodes=${nodes%looked}
+  [[ -z $nodes ]] || stop "the session's user can open ${nodes//$'\n'/ }"
+}
+
+# Nothing that the kernel does after one of these says much. Its log has all of
+# the kit's starts, but the test does not go on after the first.
+kernel_faults='\b(BUG|Oops)\b|Internal error: |Unable to handle kernel|Kernel panic|SError Interrupt'
+gpu_faults='\b(asahi|agx|gpu)\b.*\b(faults?|faulted|time-?outs?|timed out|hangs?|hung|crash(ed)?|panic(ked)?)\b'
+kernel_check() {
+  local status=0
+  dmesg > "$out/dmesg.txt" && [[ -s $out/dmesg.txt ]] || { stop "the kernel's messages could not be read"; return; }
+  { grep -E "$kernel_faults" "$out/dmesg.txt"; (( $? < 2 )) || status=2
+    grep -iE "$gpu_faults" "$out/dmesg.txt"; (( $? < 2 )) || status=2; } > "$out/kernel-faults.txt"
+  (( status == 0 )) || stop "the kernel's messages could not be searched"
+  [[ ! -s $out/kernel-faults.txt ]] || stop "the kernel reports a fault (kernel-faults.txt): $(head -n 1 "$out/kernel-faults.txt")"
 }
 
 hide_addresses() { find "$1" -type f -name '*.txt' -exec sed -i -E 's/([0-9a-f]{2}[:_]){5}[0-9a-f]{2}/[address]/gI' {} +; }
 
+# The report so far, to the computer that waits for it (kit/receive-report).
+send_report() { # NAME
+  local url
+  url=$(argument report)
+  [[ -n $url ]] || return 0
+  hide_addresses "$out"
+  tar -C "$report" -cz . | curl -sSf --connect-timeout 15 --max-time 120 -T - "${url%/}/$1.tar.gz" || echo "kit: the report could not be sent"
+}
+
 finish_step() {
-  "$kit/storage-guard" /sys /proc > "$out/storage-guard.txt" || fail "$(tail -n 1 "$out/storage-guard.txt")"
+  "$kit/storage-guard" /sys /proc > "$out/storage-guard.txt" || stop "$(tail -n 1 "$out/storage-guard.txt")"
   journalctl -b --no-pager > "$out/journal.txt" 2>&1
-  dmesg > "$out/dmesg.txt"
+  kernel_check
   # Nobody's network or Bluetooth address, this Mac's included.
   hide_addresses "$out"
   { cat /proc/meminfo; echo; tail -n +1 /sys/block/zram*/mm_stat; } > "$out/memory.txt" 2> /dev/null
   if (( ${#failures[@]} )); then
-    printf 'FAIL: %s' "${failures[0]}" > "$out/result"
-    printf '\n      %s' "${failures[@]:1}" >> "$out/result"
+    echo "FAIL: ${failures[0]}" > "$out/result"
+    if (( ${#failures[@]} > 1 )); then printf '      %s\n' "${failures[@]:1}" >> "$out/result"; fi
   else
     echo PASS > "$out/result"
     if (( ${#skipped[@]} )); then ( IFS=';'; echo "PASS, not tried: ${skipped[*]}" ) > "$out/result"; fi
   fi
-  # The report so far, to the computer that waits for it (kit/receive-report).
-  local url
-  url=$(argument report)
-  if [[ -n $url ]]; then
-    tar -C "$report" -cz . | curl -sSf --max-time 120 -T - "${url%/}/$(< "$kit/step")-$task.tar.gz" || echo "kit: the report could not be sent"
-  fi
+  [[ -n $stops ]] || : > "$out/goes-on"
+  send_report "$(< "$kit/step")-$task"
   sync
   systemctl --no-block reboot
 }

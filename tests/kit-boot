@@ -9,7 +9,9 @@
 # The kit is told that the machine has the memory of a 24 GB Mac, or it would
 # leave the update out. What the two slots really take shows in memory.log.
 #
-# usage: kit-boot KIT_DIR WORK CACHE [DRIVE]
+# usage: kit-boot [--failed-check] KIT_DIR WORK CACHE [DRIVE]
+#   --failed-check  one check fails in step 2: the test must go on, and say so
+#                   at its end
 #   KIT_DIR  kit/build-kit's output
 #   WORK     new directory: console.log, memory.log and the report
 #   CACHE    Valve's files, for tools/valve-mirror
@@ -24,7 +26,9 @@ set -euo pipefail
 trap 'echo "kit-boot failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-(( $# == 3 || $# == 4 )) || { echo "usage: kit-boot KIT_DIR WORK CACHE [DRIVE]" >&2; exit 2; }
+failed_check=
+if [[ ${1:-} == --failed-check ]]; then failed_check=1; shift; fi
+(( $# == 3 || $# == 4 )) || { echo "usage: kit-boot [--failed-check] KIT_DIR WORK CACHE [DRIVE]" >&2; exit 2; }
 kit=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3") serial=${4:-} drive=
 [[ $(uname -m) == aarch64 && $(id -u) == 0 ]] || { echo "kit-boot: needs root on arm64" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
@@ -100,6 +104,11 @@ Type=oneshot
 ExecStart=/usr/bin/mount --make-rshared /
 UNIT
 ln -s ../kit-boot-mounts.service "$files/run/systemd/system/sysinit.target.wants/"
+if [[ -n $failed_check ]]; then
+  mkdir -p "$files/run/systemd/system/multi-user.target.wants"
+  printf '[Service]\nType=oneshot\nExecStart=/usr/bin/grep -vx 2 /run/initramfs/kit/step\n' > "$files/run/systemd/system/kit-boot-fails.service"
+  ln -s ../kit-boot-fails.service "$files/run/systemd/system/multi-user.target.wants/"
+fi
 echo "$(< "$kit/cmdline") kit.mirror=http://$gateway:$port kit.report=http://$gateway:8099 kit.wait=60${serial:+ kit.disk=usb:$serial}" > "$files/cmdline"
 sed -n 's/.*module_blacklist=\([^ ]*\).*/\1/p' "$files/cmdline" > "$files/cmdline-blacklist"
 # The kit's first program needs a watchdog to open; a file does.
@@ -176,24 +185,32 @@ while :; do
   (( SECONDS - started > 3 )) || { echo "kit-boot: the kit ends at once" >&2; break; }
   stage=next started=$SECONDS
 done
+# With the summary on its screen the kit sends everything once more, by itself.
+for _ in $(seq 50); do [[ -z $(find "$work/report" -name '*-summary.tar.gz') ]] || break; sleep 1; done
 sleep 1
 tail -c 6000 "$log" | tr -d '\r'
 ls -l "$work/report"
 # Every step, each passed: a run that ended early may have failed nothing.
-cat > "$work/expected.txt" <<'STEPS'
+second=PASS result=PASS
+[[ -z $failed_check ]] || second='FAIL: kit-boot-fails.service failed (failed-units.txt)' result='FAIL (2. A: checks)'
+cat > "$work/expected.txt" <<STEPS
 1. firstboot: install        PASS
-2. A: checks                 PASS
+2. A: checks                 $second
 3. A: update                 PASS
 4. B: checks-and-back        PASS
 5. A: checks-and-cut         PASS
 6. A: cut-before-starts      PASS
 7. A: update                 PASS
 8. B: checks-after-cuts      PASS
-RESULT: PASS
+RESULT: $result
 STEPS
 tr -d '\r' < "$log" | sed -n '/^1\. firstboot: /,/^RESULT: /p' > "$work/steps.txt"
 # The drive is there from the start here. On a Mac, udev has to load the drivers
 # for it, which udevadm leaves out where it takes the kit for a chroot.
 if grep -a 'Running in chroot, ignoring' "$log"; then echo "kit-boot: FAIL: udevadm did nothing" >&2; exit 1; fi
 diff "$work/expected.txt" "$work/steps.txt" || { echo "kit-boot: FAIL" >&2; exit 1; }
+last=$(find "$work/report" -name '*-8-summary.tar.gz')
+[[ -n $last ]] || { echo "kit-boot: FAIL: the last report did not arrive" >&2; exit 1; }
+tar -xOf "$last" ./8-checks-after-cuts/next-start.txt | grep '^the disk starts A,' \
+  || { echo "kit-boot: FAIL: the last report does not say what the disk starts" >&2; exit 1; }
 echo "kit-boot: the kit ran all of its steps"

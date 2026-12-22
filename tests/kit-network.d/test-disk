@@ -1,0 +1,29 @@
+#!/bin/bash
+# In the place of kit/test-disk: no disk, unless the case is about one.
+export PATH=/usr/bin
+if grep -q 'kit\.disk=usb' /proc/cmdline; then exec /kit/test-disk.real "$@"; fi
+# The kit's own, with a small system. This kernel's zram has no zstd.
+if grep -q 'test\.case=real-disk' /proc/cmdline; then
+  if [[ $1 == create ]]; then
+    sed '/comp_algorithm/d' /kit/test-disk.real > /kit/test-disk.small
+    chmod 755 /kit/test-disk.small
+    mount -t tmpfs tmpfs /bundle
+    mkdir -p /bundle/esp/aurora/recovery
+    truncate -s 4M /bundle/{boot,root}.img
+    echo '{"root_bytes": 4194304, "efi_bytes": 314572800, "efi_volume_id": "12345678", "images": {"boot.img": {"bytes": 4194304}}}' > /bundle/image.json
+    modprobe -a loop zram vfat nls_cp437 nls_iso8859-1 nls_ascii 2> /dev/null
+  fi
+  /kit/test-disk.small "$@"
+  status=$?
+  [[ $1 != create ]] || umount /bundle
+  exit "$status"
+fi
+case $1 in
+  create)
+    cat /proc/cmdline > /kit/arguments
+    echo "ram none" > /kit/disk
+    echo 00000000-0000-0000-0000-000000000000 > /kit/esp-uuid ;;
+  attach)
+    if grep -q 'test\.case=disk-gone' /proc/cmdline; then echo "test-disk: the test disk is still in use" >&2; exit 1; fi
+    echo /dev/null ;;
+esac

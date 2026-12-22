@@ -1,0 +1,11 @@
+# The screen's and the keyboard's backlight, writable for the video group,
+# which SteamOS's user is in: Steam sets the screen's brightness by writing to
+# it, and keyboard-light-keys the keyboard's. SteamOS has this rule for the
+# Steam Frame's own panel only (99-backlight.rules).
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="*kbd_backlight", RUN+="/usr/bin/chgrp video /sys%p/brightness", RUN+="/usr/bin/chmod g+w /sys%p/brightness"
+
+# The keyboard's backlight follows the room's light (aurora-kbd-light), once
+# the backlight and the light sensor are there.
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="*kbd_backlight", TAG+="systemd", ENV{SYSTEMD_WANTS}+="aurora-kbd-light.service"
+ACTION=="add", SUBSYSTEM=="iio", ATTR{name}=="aop-sensors-als", TAG+="systemd", ENV{SYSTEMD_WANTS}+="aurora-kbd-light.service"

@@ -1,0 +1,33 @@
+#!/bin/bash
+# With kit.report=, before the first-boot installer (run-report): wait up to two
+# minutes for a network that leads to SteamOS. The installer itself looks for 20
+# seconds, which a Thunderbolt link or a slow switch may not make, and then opens
+# its Wi-Fi menu, where nobody may be. Without a network the installer does not
+# start, and the step ends with the reason (after-firstboot).
+# shellcheck source=lib
+source /run/initramfs/kit/lib
+steamos=$(argument mirror)
+# shellcheck source=/dev/null
+[[ -n $steamos ]] || steamos=$(source "$kit/release" && grep -oE '^https://[^/]+' <<< "$BUNDLE_URL")
+
+links() { ip -br link show up | awk '$1 != "lo" && $2 == "UP" {sub(/@.*/, "", $1); print $1}'; }
+echo "Waiting for a network, for two minutes at most"
+while (( SECONDS < 120 )); do
+  address=
+  if /usr/lib/systemd/systemd-networkd-wait-online --any --ipv4 --timeout=20 > /dev/null 2>&1; then
+    address=1
+    # As the installer: any answer will do.
+    curl -sS -o /dev/null --max-time 10 "$steamos/" 2> /dev/null && exit 0
+    sleep 1
+  else
+    # networkd leaves more and more time between its requests for an address,
+    # after a minute already another whole one: ask anew.
+    links | xargs -r networkctl reconfigure 2> /dev/null
+  fi
+done
+links=$(links | xargs)
+if [[ -n $address ]]; then reason="there is an address, but $steamos does not answer"
+elif [[ -n $links ]]; then reason="no address by DHCP on $links"
+else reason="no Ethernet port, USB adapter or Thunderbolt link is connected"; fi
+echo "no network after two minutes: $reason" | tee "$out/no-network.txt"
+exit 1

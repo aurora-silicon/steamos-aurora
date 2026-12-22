@@ -5,6 +5,9 @@ import filecmp, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[2]
+# What the package that run did not have yet adds (layer/packages).
+extra = 'aurora-kbd-light'
+extra_paths = ('usr/bin/aurora-kbd-light', 'usr/lib/systemd/system/aurora-kbd-light.service', 'usr/share/licenses/aurora-kbd-light/')
 generated = {'usr/lib/steamos-aurora/layer-key.pub', 'usr/lib/extension-release.d/extension-release.steamos-aurora'}
 
 
@@ -31,7 +34,9 @@ def same(a, b):
 
 
 def built(manifest):
-    return {key: manifest[key] for key in ('kernel', 'steamos_build_id', 'packages', 'sources', 'patches')}
+    kept = {key: manifest[key] for key in ('kernel', 'steamos_build_id', 'packages', 'sources', 'patches')}
+    kept['packages'] = {name: version for name, version in kept['packages'].items() if name != extra}
+    return kept
 
 
 mode, full, other, last = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
@@ -40,7 +45,7 @@ other_manifest, new = unpack(other)
 assert built(manifest) == built(other_manifest), 'the two layers are from other packages, sources or patches'
 ours = {str(p.relative_to(repo / 'layer/files')) for p in (repo / 'layer/files').rglob('*') if p.is_symlink() or not p.is_dir()}
 if mode == 'split':
-    missing = files(new) - files(old) - ours
+    missing = {n for n in files(new) - files(old) - ours if not n.startswith(extra_paths)}
     assert not missing, f'the full layer lacks {sorted(missing)}'
     count = size = 0
     for name in sorted(files(old) - ours - generated):
@@ -57,6 +62,9 @@ else:
     differ = {n for n in names if not (os.path.lexists(old / n) and os.path.lexists(new / n) and same(old / n, new / n))}
     changed = {line.removeprefix('layer/files/') for line in last.read_text().split()}
     print(f'{len(names)} files; these differ from {manifest["version"]}:', *sorted(differ), sep='\n  ')
+    added = {n for n in differ - changed if n.startswith(extra_paths)}
+    assert len(added) >= 3 and not added & files(old), f'{extra} is not in it'
+    differ -= added
     assert differ == changed | generated, f'not what this commit changes: {sorted(differ ^ (changed | generated))}'
 shutil.rmtree(old)
 shutil.rmtree(new)

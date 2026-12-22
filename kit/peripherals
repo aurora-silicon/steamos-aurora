@@ -11,7 +11,8 @@
 #        peripherals used DIR   stop that, and say how much it was
 #
 # Prints a line for each result: "ok ...", "FAIL ...", "skip ..." for what could
-# not be tried here, or "note ...". Runs as root.
+# not be tried here, or "note ...". Ends with exit status 0 whatever it found.
+# Runs as root.
 #
 # It looks for Wi-Fi networks and Bluetooth devices, but joins none, and names
 # none: it only counts them.
@@ -116,3 +117,4 @@ case ${1:-} in
   used) [[ ! -e $out/counting ]] || used ;;
   *) echo "usage: peripherals check DIR FIRMWARE | count DIR | used DIR" >&2; exit 2 ;;
 esac
+exit 0

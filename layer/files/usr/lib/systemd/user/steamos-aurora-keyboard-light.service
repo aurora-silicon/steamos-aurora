@@ -1,0 +1,12 @@
+[Unit]
+Description=Keyboard backlight keys in Game Mode
+# Only in Game Mode: Plasma handles the keys itself in Desktop Mode.
+PartOf=gamescope-session.service
+After=gamescope-session.service
+ConditionPathExistsGlob=/sys/class/leds/*kbd_backlight
+
+[Service]
+ExecStart=/usr/lib/steamos-aurora/keyboard-light-keys
+Restart=on-failure
+RestartSec=2
+Slice=session.slice

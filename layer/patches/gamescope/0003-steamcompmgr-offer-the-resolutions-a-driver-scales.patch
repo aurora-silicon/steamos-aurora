@@ -1,0 +1,225 @@
+From dd6be3335b91ee844f59f5ff10b02e06e82dd4ca Mon Sep 17 00:00:00 2001
+From: DjDeveloperr <hey@djdev.me>
+Date: Tue, 22 Dec 2026 07:22:34 -0500
+Subject: [PATCH] steamcompmgr: offer the resolutions a driver scales to an
+ internal panel
+
+An internal panel is treated as having one resolution, as a Steam Deck's
+does: Steam gets no mode list for it, and a mode saved for "Internal
+screen" is never read. Some display controllers scale other resolutions to
+the panel, and the driver lists them on the eDP connector.
+
+Publish those that fill the panel and are no larger than it, each at the
+panel's highest refresh rate, and apply the size saved for the panel.
+Dynamic refresh is always on for an internal panel: it would leave a mode
+at any other rate after 600 ms, and it already goes to the lower rates when
+Steam asks for them. GAMESCOPE_DISPLAY_IS_EXTERNAL stays 0. A panel with
+one resolution, or none that fits, is handled as before.
+
+A mode the driver refuses is normally chosen again and again, as it is the
+saved one. An internal panel may be the only screen, with no way left to
+choose another mode, so go back to its preferred mode and log that.
+
+Signed-off-by: DjDeveloperr <hey@djdev.me>
+---
+ src/Backends/DRMBackend.cpp | 32 +++++++++++++++++++++
+ src/internal_panel_modes.h  | 56 +++++++++++++++++++++++++++++++++++++
+ src/steamcompmgr.cpp        | 38 ++++++++++++++-----------
+ 3 files changed, 109 insertions(+), 17 deletions(-)
+ create mode 100644 src/internal_panel_modes.h
+
+diff --git a/src/Backends/DRMBackend.cpp b/src/Backends/DRMBackend.cpp
+index 6ce6c03a..473df558 100644
+--- a/src/Backends/DRMBackend.cpp
++++ b/src/Backends/DRMBackend.cpp
+@@ -40,6 +40,7 @@
+ #include "drm_include.h"
+ #include "edid.h"
+ #include "gamescope_shared.h"
++#include "internal_panel_modes.h"
+ #include "gpuvis_trace_utils.h"
+ #include "log.hpp"
+ #include "main.hpp"
+@@ -171,6 +172,9 @@ struct drm_t {
+ 
+ 	std::unordered_map< std::string, int > connector_priorities;
+ 
++	// The size the internal panel's driver last refused.
++	int refused_width = 0, refused_height = 0;
++
+ 	char *device_name = nullptr;
+ };
+ 
+@@ -1591,6 +1595,19 @@ static bool setup_best_connector(struct drm_t *drm, bool force, bool initial)
+ 		}
+ 	}
+ 
++	if (!mode && best->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL) {
++		saved_mode mode_info{};
++		if (get_saved_mode(description, mode_info) && (mode_info.width != drm->refused_width || mode_info.height != drm->refused_height))
++		{
++			// Only the size counts: each is offered at one refresh rate.
++			for (const gamescope::BackendMode &offered : gamescope::GetInternalPanelModes(best->GetModes()))
++			{
++				if (int(offered.uWidth) == mode_info.width && int(offered.uHeight) == mode_info.height)
++					mode = find_mode(best->GetModeConnector(), mode_info.width, mode_info.height, offered.uRefresh);
++			}
++		}
++	}
++
+ 	if (!mode) {
+ 		mode = find_mode(best->GetModeConnector(), 0, 0, 0);
+ 	}
+@@ -5554,6 +5571,21 @@ namespace gamescope
+ 					// Some intense connector hotplugging could be occuring and the
+ 					// connector could become destroyed before we had a chance to use it
+ 					// as we hadn't reffed it in a commit yet.
++					//
++					// Or the driver refuses the mode. An internal panel may be the only
++					// screen there is, so go back to its preferred mode, not the saved one.
++					if ( g_DRM.needs_modeset && g_DRM.pConnector && drm_get_screen_type( &g_DRM ) == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL )
++					{
++						const drmModeModeInfo &refused = g_DRM.current.mode_id->View<drmModeModeInfo>();
++						const drmModeModeInfo *pPreferred = find_mode( g_DRM.pConnector->GetModeConnector(), 0, 0, 0 );
++						if ( pPreferred && ( refused.hdisplay != pPreferred->hdisplay || refused.vdisplay != pPreferred->vdisplay ) )
++						{
++							g_DRM.refused_width = refused.hdisplay;
++							g_DRM.refused_height = refused.vdisplay;
++							drm_log.errorf( "The driver refused %dx%d@%u on the internal panel (%s). Using the panel's own size, %dx%d, for this session.",
++								refused.hdisplay, refused.vdisplay, refused.vrefresh, strerror( -ret ), pPreferred->hdisplay, pPreferred->vdisplay );
++						}
++					}
+ 					this->DirtyState( true, false );
+ 					this->PollState();
+ 					return ret;
+diff --git a/src/internal_panel_modes.h b/src/internal_panel_modes.h
+new file mode 100644
+index 00000000..c41b1768
+--- /dev/null
++++ b/src/internal_panel_modes.h
+@@ -0,0 +1,56 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdlib>
++#include <span>
++#include <vector>
++
++#include "backend.h"
++
++namespace gamescope
++{
++	// The modes to choose from for an internal panel, given all its connector has,
++	// the preferred one first. A panel has one resolution, and then this is empty,
++	// unless its driver scales others to it. Of those: each that fills the panel and
++	// is no larger than it, at the panel's highest refresh rate. Dynamic refresh
++	// leaves any other rate at once, and goes to the lower ones when Steam asks.
++	inline std::vector<BackendMode> GetInternalPanelModes( std::span<const BackendMode> modes )
++	{
++		std::vector<BackendMode> offered;
++		if ( modes.empty() )
++			return offered;
++
++		const BackendMode &native = modes.front();
++		uint32_t uHighestRefresh = 0;
++		for ( const BackendMode &mode : modes )
++		{
++			if ( mode.uWidth == native.uWidth && mode.uHeight == native.uHeight )
++				uHighestRefresh = std::max( uHighestRefresh, mode.uRefresh );
++		}
++
++		for ( const BackendMode &mode : modes )
++		{
++			if ( mode.uRefresh != uHighestRefresh || mode.uWidth > native.uWidth || mode.uHeight > native.uHeight )
++				continue;
++
++			// Drivers round scaled sizes: allow 1% off the panel's aspect ratio.
++			const int64_t lWidth = int64_t( mode.uWidth ) * native.uHeight;
++			const int64_t lHeight = int64_t( mode.uHeight ) * native.uWidth;
++			if ( std::abs( lWidth - lHeight ) * 100 > lWidth )
++				continue;
++
++			// Rates such as 60 and 59.94 Hz are the same one here.
++			const bool bKnown = std::any_of( offered.begin(), offered.end(), [&]( const BackendMode &other )
++				{ return other.uWidth == mode.uWidth && other.uHeight == mode.uHeight; } );
++			if ( !bKnown )
++				offered.push_back( mode );
++		}
++
++		// The panel's own size is always among them.
++		if ( offered.size() == 1 )
++			offered.clear();
++
++		return offered;
++	}
++}
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index cfa5ec59..ec5334d9 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -91,6 +91,7 @@
+ #include "win32_styles.h"
+ #include "edid.h"
+ #include "hdmi.h"
++#include "internal_panel_modes.h"
+ #include "convar.h"
+ #include "Script/Script.h"
+ #include "refresh_rate.h"
+@@ -10417,20 +10418,15 @@ void update_mode_atoms(xwayland_ctx_t *root_ctx, bool* needs_flush = nullptr)
+ 	if (needs_flush)
+ 		*needs_flush = true;
+ 
+-	if ( GetBackend()->GetCurrentConnector() && GetBackend()->GetCurrentConnector()->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL )
+-	{
+-		XDeleteProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayModeListExternal);
+-
+-		uint32_t zero = 0;
+-		XChangeProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayIsExternal, XA_CARDINAL, 32, PropModeReplace,
+-			(unsigned char *)&zero, 1 );
+-		return;
+-	}
+-
+-	if ( !GetBackend()->GetCurrentConnector() )
++	gamescope::IBackendConnector *pConnector = GetBackend()->GetCurrentConnector();
++	if ( !pConnector )
+ 		return;
+ 
+-	auto connectorModes = GetBackend()->GetCurrentConnector()->GetModes();
++	const bool bExternal = pConnector->GetScreenType() == gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL;
++	const std::span<const gamescope::BackendMode> allModes = pConnector->GetModes();
++	const std::vector<gamescope::BackendMode> connectorModes = bExternal
++		? std::vector<gamescope::BackendMode>{ allModes.begin(), allModes.end() }
++		: gamescope::GetInternalPanelModes( allModes );
+ 
+ 	char modes[4096] = "";
+ 	int remaining_size = sizeof(modes) - 1;
+@@ -10444,12 +10440,20 @@ void update_mode_atoms(xwayland_ctx_t *root_ctx, bool* needs_flush = nullptr)
+ 		len += mode_len;
+ 		remaining_size -= mode_len;
+ 	}
+-	XChangeProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayModeListExternal, XA_STRING, 8, PropModeReplace,
+-		(unsigned char *)modes, strlen(modes) + 1 );
+-	
+-	uint32_t one = 1;
++
++	if ( bExternal || !connectorModes.empty() )
++	{
++		XChangeProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayModeListExternal, XA_STRING, 8, PropModeReplace,
++			(unsigned char *)modes, strlen(modes) + 1 );
++	}
++	else
++	{
++		XDeleteProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayModeListExternal);
++	}
++
++	uint32_t is_external = bExternal ? 1 : 0;
+ 	XChangeProperty(root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeDisplayIsExternal, XA_CARDINAL, 32, PropModeReplace,
+-		(unsigned char *)&one, 1 );
++		(unsigned char *)&is_external, 1 );
+ }
+ 
+ extern int g_nPreferredOutputWidth;
+-- 
+2.56.0
+

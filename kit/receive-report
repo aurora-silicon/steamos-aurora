@@ -1,17 +1,26 @@
 #!/usr/bin/python3 -I
 # Receive the hardware kit's reports, on a computer the Mac reaches over the
 # network: start this there, and the kit with kit.report=http://ADDRESS:PORT.
-# Each step sends the whole report so far, so the last archive holds all of it.
+# Each step sends the whole report so far, and so does the kit once more when its
+# summary is on the screen (N-summary), so the last archive holds all of it.
+# In between, the Mac gives a sign of life about once a minute.
 #
 # usage: receive-report DIRECTORY ADDRESS PORT
-#   ADDRESS  the address to listen on: this computer's on the Mac's network
+#   DIRECTORY  gets the archives, and alive.txt with the signs of life. An
+#              archive that ends in .part broke off on its way
+#   ADDRESS    the address to listen on: this computer's on the Mac's network
 import http.server
 import re
 import sys
+import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 LIMIT = 1 << 30
+
+
+def say(line):
+    print(datetime.now().strftime('%H:%M:%S'), line, flush=True)
 
 
 class Receiver(http.server.BaseHTTPRequestHandler):
@@ -23,30 +32,73 @@ class Receiver(http.server.BaseHTTPRequestHandler):
             return
         stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         target = directory / f'{stamp}-{name}'
-        with open(target, 'xb') as stream:
-            for block in self.blocks(length):
-                stream.write(block)
-        self.send_response(201)
+        part = directory / f'{target.name}.part'
+        try:
+            with open(part, 'xb') as stream:
+                for block in self.blocks(length):
+                    stream.write(block)
+        except (ValueError, OSError) as error:
+            self.close_connection = True
+            say(f'{part}: {error}')
+            return
+        part.rename(target)
+        self.done(201)
+        say(target)
+        say(result(target, name.removesuffix('.tar.gz')))
+
+    def do_POST(self):
+        """A sign of life (kit/heartbeat)."""
+        found = re.fullmatch(r'/alive/([0-9]-[a-z-]+)/([0-9]{1,9})/([0-9]{1,9})', self.path)
+        if not found:
+            self.send_error(400)
+            return
+        self.done(204)
+        line = f'alive: step {found[1]}, {int(found[2]) // 60} min since the kit started, {found[3]} MB received in this start'
+        say(line)
+        with open(directory / 'alive.txt', 'a') as stream:
+            print(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'), line, file=stream)
+
+    def done(self, status):
+        self.send_response(status)
         self.send_header('Content-Length', '0')
         self.end_headers()
-        print(target, flush=True)
+
+    def log_request(self, *_):
+        """Errors only: the rest has its own line."""
 
     def blocks(self, length):
         """The request's body; curl sends what it reads from a pipe in chunks."""
         if length is not None:
             left = int(length)
-            while left and (block := self.rfile.read(min(left, 1 << 20))):
+            while left:
+                block = self.rfile.read(min(left, 1 << 20))
+                if not block:
+                    raise ValueError('the report broke off')
                 left -= len(block)
                 yield block
             return
         total = 0
-        while size := int(self.rfile.readline().split(b';')[0], 16):
+        while line := self.rfile.readline():
+            size = int(line.split(b';')[0], 16)
             total += size
             if total > LIMIT:
                 raise ValueError('the report is too large')
             yield self.rfile.read(size)
             self.rfile.readline()
-        self.rfile.readline()
+            if not size:
+                return
+        raise ValueError('the report broke off')
+
+
+def result(archive, name):
+    """What the archive says about its own step, or of all of them."""
+    member = './summary.txt' if name.endswith('-summary') else f'./{name}/result'
+    try:
+        with tarfile.open(archive) as files:
+            text = files.extractfile(member).read(8192).decode(errors='replace')
+    except (KeyError, AttributeError, EOFError, OSError, tarfile.TarError):
+        return f'no {member} in it'
+    return ''.join(c for c in text.strip() if c == '\n' or c.isprintable())
 
 
 if len(sys.argv) != 4:

@@ -1,0 +1,149 @@
+#!/bin/bash
+# kit/panel without a Mac: against stand-ins for gamescope, Steam's properties
+# and the kernel, in the ways a MacBook's screen, keys and sleep can go.
+#
+# usage: test-panel
+set -uo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+bin=$work/bin
+mkdir "$bin"
+stand_in() { { echo "#!/bin/bash"; cat; } > "$bin/$1"; chmod +x "$bin/$1"; }
+sed -E -e 's/^export PATH=.*//' -e 's/^look=.*/look=0/' -e 's/^as_user\(\).*/as_user() { "$@"; }/' -e 's|^home=.*|home=$MAC/home|' \
+  -e 's/sleep [0-9.]+/:/g' -e 's|([ "<(])/(sys\|run)/|\1$MAC/\2/|g' -e "s|'/sys/|\"\$MAC\"'/sys/|" -e 's|\$\(id -nu 1000\)||' "$root/kit/panel" > "$bin/panel"
+cp "$root/kit/panel-keys" "$bin/panel-keys"
+
+# gamescope and the driver: a property set by "xprop" acts at once.
+stand_in xprop <<'SH'
+file() { echo "$MAC/props/$1"; }
+if [[ $1 == -root && $# == 2 ]]; then [[ -e $(file "$2") ]] && cat "$(file "$2")" || echo "$2:  not found."; exit; fi
+[[ $1 == -root ]] || exit 0
+name=$2; [[ $2 != -f ]] || name=$3
+value=${*: -1}
+echo "$name(CARDINAL) = $value" > "$(file "$name")"
+mode() { echo "$1" > "$MAC/mode"; echo "[Info]  drm: selecting mode ${1%@*}@${1#*@}Hz" >> "$MAC/log"; "$MAC/state"; }
+native=3456x2234@120
+case $name in
+  GAMESCOPE_DISPLAY_MODE_NUDGE)
+    size=$(sed -n 's/^Internal screen://p' "$MAC/home/.config/gamescope/modes.cfg")
+    [[ -n $size ]] || { mode "$native"; exit; }
+    case $CASE:$size in
+      refused:2764*) echo "[Error] drm: The driver refused 2764x1788@120 on the internal panel (Invalid argument). Using the panel's own size, 3456x2234, for this session." >> "$MAC/log"; mode "$native" ;;
+      ignored:2764*) ;;
+      twice:2764*) mode "$size"; mode "$size" ;;
+      *) mode "$size" ;;
+    esac ;;
+  GAMESCOPECTRL_BASELAYER_APPID) [[ $CASE == no-focus ]] || echo "GAMESCOPE_FOCUSED_APP(CARDINAL) = $value" > "$(file GAMESCOPE_FOCUSED_APP)" ;;
+  GAMESCOPE_DYNAMIC_REFRESH)
+    now=$(< "$MAC/mode")
+    if (( value )); then [[ $CASE == no-limit ]] || { [[ $CASE != limit-drops-size ]] || now=$native; mode "${now%@*}@$value"; }
+    else [[ $CASE == limit-stays ]] || mode "${now%@*}@120"; fi ;;
+esac
+SH
+stand_in journalctl <<'SH'
+[[ $CASE != no-journal ]] || exit 1
+case "$*" in
+  *--show-cursor*) echo "-- cursor: $(wc -l < "$MAC/log")" ;;
+  *--after-cursor*-k*|*-k*--after-cursor*) cat "$MAC/kernel" ;;
+  *--after-cursor*) while [[ $1 != --after-cursor ]]; do shift; done; tail -n +$(( $2 + 1 )) "$MAC/log" ;;
+  *) cat "$MAC/log" ;;
+esac
+SH
+stand_in systemctl <<'SH'
+case "$*" in
+  suspend)
+    [[ $CASE != no-sleep ]] || { echo dcp > "$MAC/sys/power/suspend_stats/last_failed_dev"; exit 0; }
+    echo 1 > "$MAC/sys/power/suspend_stats/success"
+    [[ $CASE != sleep-drops-size ]] || { echo 3456x2234@120 > "$MAC/mode"; "$MAC/state"; } ;;
+  *gamescope-session*) [[ $CASE != sleep-ends-session ]] ;;
+  *keyboard-light*) [[ $CASE != no-keys-unit ]] ;;
+  *aurora-kbd-light*) echo active ;;
+esac
+SH
+stand_in python3 <<'SH'
+light=$MAC/sys/class/leds/mtp::kbd_backlight/brightness screen=$MAC/sys/class/backlight/apple-panel-bl/brightness
+[[ $CASE != dead-keys ]] || exit 0
+if [[ $* == *up ]]; then echo $(( $(< "$light") + 26 )) > "$light"; else echo $(( $(< "$light") - 26 )) > "$light"; fi
+[[ $CASE != shift-dims ]] || echo 100 > "$screen"
+SH
+stand_in xwininfo <<< 'echo "xwininfo: Window id: 0x400002 \"glxgears\""'
+stand_in glxgears <<< 'exit 0'
+stand_in gamescopectl <<< 'touch "$2"'
+stand_in pkill <<< ''
+
+bad=0 number=0
+check() { # CASE MODE WANTED_LINE... ; every other FAIL is wrong
+  local case=$1 mode=$2 line failed=() wanted
+  shift 2
+  export MAC=$work/$case-$mode CASE=$case
+  mkdir -p "$MAC"/{props,home/.config/gamescope,run/user/1000,sys/kernel/debug/dri/1,sys/class/drm/card1-eDP-1,sys/class/leds/mtp::kbd_backlight,sys/class/backlight/apple-panel-bl,sys/power/suspend_stats,sys/bus/iio/devices/x}
+  : > "$MAC/log"; : > "$MAC/kernel"
+  printf '#!/bin/bash\nm=$(< "$MAC/mode")\nprintf "crtc[1]: x\\n\\tenable=1\\n\\tmode: \\"%%s\\": %%s 1 2 3 0x0 0x0\\n" "${m%%@*}" "${m#*@}" > "$MAC/sys/kernel/debug/dri/1/state"\n' > "$MAC/state"; chmod +x "$MAC/state"
+  echo 3456x2234@120 > "$MAC/mode"; "$MAC/state"
+  printf '3456x2234\n2764x1788\n' > "$MAC/sys/class/drm/card1-eDP-1/modes"
+  echo 'GAMESCOPE_DISPLAY_IS_EXTERNAL(CARDINAL) = 0' > "$MAC/props/GAMESCOPE_DISPLAY_IS_EXTERNAL"
+  echo 'GAMESCOPE_DISPLAY_MODE_LIST_EXTERNAL(STRING) = "3456x2234@120 2764x1788@120"' > "$MAC/props/GAMESCOPE_DISPLAY_MODE_LIST_EXTERNAL"
+  echo 100 > "$MAC/sys/class/leds/mtp::kbd_backlight/brightness"; echo 255 > "$MAC/sys/class/leds/mtp::kbd_backlight/max_brightness"
+  echo 300 > "$MAC/sys/class/backlight/apple-panel-bl/brightness"
+  echo '[s2idle] deep' > "$MAC/sys/power/mem_sleep"
+  echo 0 > "$MAC/sys/power/suspend_stats/success"; echo > "$MAC/sys/power/suspend_stats/last_failed_dev"; echo > "$MAC/sys/power/suspend_stats/last_failed_step"
+  echo 'Dell X:1920x1080@60' > "$MAC/home/.config/gamescope/modes.cfg"
+  case $case in
+    no-list) rm "$MAC/props/GAMESCOPE_DISPLAY_MODE_LIST_EXTERNAL" ;;
+    one-size) rm "$MAC/props/GAMESCOPE_DISPLAY_MODE_LIST_EXTERNAL"; echo 3456x2234 > "$MAC/sys/class/drm/card1-eDP-1/modes" ;;
+    external) echo 'GAMESCOPE_DISPLAY_IS_EXTERNAL(CARDINAL) = 1' > "$MAC/props/GAMESCOPE_DISPLAY_IS_EXTERNAL" ;;
+    no-kind) echo '[deep]' > "$MAC/sys/power/mem_sleep" ;;
+    sleep-drops-size) echo 2764x1788@120 > "$MAC/mode"; "$MAC/state" ;;
+    no-light) rm -r "$MAC/sys/class/leds/mtp::kbd_backlight" ;;
+    started|started-*) echo 'Internal screen:2764x1788@120' >> "$MAC/home/.config/gamescope/modes.cfg"
+      echo 2764x1788@120 > "$MAC/mode"; [[ $case != started-own ]] || echo 3456x2234@120 > "$MAC/mode"
+      "$MAC/state"; echo 'drm: selecting mode 2764x1788@120Hz' >> "$MAC/log"; [[ $case != started-twice ]] || echo 'drm: selecting mode 2764x1788@60Hz' >> "$MAC/log" ;;
+    pressed) mkdir "$MAC/out"; printf '1.00 key shift+up\n1.10 light 100 126\n' > "$MAC/out/watch.txt" ;;
+    pressed-dead) mkdir "$MAC/out"; printf '1.00 key shift+up\n' > "$MAC/out/watch.txt" ;;
+  esac
+  PATH=$bin:/usr/bin bash "$bin/panel" "$mode" "$MAC/out" s2idle > "$MAC/lines" 2> "$MAC/errors"
+  number=$(( number + 1 ))
+  for wanted in "$@"; do grep -qF -- "$wanted" "$MAC/lines" || failed+=("does not say '$wanted'"); done
+  while read -r line; do
+    for wanted in "$@"; do [[ $line != *"$wanted"* ]] || continue 2; done
+    failed+=("says '$line'")
+  done < <(grep '^FAIL' "$MAC/lines")
+  # Whatever happened, the panel's own size is back and Steam's other lines stay.
+  if [[ $mode == sizes || $mode == saved ]]; then
+    [[ $(< "$MAC/home/.config/gamescope/modes.cfg") == 'Dell X:1920x1080@60' ]] || failed+=("left modes.cfg changed")
+    [[ $(< "$MAC/mode") == 3456x2234@120 ]] || failed+=("left $(< "$MAC/mode")")
+  fi
+  if (( ${#failed[@]} )); then echo "FAIL  $case $mode: $(IFS=';'; echo "${failed[*]}")"; sed 's/^/        /' "$MAC/lines" "$MAC/errors"; bad=$(( bad + 1 )); else echo "ok    $case $mode"; fi
+}
+check good sizes 'ok 2764x1788@120' 'ok 3456x2234@120' 'ok a frame limit of 60 keeps the size: 2764x1788@60' 'ok without the limit it is 2764x1788@120 again'
+check refused sizes 'FAIL [Error] drm: The driver refused 2764x1788@120' 'FAIL 2764x1788@120 was chosen, but the screen runs at 3456x2234@120' 'note the frame limit was not tried'
+check ignored sizes 'FAIL 2764x1788@120 was chosen, but the screen runs at 3456x2234@120' 'note the frame limit was not tried'
+check twice sizes 'FAIL 2764x1788@120: 2 mode switches, not one' 'ok 3456x2234@120'
+check no-focus sizes 'note the frame limit was not tried'
+check no-limit sizes 'FAIL with a frame limit of 60 at 2764x1788@120 the screen runs at 2764x1788@120'
+check limit-drops-size sizes 'FAIL with a frame limit of 60 at 2764x1788@120 the screen runs at 3456x2234@60' 'FAIL without the limit the screen runs at 3456x2234@120'
+check limit-stays sizes 'FAIL without the limit the screen runs at 2764x1788@60'
+check no-list sizes 'FAIL the driver has 2764x1788 3456x2234 but gamescope offers no size'
+check one-size sizes 'note the driver has one size'
+check external sizes 'note the screen in use is not a built-in one'
+check good keys 'ok Shift with brightness up: the light went from 100 to 126' 'ok Shift with brightness down: the light went from 126 to 100' "ok the light's keys are bound"
+check dead-keys keys 'FAIL Shift with brightness up: the light went from 100 to 100' 'FAIL Shift with brightness down: the light went from 100 to 100'
+check shift-dims keys 'FAIL Shift with brightness up also changed the screen, from 300 to 100'
+check no-keys-unit keys 'FAIL steamos-aurora-keyboard-light.service does not run'
+check no-light keys 'note this Mac has no keyboard light'
+check started saved 'ok Game Mode started at the saved 2764x1788@120'
+check started-own saved 'FAIL 2764x1788@120 was saved, but Game Mode started at 3456x2234@120'
+check started-twice saved 'FAIL Game Mode started with 2 mode switches, not one'
+check good saved
+check pressed person 'note a person'
+check pressed-dead person "FAIL Shift with the brightness keys did not change the keyboard's light"
+check good person 'note nobody pressed'
+check good sleep 'ok the Mac slept (s2idle) and woke' 'ok after sleep the screen still runs at 3456x2234@120' 'ok Game Mode still runs'
+check sleep-drops-size sleep 'FAIL the screen ran at 2764x1788@120 before sleep and at 3456x2234@120 after'
+check no-sleep sleep 'FAIL the Mac did not sleep: '
+check no-kind sleep "FAIL this Mac's kernel has no s2idle sleep"
+check no-journal sleep "FAIL gamescope's log could not be read" 'ok the Mac slept (s2idle) and woke'
+check sleep-ends-session sleep 'FAIL Game Mode did not survive sleep'
+if (( bad )); then echo "test-panel: $bad of $number cases failed"; exit 1; fi
+echo "test-panel: all $number cases passed"

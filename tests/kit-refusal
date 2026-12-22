@@ -28,7 +28,7 @@ good() {
 }
 check() {
   local expected=$1 name=$2 output status=0
-  output=$("$root/kit/storage-guard" "$sys" "$proc") || status=$?
+  output=$("$root/kit/storage-guard" "$sys" "$proc" 2>&1) || status=$?
   if [[ $expected == accept && $status == 0 ]] || { [[ $expected != accept && $status == 1 ]] && grep -qF -- "$expected" <<< "$output"; }; then
     echo "ok    $name"
   else
@@ -58,10 +58,16 @@ good; ln -s ../devices/platform/soc/gone/nvme0n1 "$sys/block/nvme0n1"; check "di
 good; echo ' 259 0 1 nvme0n1' >> "$proc/partitions"; check "kernel lists nvme0n1" "a disk only /proc/partitions has"
 good; rm -r "$sys/block"; check "no $sys/block" "no list of disks"
 good; rm "$proc/partitions"; check "no $proc/partitions" "no list of partitions"
+good; rm "$proc/partitions"; mkdir "$proc/partitions"; check "no $proc/partitions" "a list of partitions that cannot be read"
+# A long list goes through a file in /tmp, which a full disk has no room for.
+good; for number in {1..9999}; do echo " 7 $number 1 loop$number"; done >> "$proc/partitions"; check accept "a long list of partitions"
+trap '' XFSZ; ulimit -Sf 0
+check "partitions could not be looked at" "a long list and no room for it"
+ulimit -Sf unlimited; trap - XFSZ
 
 # The kit's own initramfs, from its first program, on this machine. It must stop
 # before the watchdog, and before it touches a module or makes a disk. It then
-# restarts the machine after 60 seconds, which is this one: real root, as in a
+# restarts the machine after a minute or two, which is this one: real root, as in a
 # privileged container, may do that from any namespace. So what restarts it is
 # /dev/null here, and the kit is killed before (unshare ignores SIGTERM).
 if [[ -n ${1:-} ]]; then
@@ -73,7 +79,12 @@ if [[ -n ${1:-} ]]; then
     echo "$2" > "$work/$1.arguments"
     timeout -s KILL 30 unshare --user --map-root-user --mount --pid --net --fork --kill-child bash -euc '
       cd "$1"; mkdir -p dev proc sys
-      mount --rbind /dev dev; mount -t proc proc proc; mount --rbind /sys sys
+      # As the kernel makes it on a Mac, without the links others add (/dev/fd).
+      mount -t tmpfs -o mode=755 tmpfs dev
+      for node in null zero random urandom tty console watchdog; do
+        if [[ -c /dev/$node ]]; then touch "dev/$node"; mount --bind "/dev/$node" "dev/$node"; fi
+      done
+      mount -t proc proc proc; mount --rbind /sys sys
       mount --bind "$2" proc/cmdline
       mount --bind dev/null proc/sysrq-trigger
       if [[ -e dev/watchdog ]]; then mount --bind dev/null dev/watchdog; fi
@@ -82,7 +93,7 @@ if [[ -n ${1:-} ]]; then
   stopped() { # LOG NAME REASON
     sed 's/^/        /' "$work/$1.log"
     if grep -q -- "$3" "$work/$1.log" && grep -q '^AURORA KIT: STOPPED' "$work/$1.log" \
-      && ! grep -qE 'watchdog|test-disk|mount the|Starting' "$work/$1.log"; then
+      && ! grep -qE 'watchdog|test-disk|mount the|Starting|/dev/fd/' "$work/$1.log"; then
       echo "ok    the kit's first program stops $2"
     else
       echo "FAIL  the kit's first program did not stop $2"; failed=1

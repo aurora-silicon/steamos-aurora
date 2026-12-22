@@ -12,6 +12,7 @@ export PATH=/usr/bin
 here=$(dirname "$(realpath "$0")") out=$1 url=$2 moment=$3
 shift 3
 disk=$(realpath /dev/disk/by-partsets/other/rootfs)
+[[ -b $disk ]] || { echo "there is no other slot to update"; exit 1; }
 ! findmnt --source "$disk" || { echo "$disk is mounted"; exit 1; }
 written() { awk '{print $7}' "/sys/class/block/${disk##*/}/stat"; }
 grubenv=/usr/lib/steamos-aurora/grubenv

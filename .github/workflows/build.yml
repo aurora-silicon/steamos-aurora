@@ -6,7 +6,7 @@ name: Build
 # Everything here is signed with a throwaway key, so no installed Mac accepts it.
 on:
   push:
-    branches: [ci-dev/kit-usb]
+    branches: [ci-dev/kit-unattended]
 permissions:
   contents: read
   actions: read
@@ -23,143 +23,102 @@ env:
   # head until it merges).
   INSTALLER_COMMIT: 5b2e638a82e273b152b80b51a3b9efdef09dc69a
 jobs:
-  # First only the drive: is it what the kit takes for a USB drive, and does it
-  # keep what is written to it?
-  drive:
+  kit:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Plug a virtual USB drive in
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image
+          path: /home/runner/steamos-aurora
+          run-id: 51088319334
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: payload
+          path: /home/runner/steamos-aurora/payload
+          run-id: 51088319334
+          github-token: ${{ github.token }}
+      - name: Build the builder container
+        run: .github/scripts/builder builder
+      - name: Build the hardware test kit
         run: |
-          uname -r
-          sudo truncate -s 8G /usb.img
-          disk=$(sudo tests/virtual-usb /usb.img AURORA-CI-1)
-          echo "DISK=$disk" >> "$GITHUB_ENV"
-          readlink -f "/sys/block/${disk##*/}"
-          udevadm settle
-          udevadm info -q property "$disk" | grep -E '^(DEVPATH|ID_BUS|ID_USB_SERIAL|ID_USB_SERIAL_SHORT|ID_MODEL|ID_PATH)='
-          lsblk -o NAME,SIZE,TRAN,VENDOR,MODEL,SERIAL,LOG-SEC,PHY-SEC,DISC-GRAN
-      - name: It keeps what is written, and shows new partitions
+          tar -C "$WORK" --sparse -xf "$WORK/image.tar.zst"
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder kit/build-kit /work/bundle /work/payload /work/kit
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/kit"
+          { echo '### Hardware test kit'; echo '```'; ls -l "$WORK/kit"; cat "$WORK/kit/cmdline"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The kit refuses to start on this machine
         run: |
-          head -c 1G /dev/urandom > "$RUNNER_TEMP/random"
-          printf 'label: gpt\nstart=1MiB, size=2GiB\nsize=2GiB\n' | sudo sfdisk -q "$DISK"
-          # (This machine's udev looks at new partitions, and is in the way then.)
-          udevadm settle
-          sudo blockdev --rereadpt "$DISK"
-          udevadm settle
-          time sudo dd if="$RUNNER_TEMP/random" of="${DISK}2" bs=4M oflag=direct conv=fsync status=none
-          echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
-          time sudo cmp -n "$(( 1 << 30 ))" "$RUNNER_TEMP/random" "${DISK}2"
-          sudo mkfs.ext4 -q "${DISK}1"
-          sudo mount "${DISK}1" /mnt
-          if sudo blockdev --rereadpt "$DISK"; then echo "a mounted partition is not in use"; exit 1; fi
-          sudo umount /mnt
-          udevadm settle
-          sudo blockdev --rereadpt "$DISK"
-          lsblk -f "$DISK"
-      # Why kit/test-disk removes udev's socket: it stays when udevd ends, and
-      # "udevadm trigger --settle" then waits for nobody.
-      - name: What udevd leaves behind
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work:ro" -w /src builder tests/kit-refusal /work/kit
+      - name: What is in the kit
         run: |
-          sudo unshare --mount --net --pid --fork --mount-proc bash -euc '
-            mount -t tmpfs tmpfs /run; mkdir /run/udev
-            export SYSTEMD_IN_CHROOT=0
-            /usr/lib/systemd/systemd-udevd --daemon; udevadm control --exit
-            while pgrep -x systemd-udevd > /dev/null; do sleep 0.1; done
-            ls -l /run/udev
-            [[ -S /run/udev/control ]]
-            status=0; timeout 20 udevadm trigger --settle "$1" || status=$?
-            echo "udevadm trigger --settle: $status (124: it still waited after 20 seconds)"
-            [[ $status == 124 ]]' - "${DISK}2"
-      - if: always()
-        run: sudo dmesg | grep -iE 'usb|vhci|scsi|sd[a-z]' | tail -n 60; cat /usb.img.log
+          git show ec2aed082d162badaaf23de6a42adf6e0995d967:layer/sources > "$WORK/pins"
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder .github/scripts/kit-content /work/kit /work/pins
+          cat "$WORK/kit/SHA256SUMS"; sha256sum "$WORK/kit/SHA256SUMS"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+          compression-level: 0
+          retention-days: 3
 
-  # The kit of run 51099456286, on a USB drive.
-  usb:
-    needs: drive
+  # By itself: the tests of the kit don't wait for it.
+  boot:
+    needs: kit
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 200
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # This branch's: all steps pass.
-          - kit: this-branch
-            files: kit/test-disk kit/start kit/checks
-          # Without the rule and the check for it: the update has to fail.
-          - kit: no-rule
-            files: kit/test-disk
-          # The check has to find that the rule is missing.
-          - kit: check-only
-            files: kit/test-disk kit/checks
+        # Every step passes; and one check fails, which must not end the test.
+        run: [all-pass, failed-check]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - run: .github/scripts/free-disk
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: kit
           path: /home/runner/steamos-aurora/kit
-          run-id: 51099456286
-          github-token: ${{ github.token }}
-      - name: The kit, with ${{ matrix.files || 'nothing changed' }}
-        env:
-          FILES: ${{ matrix.files }}
+      # In RAM, as on a Mac: two slots take most of what this machine has.
+      - name: The kit, without a Mac
         run: |
           sudo apt-get update -q > /dev/null
           sudo apt-get install -y -q libarchive-tools > /dev/null
-          ( cd "$WORK/kit" && sha256sum --strict -c --quiet SHA256SUMS )
-          mkdir "$WORK/files"
-          zstd -dcf "$WORK/kit/initramfs.img" | sudo bsdtar -C "$WORK/files" -xf -
-          for file in kit/test-disk kit/start kit/checks; do
-            if sudo cmp -s "$WORK/files/$file" "$file"; then echo "$file is the same: nothing to test"; exit 1; fi
-          done
-          if [[ -n $FILES ]]; then
-            # shellcheck disable=SC2086
-            sudo cp --parents $FILES "$WORK/files/"
-            ( cd "$WORK/files" && sudo find . -mindepth 1 -print0 | sort -z \
-              | sudo bsdtar --null --uid 0 --gid 0 --no-recursion --format newc -cf - -T - ) | zstd -q -T0 -1 > "$WORK/initramfs.img"
-            mv "$WORK/initramfs.img" "$WORK/kit/initramfs.img"
-          fi
-          sudo rm -r "${WORK:?}/files"
-      - name: The kit on the USB drive
-        id: boot
-        continue-on-error: true
-        run: |
-          sudo modprobe zram
-          sudo truncate -s 64G /usb.img
-          disk=$(sudo tests/virtual-usb /usb.img AURORA-CI-1)
-          lsblk -o NAME,SIZE,TRAN,SERIAL,LOG-SEC "$disk"
-          sudo tests/kit-boot "$WORK/kit" "$WORK/kit-boot" "$WORK/valve" AURORA-CI-1
-      - name: What the report says of the drive
+          sudo modprobe zram || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null
+          sudo fallocate -l 8G /kit-boot.swap
+          sudo chmod 600 /kit-boot.swap
+          sudo mkswap /kit-boot.swap > /dev/null
+          sudo swapon /kit-boot.swap
+          sudo tests/kit-boot ${{ matrix.run == 'failed-check' && '--failed-check' || '' }} "$WORK/kit" "$WORK/kit-boot" "$WORK/valve"
+      - name: What the slots showed, and the memory they took
         if: always()
         run: |
           mkdir "$WORK/last"
           [[ -d $WORK/kit-boot/report ]] || { echo "the kit did not start"; exit; }
           last=$(sudo find "$WORK/kit-boot/report" -name '*.tar.gz' | sort | tail -n 1)
-          [[ -z $last ]] || sudo tar -C "$WORK/last" -xf "$last"
-          for file in "$WORK"/last/*/{usb-disk,rauc,starts}.txt; do
-            if sudo test -e "$file"; then echo "== ${file#"$WORK/last/"}"; sudo tail -n 60 "$file"; fi
+          sudo tar -C "$WORK/last" -xf "$last"
+          for checks in "$WORK"/last/*/[AB]/checks.txt; do
+            echo "== ${checks#"$WORK/last/"}"
+            sudo grep -E '^(slot|hostname|time zone|keyboard|frame|start|steam|fex)' "$checks"
           done
-          sudo du -h /usb.img; df -h /
-      - name: As it should be
-        env:
-          KIT: ${{ matrix.kit }}
-          BOOT: ${{ steps.boot.outcome }}
-        run: |
-          steps=$WORK/kit-boot/steps.txt
-          sudo cat "$steps"
-          case $KIT in
-            this-branch) [[ $BOOT == success ]] ;;
-            as-built) [[ $BOOT == failure ]]; sudo grep -a 'Running in chroot, ignoring' "$WORK/kit-boot/console.log" ;;
-            no-rule) sudo grep -E '^2\. A: checks +PASS$' "$steps"; sudo grep -E '^3\. A: update +FAIL' "$steps" ;;
-            check-only) sudo grep -E "^2\. A: checks +FAIL: udev does not know sd[a-z]1 as the system's$" "$steps"
-              sudo grep -E "Steam's rule for USB drives started for sd" "$steps" ;;
-          esac
+          for file in "$WORK"/last/*/{starts.txt,refused/refused.txt,cut/{rauc,starts,bootconf}.txt}; do
+            if sudo test -e "$file"; then echo "== ${file#"$WORK/last/"}"; sudo tail -n 20 "$file"; fi
+          done
+          for links in "$WORK"/last/*/partsets.txt; do
+            echo "== ${links#"$WORK/last/"}"
+            sudo cat "$links"
+          done
+          sudo awk '/^[0-9][0-9]:/ {t = $1} /zram[1-9]\/mm_stat/ {getline; if ($3 > most) {most = $3; when = t; data = $1}}
+            END {printf "The test disk took at most %.2f GiB of RAM (%s, for %.2f GiB); its limit is %.2f GiB\n", most / 2^30, when, data / 2^30, 24200000 * 1024 * 0.6 / 2^30}' "$WORK/kit-boot/memory.log"
       # Logs only: Valve's files stay on the runner.
       - name: Collect the logs
         if: always()
@@ -167,12 +126,83 @@ jobs:
           mkdir -p "$WORK/logs"
           sudo cp -r "$WORK"/kit-boot/{*.log,*.txt,report} "$WORK/logs/" || :
           sudo dmesg > "$WORK/logs/host-dmesg.txt"
-          cp /usb.img.log "$WORK/logs/virtual-usb.txt" || :
           sudo chown -R "$(id -u)" "$WORK/logs"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: kit-usb-logs-${{ matrix.kit }}
+          name: kit-boot-logs-${{ matrix.run }}
           path: /home/runner/steamos-aurora/logs
           if-no-files-found: ignore
           retention-days: 14
+
+  # With nobody at the Mac the result must arrive over the network, or the Mac
+  # must say why not and restart.
+  network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the machine
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/machine:/out" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed squashfs-tools e2fsprogs curl xz > /dev/null
+            /repo/tests/kit-network-machine /out
+            chown -R "$1" /out' _ "$(id -u):$(id -g)"
+      - name: Networks that come late, go away or are never there
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          tests/kit-network "$RUNNER_TEMP/machine" "$RUNNER_TEMP/network"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-network-logs
+          path: ${{ runner.temp }}/network
+          if-no-files-found: ignore
+          retention-days: 14
+
+  silence:
+    needs: kit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+      # The kit's files from the kit itself in the place of the checkout's.
+      - name: Take the kit apart
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          mkdir "$RUNNER_TEMP/look"
+          zstd -dcf "$WORK/kit/initramfs.img" | sudo bsdtar -C "$RUNNER_TEMP/look" -xf - --exclude '*kit/bundle*'
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/look"
+          cat "$RUNNER_TEMP/look/kit/version"
+          cp -r "$RUNNER_TEMP/look/kit/." kit/
+          git status --short
+      - name: Every step of a reinstall, and the slots' GRUB
+        if: always()
+        run: |
+          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio > /dev/null
+          python3 -B -m unittest discover -s tests
+          sudo tests/test-kit-safeguards
+          tests/uml "$RUNNER_TEMP/uml"
+          tests/kit-unpack "$RUNNER_TEMP/uml" "$RUNNER_TEMP/unpack" "$WORK/kit"
+          tests/test-panel
+          sudo modprobe uinput || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null; sudo modprobe uinput; }
+          sudo timeout 12 kit/panel-keys watch "$RUNNER_TEMP/keys.txt" &
+          sleep 2; sudo kit/panel-keys press shift up; sudo kit/panel-keys press down; wait || :
+          cat "$RUNNER_TEMP/keys.txt"
+          diff <(cut -d' ' -f2- "$RUNNER_TEMP/keys.txt" | grep ^key) <(printf 'key shift+up\nkey down\n')
+          tools/test-reinstall
+          tools/test-boot-menu
+          tests/test-peripherals
+          tests/test-speakers kit/speakers
+

@@ -27,7 +27,8 @@ fi
 (( $# == 3 )) || fail "usage: lay-out-disk BUNDLE DISK INSTALL_CONF"
 bundle=$(realpath "$1") disk=$(realpath "$2") conf=$(realpath "$3")
 [[ -b $disk ]] || fail "$disk is not a block device"
-[[ -z $(wipefs --noheadings "$disk") && $(lsblk -nro NAME "$disk" | wc -l) == 1 ]] || fail "$disk is not empty"
+signatures=$(wipefs --noheadings "$disk") && names=$(lsblk -nro NAME "$disk") || fail "what is on $disk could not be read"
+[[ -z $signatures && $(wc -l <<< "$names") == 1 ]] || fail "$disk is not empty"
 # The payload has more on the ESP than the bundle, and SteamOS's first boot must
 # cope with it.
 [[ -d $bundle/esp/aurora/recovery/ ]] || fail "$bundle/esp is not an ESP from kit/installer-esp"

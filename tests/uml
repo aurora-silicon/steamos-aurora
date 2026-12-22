@@ -1,0 +1,23 @@
+#!/bin/bash
+# Get Debian's User Mode Linux, a kernel that is an ordinary program, for
+# tests/kit-network and tests/kit-unpack, and a busybox that needs no libraries.
+#
+# usage: uml OUTPUT_DIR     gets linux, modules/VERSION and busybox. Packages
+#                           that are there already are not fetched again
+set -euo pipefail
+(( $# == 1 )) || { echo "usage: uml OUTPUT_DIR" >&2; exit 2; }
+mkdir -p "$1"
+cd "$1"
+package() { # NAME SHA256 SNAPSHOT PATH: its files, as a tar archive
+  [[ -s $1.deb ]] || { curl -sSfL --retry 5 --retry-all-errors -o "$1.part" "https://snapshot.debian.org/archive/debian/$3/pool/main/$4"; mv "$1.part" "$1.deb"; }
+  echo "$2  $1.deb" | sha256sum -c --quiet >&2
+  bsdtar -xOf "$1.deb" data.tar.xz | xz -dc
+}
+package uml d925b3b5ba1c95d4f2d0fb9e8cbaa881f5d98c169f79ae6969a28080fbc155f5 20261112T143323Z \
+  u/user-mode-linux/user-mode-linux_7.3um1_amd64.deb > uml.tar
+bsdtar -xOf uml.tar ./usr/bin/linux.uml > linux
+bsdtar -xf uml.tar --strip-components 4 ./usr/lib/uml/modules
+rm uml.tar
+package busybox 2c61350600c038f3612363b9cad0a8eb67d11d9b7c9369afd2f706cb7d38e05f 20260726T082715Z \
+  b/busybox/busybox-static_1.38.0-3_amd64.deb | bsdtar -xOf - ./usr/bin/busybox > busybox
+chmod 755 linux busybox
