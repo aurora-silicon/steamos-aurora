@@ -41,6 +41,11 @@ jobs:
       - name: The partitions' names in the initramfs
         # As root: Ubuntu lets no other user mount in a namespace of its own.
         run: sudo tools/test-partsets
+      # The guard's part that needs no container.
+      - name: No speakers without their protection
+        run: |
+          tools/test-speaker-rule
+          tools/test-speaker-guard
 
   layer:
     runs-on: ubuntu-24.04-arm

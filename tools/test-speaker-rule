@@ -1,0 +1,115 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""60-steamos-aurora-speakers-off.conf hides a Mac's speaker PCM (1) and its
+sense PCM (2), whatever the card is called and in every way WirePlumber makes a
+node for them, and nothing else. This applies the file's matches, as PipeWire
+does, to the properties WirePlumber's nodes were seen to have in each of these
+ways. No sound device and no WirePlumber is needed.
+
+usage: test-speaker-rule [RULE_FILE]"""
+import re
+import sys
+from pathlib import Path
+
+SHARE = Path(__file__).resolve().parent.parent / 'layer/files/usr/share'
+RULE = SHARE / 'wireplumber/wireplumber.conf.d/60-steamos-aurora-speakers-off.conf'
+SETTING = SHARE / 'steamos-aurora/wireplumber/wireplumber.conf.d/50-alsa-config.conf'
+
+# Cards with the speakers on PCM 1: names that Macs have, and one of each form
+# that a later one may have.
+MACS = ['AppleJ274', 'AppleJ314', 'AppleJ473', 'AppleJ616', 'AppleJ700', 'AppleJ773g', 'AppleJ775D', 'AppleJ873',
+        'AppleK114', 'AppleK114c', 'AppleJ999', 'AppleK9', 'AppleJ1234x']
+# A Mac's other cards, and other makers'.
+OTHERS = ['AppleJack', 'AppleJ700Mic', 'HDMI', 'USBC', 'Headset', 'Apple', 'NotAppleJ314']
+
+# Each way: the properties of the node for one PCM of a card.
+WAYS = {
+    'the UCM profile': lambda card, pcm: {
+        'api.alsa.path': f'hw:{card},{pcm}' if pcm else f'hw:{card}', 'alsa.id': card, 'alsa.device': str(pcm)},
+    'Pro Audio': lambda card, pcm: {'api.alsa.path': f'hw:3,{pcm}', 'alsa.id': card, 'alsa.device': str(pcm)},
+    # Then PipeWire does not know the PCM's number: only the path has it.
+    'Pro Audio, the PCM is busy': lambda card, pcm: {'api.alsa.path': f'hw:3,{pcm}', 'alsa.id': card},
+    'without ACP': lambda card, pcm: {
+        'api.alsa.path': f'hw:3,{pcm}', 'api.alsa.card.id': card, 'api.alsa.pcm.device': str(pcm)},
+    'only a path, by name': lambda card, pcm: {'api.alsa.path': f'hw:CARD={card},DEV={pcm}'},
+    'only a path, in a UCM namespace': lambda card, pcm: {'api.alsa.path': f'_ucm0001.hw:{card},{pcm},0'},
+}
+
+
+def parse(text):
+    """The relaxed JSON of PipeWire's files: '=' or ':' and commas are optional."""
+    tokens = re.findall(r'#[^\n]*|"(?:[^"\\]|\\.)*"|[{}\[\]]|[^\s{}\[\]=:,"#]+', text)
+    tokens = iter([t for t in tokens if not t.startswith('#')] + [None])
+
+    def value(token):
+        if token == '{':
+            result = {}
+            while (key := next(tokens)) != '}':
+                result[scalar(key)] = value(next(tokens))
+            return result
+        if token == '[':
+            result = []
+            while (item := next(tokens)) != ']':
+                result.append(value(item))
+            return result
+        return scalar(token)
+
+    def scalar(token):
+        if token is None or token in '{}[]':
+            sys.exit('test-speaker-rule: the file ends or nests where it must not')
+        return re.sub(r'\\(.)', r'\1', token[1:-1]) if token.startswith('"') else token
+
+    result = {}
+    while (key := next(tokens)) is not None:
+        result[scalar(key)] = value(next(tokens))
+    return result
+
+
+def matches(pattern, value):
+    """pw_conf_match_rules(): '!' negates, '~' is an extended regular expression."""
+    if pattern == 'null':
+        return value is None
+    negate = pattern.startswith('!')
+    pattern = pattern[negate:]
+    if value is None:
+        return negate
+    found = re.search(pattern[1:], value) is not None if pattern.startswith('~') else pattern == value
+    return found != negate
+
+
+def result(rules, properties):
+    """The properties after the rules."""
+    properties = dict(properties)
+    for rule in rules:
+        if any(all(matches(p, properties.get(k)) for k, p in match.items()) for match in rule['matches']):
+            properties.update(rule['actions'].get('update-props', {}))
+    return properties
+
+
+def main():
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else RULE
+    rules = parse(path.read_text())['monitor.alsa.rules']
+    checks = failed = 0
+
+    def check(what, got, expected):
+        nonlocal checks, failed
+        checks += 1
+        if got != expected:
+            failed += 1
+            print(f'FAIL  {what}: {got}, not {expected}')
+
+    for way, node in WAYS.items():
+        for card in MACS + OTHERS:
+            for pcm in (0, 1, 2, 3, 10, 12):
+                hidden = result(rules, node(card, pcm)).get('node.disabled') == 'true'
+                check(f'{way}, {card}, PCM {pcm}', 'hidden' if hidden else 'has a node',
+                      'hidden' if card in MACS and pcm in (1, 2) else 'has a node')
+    setting = parse(SETTING.read_text())['monitor.alsa.rules']
+    for name, expected in (('alsa_card.platform-sound', 'true'), ('alsa_card.usb-Maker_DAC-00', None)):
+        check(f'Pro Audio turned off for {name}', result(setting, {'device.name': name}).get('api.acp.disable-pro-audio'), expected)
+    if failed:
+        sys.exit(f'test-speaker-rule: {failed} of {checks} checks failed')
+    print(f'test-speaker-rule: all {checks} checks passed')
+
+
+main()

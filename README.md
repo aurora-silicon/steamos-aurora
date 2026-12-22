@@ -11,6 +11,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
 - `tools/test-speaker-guard [UNITS]`: check that the built-in speakers go away whenever speakerguardd does not protect them, also when systemd or speakerguardd fail; with speakerguardd's units, in containers under systemd.
+- `tools/test-speaker-rule`: check that no built-in speaker gets an output of its own, whatever its card is called and in every audio profile.
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
 - `tools/assemble-payload INSTALLER BUNDLE DIR`: turn the bundle into the installer payload with the installer's own assembler.
 - `tools/macos-developer-build INSTALLER PAYLOAD_DIR DIR`: on macOS, build an ad-hoc developer installer that trusts a throwaway test key and installs the local payload.

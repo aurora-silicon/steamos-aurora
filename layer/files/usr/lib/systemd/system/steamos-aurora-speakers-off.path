@@ -1,0 +1,13 @@
+[Unit]
+Description=Watch for speakers that are linked or dropped without speakerguardd v2 running
+# For what the units do not tell: an upgrade started by hand, and provisioning
+# that drops the speakers without failing.
+
+[Path]
+# speakerguardd writes it each time it links or drops the speakers.
+PathChanged=/run/speakerguardd-graph/state
+# An upgrade closes it when it ends, also when it is killed.
+PathChanged=/run/aurora-speaker-upgrade.lock
+
+[Install]
+WantedBy=multi-user.target
