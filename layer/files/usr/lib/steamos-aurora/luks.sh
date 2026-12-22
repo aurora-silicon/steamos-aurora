@@ -86,9 +86,11 @@ luks_whole() {
 # some of them, since then all, so an update could lock an owner out. Of a
 # password over 2047 bytes it hands on nothing. The limit is that of
 # cryptsetup's own prompt, for whoever opens the disk with another system.
-# It sees only what the question for the password hands on: read has every key's
-# characters, but dialog, at the first boot, not those of Tab and the arrow keys.
+# It can't see every such key: dialog, at the first boot, uses Tab and the arrow
+# keys itself, and neither it nor read hands on Ctrl+Space, which ends systemd's
+# prompt. So each question for a new password has PASSWORD_KEYS.
 # usage: password_flaw PASSWORD
+PASSWORD_KEYS="It can have letters, digits, symbols and spaces, but no keys such as Tab, the arrows or Ctrl."
 password_flaw() {
   local LC_ALL=C.UTF-8
   if [[ $1 == *[[:cntrl:]]* ]]; then
