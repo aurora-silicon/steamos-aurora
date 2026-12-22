@@ -2,7 +2,8 @@
 # Update SteamOS from the booted slot as SteamOS's updater does, with RAUC, for
 # tools/vm-test, tests/lifecycle and the hardware kit. DIR gets rauc.txt (its
 # output, then "rauc exit STATUS"), rauc-journal.txt and bootconf.txt (the
-# images SteamOS can boot, then the one it boots next).
+# images SteamOS can boot, then the one it boots next) and starts.txt (what
+# slot-starts says of the other slot before it starts for the first time).
 #
 # usage: slot-update DIR BUNDLE_URL
 export PATH=/usr/bin
@@ -14,4 +15,5 @@ echo "rauc exit $?" >> "$1/rauc.txt"
 journalctl -b -u rauc --no-pager > "$1/rauc-journal.txt"
 steamos-bootconf list-images > "$1/bootconf.txt" 2>&1
 steamos-bootconf selected-image >> "$1/bootconf.txt" 2>&1
+bash "$(dirname "$0")/slot-starts" /dev/disk/by-partsets/other/efi > "$1/starts.txt" 2>&1
 sync

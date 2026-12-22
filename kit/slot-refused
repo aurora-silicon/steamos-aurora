@@ -1,0 +1,64 @@
+#!/bin/bash
+# Two updates from the booted slot that must be refused before anything of the
+# other slot changes, for tests/lifecycle and the hardware kit: one to a build
+# Aurora has no layer for, and one when the other slot's count of starts cannot
+# be written, for which SteamOS's timers have already stopped.
+#
+# usage: slot-refused DIR BUNDLE_URL
+#   DIR/refused.txt gets a line for each thing that held (want lists them)
+export PATH=/usr/bin
+here=$(dirname "$(realpath "$0")") out=$1 url=$2
+mkdir -p "$out"
+booted=$(steamos-bootconf this-image)
+other=B
+[[ $booted != B ]] || other=A
+sets=/dev/disk/by-partsets/$other
+
+# All that an update changes: what was written to the other slot's partitions,
+# its boot configuration on the ESP and its starts, then the timers that run.
+state() {
+  local part
+  for part in efi rootfs var; do
+    echo "$part: $(awk '{print $7}' "/sys/class/block/$(basename "$(realpath "$sets/$part")")/stat") sectors written"
+  done
+  echo "boot configuration: $(sha256sum "/esp/SteamOS/conf/$other.conf" 2>&1)"
+  echo "starts: $(bash "$here/slot-starts" "$sets/efi")"
+}
+timers() { systemctl list-units --full --plain --no-legend --type=timer --state=active | awk '{print $1}' | sort; }
+before() { state > "$out/$1-before.txt"; timers > "$out/$1-timers-before.txt"; }
+after() { # NAME REASON
+  state > "$out/$1-after.txt"; timers > "$out/$1-timers-after.txt"
+  ! grep -qx 'rauc exit 0' "$out/$1/rauc.txt" && echo "$1: refused"
+  grep -qF "$2" "$out/$1"/rauc{,-journal}.txt && echo "$1: says why"
+  cmp "$out/$1-before.txt" "$out/$1-after.txt" && echo "$1: the other slot is as it was"
+  [[ -s $out/$1-timers-before.txt && -z $(comm -23 "$out/$1-timers-before.txt" "$out/$1-timers-after.txt") ]] && echo "$1: the timers run"
+  [[ $(tail -n 1 "$out/$1/bootconf.txt") == "$booted" ]] && echo "$1: the booted slot still starts"
+}
+{
+  # Another build in the kept layer's manifest makes the offered one look new,
+  # and Aurora's server is asked under an address where there never is a layer.
+  kept=/var/boot/steamos-aurora/layer/layer.json conf=/usr/lib/steamos-aurora/layer.conf
+  build=$(jq -r .steamos_build_id "$kept")
+  jq '.steamos_build_id = "19700101.1"' "$kept" > /run/kit-layer.json
+  sed 's|^LAYER_URL=.*|&/none|' "$conf" > /run/kit-layer.conf
+  before no-layer
+  mount --bind /run/kit-layer.json "$kept" && mount --bind /run/kit-layer.conf "$conf" \
+    && bash "$here/slot-update" "$out/no-layer" "$url"
+  umount "$conf" "$kept"
+  after no-layer "no Aurora layer for SteamOS $build"
+
+  efi=$(realpath "$sets/efi")
+  before no-count
+  mount --bind /dev/null "$efi" && bash "$here/slot-update" "$out/no-count" "$url"
+  umount "$efi"
+  after no-count "its starts can't be taken away"
+} > "$out/refused.txt" 2>&1
+want=()
+for name in no-layer no-count; do
+  want+=("$name: refused" "$name: says why" "$name: the other slot is as it was" "$name: the timers run" "$name: the booted slot still starts")
+done
+status=0
+for line in "${want[@]}"; do
+  grep -qxF -- "$line" "$out/refused.txt" || { echo "a refused update: not '$line' (${out##*/}/refused.txt)"; status=1; }
+done
+exit "$status"
