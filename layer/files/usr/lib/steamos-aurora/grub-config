@@ -42,18 +42,24 @@ config=$(cat <<'GRUB'
 # SteamOS has not confirmed. SteamOS clears it where it marks the slot booted
 # (steamos-boot.service). After three such starts the other slot starts
 # instead, until an update writes this slot again. Chosen in the menu, a slot
-# always gets one more start. A kernel that does not even load starts the other
-# slot at once. By itself this starts only a slot with starts left, and counts
-# before it goes on, so two slots that fail end in the menu.
+# always gets one more start. A kernel that GRUB cannot start, or that has no
+# initramfs, starts the other slot at once. By itself this starts only a slot
+# with starts left, and counts before it goes on, so two slots that fail end in
+# the menu.
 #
 # Only the disk GRUB started from is searched: U-Boot shows every NVMe
 # namespace as a disk, and probing the others can wedge its NVMe queue.
+#
+# chainloader tells the program it starts that it came from $root, wherever the
+# file is. The other GRUBs read their configuration from there, so root must be
+# the file's partition first.
 
 terminal_output console
+set own_root="$root"
 
 function find_partition { # PARTITION_UUID FILE: sets found
   set found=
-  regexp --set=1:disk '^([^,]+),' "$root"
+  regexp --set=1:disk '^([^,]+),' "$own_root"
   for number in @NUMBERS@; do
     if test -f "($disk,gpt$number)$2"; then
       probe --set=uuid --part-uuid "($disk,gpt$number)"
@@ -116,23 +122,31 @@ if [ "$recovery" = 1 ]; then
 fi
 
 menuentry "SteamOS (slot @SLOT@)" --id this {
+  # Another entry may have failed before this one.
+  set root="$own_root"
   set tries=1
   if [ "$own_tries" = 1 ]; then set tries=2; fi
   if [ "$own_tries" = 2 ]; then set tries=3; fi
   if [ "$own_tries" = 3 ]; then set tries=3; fi
   set counted="$tries"
   save_env tries
-  if linux /aurora/vmlinuz @CMDLINE@; then
-    initrd /aurora/initramfs.img
-  else
-    echo "The kernel of slot @SLOT@ does not load."
-    unset fallback
-    set tries=
-    load_env tries
-    if [ "$tries" = "$counted" ]; then
-      look_at_other
-      if [ "$other_tries" != 3 ]; then set fallback=1; fi
+  # The initramfs first: at the end of an entry GRUB starts a kernel that is
+  # loaded, also without one.
+  if test -s /aurora/initramfs.img; then
+    if linux /aurora/vmlinuz @CMDLINE@; then
+      if initrd /aurora/initramfs.img; then
+        # The firmware may refuse the kernel only now. Then boot comes back.
+        boot
+      fi
     fi
+  fi
+  echo "The kernel of slot @SLOT@ does not start."
+  unset fallback
+  set tries=
+  load_env tries
+  if [ "$tries" = "$counted" ]; then
+    look_at_other
+    if [ "$other_tries" != 3 ]; then set fallback=1; fi
   fi
 }
 
@@ -145,6 +159,7 @@ menuentry "SteamOS (slot @OTHER_SLOT@)" --id other {
       set tries=2
       save_env --file "($found)/EFI/steamos/grubenv" tries
     fi
+    set root="$found"
     chainloader "($found)/EFI/steamos/grubaa64.efi"
   else
     echo "Slot @OTHER_SLOT@ is empty until SteamOS's first update."
@@ -157,6 +172,7 @@ menuentry "SteamOS (slot @OTHER_SLOT@)" --id other {
 menuentry "Recovery" --id recovery {
   find_partition @ESP@ /aurora/recovery
   if [ -n "$found" ]; then
+    set root="$found"
     chainloader "($found)/aurora/firstboot.efi"
   else
     echo "This installation has no recovery system."
