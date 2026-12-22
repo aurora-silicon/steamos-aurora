@@ -22,11 +22,14 @@ recorded() {
   rm -f -- "/dev/snd/$mark"
   return "$status"
 }
-look() { # WHAT: the speakers' PCM is closed, and nobody opened one since the last look
+look() { # WHAT: the speakers' PCMs are closed, and nobody opened one since the last look
   local new
   within 60 settled || stop "$1: $guard does not end"
   [[ $(state "$guard" ActiveState) != failed ]] || stop "$1: $guard failed ($(said "$guard"))"
-  closed || stop "$1: the speakers' PCM is not closed"
+  closed || stop "$1: the speakers' PCMs are not closed"
+  # Before PipeWire starts: it opens what it can.
+  closed_to_user
+  (( ${#failures[@]} == 0 )) || exit 1
   recorded || stop "$1: the record of opened sound devices has ended"
   new=$(grep '^pcm' "$opens" | tail -n +$(( allowed + 1 )))
   if [[ -n $new ]]; then
@@ -37,7 +40,7 @@ look() { # WHAT: the speakers' PCM is closed, and nobody opened one since the la
     allowed=$(grep -c '^pcm' "$opens")
     note "$1: the self-check opened the speakers' PCM or its sense PCM, $(wc -l <<< "$new") times"
   fi
-  pass "$1: the speakers' PCM is closed"
+  pass "$1: the speakers' PCMs are closed"
 }
 
 step_2() {

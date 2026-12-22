@@ -33,6 +33,7 @@ At every start of SteamOS, before Game Mode, it goes through steps 1 to 3 of [sp
 - Only root can open a sound device, as in every kit. PipeWire runs as SteamOS's user, so it has no card at all: it cannot make the amplifiers' node, and what a program plays into the speakers' output ends there. The headphone jack and a screen's sound are closed the same way, so this check says nothing about them.
 - `speakerguardd-v2-session`, which would connect that output with the amplifiers, stays masked. A sink or a link that leads to them ends the check.
 - PipeWire is masked until step 3.
+- After each step, no PCM that plays may be open on the card of the speakers. That includes PCM 0, the headphone jack's: on many Macs the driver sends it to the speakers until something switches it over.
 
 **What can still open the speakers is speakerguardd's own self-check**, which runs as root. On a Mac whose speakers report voltage and current it sends zeros to them, which powers the amplifiers. Whether that clicks is not known. So steps 2 and 3 run only with `kit.speakers=selfcheck`. Without it, step 1 alone runs, and the result says `not tried: the speakers' protection`. On a Mac without such a report, such as the J773g, nothing opens them. The check does not take that for granted: from before speakerguardd's first start it records every sound device that anybody opens, and fails if one is opened that the self-check has no reason to. It also fails if that record breaks off.
 

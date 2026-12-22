@@ -44,8 +44,10 @@ cases=(
   "graph-stays (its graph stays|speakers-off.service does not end)"
   "pipewire-stuck PipeWire still has its outputs"    # it has to be killed
   # Before the check
-  "open-before the speakers' PCM is not closed"
+  "open-before the speakers' PCMs are not closed"
   "devices-open the session's user can open /dev/snd/"
+  "jack-held the speakers' PCMs are not closed"
+  "jack-to-user the session's user can open /dev/snd/pcmC0D0p"
   "unmasked-etc speakerguardd-v2-session.service is not masked for every user"
   "unmasked-home speakerguardd-v2-session.service is not masked"
   "unmasked-speakerguardd speakerguardd-v2.service is not masked"
@@ -53,7 +55,10 @@ cases=(
   # A PCM that opens at a wrong moment
   "check-opens something opened pcmC0D1p"
   "sense-jack something opened pcmC0D0p"
-  "sense-keeps the speakers' PCM is not closed"
+  "jack-step-2 (something opened |user can open /dev/snd/)pcmC0D0p"
+  "jack-step-3 (something opened |user can open /dev/snd/)pcmC0D0p"
+  "access-step-2 the session's user can open /dev/snd/"
+  "sense-keeps the speakers' PCMs are not closed"
   "open-step-3 something opened pcmC0D1p"
   "access-step-3 (something opened|PipeWire has a sound device|user can open)"
   "watch-missing the record of opened sound devices has ended"
@@ -79,7 +84,7 @@ cases=(
 # one, which then has to go as well.
 safeguards=(
   "devices-for-root ok run/udev/rules.d/72-aurora-kit-silent.rules rm"
-  "devices-for-root-unnoticed ok run/udev/rules.d/72-aurora-kit-silent.rules rm sound /^..closed_to_user/,/exit.1/d speakers /^..silent/,/exit.1/d"
+  "devices-for-root-unnoticed ok run/udev/rules.d/72-aurora-kit-silent.rules rm sound /^..closed_to_user/,/exit.1/d speakers /^..closed_to_user/,/exit.1/d;/^..silent/,/exit.1/d"
   "helper-masked ok run/systemd/user/speakerguardd-v2-session.service rm"
   "helper-mask-seen unmasked-etc sound s/==.masked\*/==\x20*/ speakers /session.is.not.masked/d"
   "helper-mask-seen-by-the-user unmasked-home speakers /session.is.not.masked/d"
@@ -91,6 +96,10 @@ safeguards=(
   "opens-recorded check-opens speakers s/^..new=.*/new=/"
   "opens-of-the-check-only check-opens speakers s/==.derived/!=\x20nothing/"
   "opens-of-the-speakers-only sense-jack speakers s/D(1p|2c)/D.*/"
+  "opens-of-pcm-0 jack-step-2 speakers s/'^pcm'/'^pcmC.D[^0]'/"
+  "opens-of-pcm-0-with-pipewire jack-step-3 speakers s/'^pcm'/'^pcmC.D[^0]'/"
+  "pcm-0-closed jack-held sound s/pcm.p.sub/pcm1p\\/sub/"
+  "devices-for-root-until-pipewire access-step-2 speakers /^..closed_to_user/,/exit.1/d"
   "opens-in-step-2-only open-step-3 speakers s/^..step=3//"
   "record-proved watch-ends speakers /^..recorded.||/d"
   "record-proved-first watch-missing speakers /^..recorded.||/d"
@@ -130,7 +139,7 @@ wrong() { # CASE DIR
   fact() { grep -qxE -- "$1" "$dir/facts" || echo "not so: $1 ($(grep "^${1%% *}" "$dir/facts" | paste -sd';'))"; }
   # So it must be after every case.
   [[ $case == helper-runs ]] || fact 'helper none'
-  [[ $case == open-before ]] || fact 'pcm closed'
+  [[ $case == @(open-before|jack-held) ]] || fact 'pcm closed'
   [[ $case == unmasked-etc ]] || fact 'speakerguardd-v2-session.service masked.*'
   if [[ $case != killed-twice ]]; then
     [[ $case == unmasked-speakerguardd ]] || fact 'speakerguardd-v2.service masked inactive'
@@ -144,6 +153,7 @@ wrong() { # CASE DIR
   case $case in
     sense | open-step-3) allowed='^pcmC0D(1p|2c)$' ;;
     sense-* | check-opens | open-before | access-step-3) allowed=^pcm ;;
+    jack-*) allowed='^pcmC0D0p$' ;;
   esac
   opened=$(grep '^pcm' "$dir/opened" | grep -vE "$allowed" | sort | uniq -c | paste -sd' ') || :
   [[ -z $opened ]] || echo "opened: $opened"

@@ -29,7 +29,6 @@ SH
 number=$(readlink "/proc/asound/$card" | tr -dc 0-9)
 touches() { local pcm; for pcm; do ( exec 5<> "/dev/snd/pcmC${number}D$pcm"; sleep 0.2 ); done; }
 method=derived-nosense
-sleep 1
 case $case in
   sense | sense-keeps | open-step-3) method=derived; touches 1p 2c ;;
   sense-jack) method=derived; touches 1p 0p ;;
@@ -264,6 +263,7 @@ ExecStart=$this session"
 
   home=/home/steamos/.config
   case $case in
+    jack-to-user) unit /run/udev/rules.d/10-test.rules <<< 'SUBSYSTEM=="sound", KERNEL=="pcmC*D0p", MODE:="0666"' ;;
     devices-open) unit /run/udev/rules.d/10-test.rules <<< 'SUBSYSTEM=="sound", MODE:="0666"' ;;
     unmasked-etc) unit /etc/systemd/user/speakerguardd-v2-session.service < /usr/lib/systemd/user/speakerguardd-v2-session.service ;;
     unmasked-home) unit $home/systemd/user/speakerguardd-v2-session.service < /usr/lib/systemd/user/speakerguardd-v2-session.service ;;
@@ -293,14 +293,23 @@ case $1 in
     # The virtual card with a profile has no third PCM.
     if [[ $case == @(sense|sense-*|open-step-3) ]]; then modprobe snd-dummy id=AppleJ700 pcm_devs=3; else modprobe snd-aloop id=AppleJ700; fi
     udevadm settle
-    [[ $case != open-before ]] || sleep infinity 5<> /dev/snd/pcmC0D1p &
+    case $case in
+      open-before) sleep infinity 5<> /dev/snd/pcmC0D1p & ;;
+      jack-held) sleep infinity 5<> /dev/snd/pcmC0D0p & ;;
+    esac
     ;;
   meddle)
     case $case in
+      # The user opens PCM 0, and it is root's again before the check looks.
+      jack-step-*)
+        after "$([[ $case == jack-step-2 ]] && echo 'speakerguardd runs' || echo 'PipeWire lists').*closed"
+        setfacl -m u:steamos:rw /dev/snd/pcmC0D0p
+        as_user bash -c 'exec 5<> /dev/snd/pcmC0D0p; sleep 0.05'
+        setfacl -b /dev/snd/pcmC0D0p ;;
       open-step-3) after 'PipeWire lists.*closed'; ( exec 5<> /dev/snd/pcmC0D1p; sleep 0.05 ) ;;
       # Everybody may open the devices, and PipeWire may use the card.
-      access-step-3)
-        after 'speakerguardd repaired.*closed'
+      access-step-*)
+        after "$([[ $case == access-step-2 ]] && echo 'speakerguardd killed' || echo 'speakerguardd repaired').*closed"
         rm /run/udev/rules.d/72-aurora-kit-silent.rules
         for _ in 1 2 3; do udevadm control --reload; udevadm trigger --settle --action=add --subsystem-match=sound; done ;;
       helper-runs) after 'PipeWire lists.*closed'; as_user /usr/lib/speakerguardd-v2/speakerguardd-session ;;
@@ -328,7 +337,7 @@ case $1 in
       echo "helper $(cat /tmp/session-helper 2> /dev/null || echo none)"
       echo "graph $(compgen -G "$graph/pipewire/*" || echo none)"
       echo "drop-in $(compgen -G '/run/systemd/system/speakerguardd-v2.service.d/*' || echo none)"
-      echo "pcm $(cat /proc/asound/AppleJ700/pcm1p/sub*/status | sort -u | head -n 1)"
+      echo "pcm $(cat /proc/asound/AppleJ700/pcm*p/sub*/status | sort -u | head -n 1)"
       echo "pipewire $(pgrep -x 'pipewire.*|wireplumber' > /dev/null && echo runs || echo none)"
       echo "speakerguardd $(pgrep -f 'speakerguardd-v2/' > /dev/null && echo runs || echo none)"
     }
