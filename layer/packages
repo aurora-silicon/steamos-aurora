@@ -45,3 +45,10 @@ aurora-audio            usr/share/pipewire/pipewire.conf.d/99-asahi.conf
 aurora-audio            usr/share/pipewire/pipewire-pulse.conf.d/99-asahi.conf
 aurora-audio            usr/share/wireplumber/scripts/
 aurora-audio            usr/share/wireplumber/wireplumber.conf.d/99-asahi.conf
+
+# The keyboard's backlight, following the light sensor. Its own udev rule asks
+# whether the unit is enabled, which a unit in /usr never is;
+# 80-steamos-aurora-backlight.rules starts it instead.
+aurora-kbd-light       usr/bin/aurora-kbd-light
+aurora-kbd-light       usr/lib/systemd/system/aurora-kbd-light.service
+aurora-kbd-light       usr/share/licenses/aurora-kbd-light/
