@@ -3,7 +3,9 @@
 # Name SteamOS's partitions by partition set (/dev/disk/by-partsets/self/rootfs
 # and so on) from the SteamOS/partsets files on the efi partition the kernel
 # command line names, as SteamOS's own partsets initramfs hook does. The rules
-# stay in /run, so the booted system keeps the same names.
+# stay in /run, so the booted system keeps the same names. An encrypted
+# partition's name goes to its opened container, luks-<partition UUID>: until
+# steamos-aurora-unlock opens it, the name is missing.
 set -euo pipefail
 efi=
 for word in $(< /proc/cmdline); do
@@ -12,16 +14,19 @@ done
 [[ $efi =~ ^[0-9a-f-]{36}$ ]] || { echo "steamos-partsets: no steamos.efi=PARTUUID= on the command line" >&2; exit 1; }
 device=/dev/disk/by-partuuid/$efi
 udevadm wait --timeout=60 "$device"
-mkdir -p /run/steamos-efi /run/udev/rules.d
+mkdir -p /run/steamos-efi /run/udev/rules.d /run/steamos-aurora/partsets
 mount -t vfat -o ro "$device" /run/steamos-efi
 trap 'umount /run/steamos-efi' EXIT
 for partset in /run/steamos-efi/SteamOS/partsets/*; do
   name=${partset##*/}
+  printf '%s\n' "$(< "$partset")" > "/run/steamos-aurora/partsets/$name"
   # The other slot's partitions stay out of file managers, as in SteamOS.
   ignore=0
   [[ $name == other ]] && ignore=1
   while read -r link partuuid; do
-    printf 'ENV{ID_PART_ENTRY_SCHEME}=="gpt", ENV{ID_PART_ENTRY_UUID}=="%s", SYMLINK+="disk/by-partsets/%s/%s", ENV{UDISKS_IGNORE}="%s"\n' \
+    printf 'ENV{ID_PART_ENTRY_SCHEME}=="gpt", ENV{ID_PART_ENTRY_UUID}=="%s", ENV{ID_FS_TYPE}!="crypto_LUKS", SYMLINK+="disk/by-partsets/%s/%s", ENV{UDISKS_IGNORE}="%s"\n' \
+      "$partuuid" "$name" "$link" "$ignore"
+    printf 'ENV{DM_NAME}=="luks-%s", SYMLINK+="disk/by-partsets/%s/%s", ENV{UDISKS_IGNORE}="%s"\n' \
       "$partuuid" "$name" "$link" "$ignore"
   done < "$partset" > "/run/udev/rules.d/90-steamos-partsets-$name.rules"
 done

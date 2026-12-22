@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Unlock an encrypted SteamOS slot in its initramfs. slot-setup adds this hook
+# only for a slot whose var is encrypted, and puts the keymap the password is
+# typed with in /tmp.
+
+build() {
+  local binary rule unit=/usr/lib/systemd/system
+  add_module dm-crypt
+  for binary in bash cryptsetup dmsetup loadkeys systemd-ask-password udevadm; do
+    add_binary "$(command -v "$binary")"
+  done
+  # cryptsetup's threads need it, and find it only when they end.
+  add_binary /usr/lib/libgcc_s.so.1
+  for rule in 10-dm.rules 13-dm-disk.rules 95-dm-notify.rules /usr/lib/initcpio/udev/11-dm-initramfs.rules; do
+    add_udev_rule "$rule"
+  done
+  add_systemd_unit systemd-ask-password-console.path
+  add_systemd_unit systemd-ask-password-console.service
+  add_file /usr/lib/steamos-aurora/luks.sh
+  add_file /tmp/unlock.keymap /usr/lib/steamos-aurora/unlock.keymap 644
+  add_file /usr/lib/steamos-aurora/initrd/steamos-aurora-unlock
+  add_file /usr/lib/steamos-aurora/initrd/steamos-aurora-unlock.service "$unit/steamos-aurora-unlock.service"
+  add_symlink "$unit/initrd.target.wants/steamos-aurora-unlock.service" ../steamos-aurora-unlock.service
+  add_file /usr/lib/steamos-aurora/initrd/unlock-var-mount.conf "$unit/sysroot-var.mount.d/unlock.conf" 644
+  add_file /usr/lib/steamos-aurora/initrd/unlock-var-device.conf \
+    "$unit/dev-disk-by\\x2dpartsets-self-var.device.d/unlock.conf" 644
+}
+
+help() {
+  echo "Ask for the disk password of an encrypted SteamOS slot and open its partitions."
+}

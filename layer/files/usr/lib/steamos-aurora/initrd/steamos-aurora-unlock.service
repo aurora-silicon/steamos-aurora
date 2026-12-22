@@ -1,0 +1,15 @@
+[Unit]
+Description=Unlock SteamOS's encrypted partitions
+DefaultDependencies=no
+# The console agent asks on every console the kernel uses; systemd holds its
+# own status lines back meanwhile.
+Wants=systemd-ask-password-console.path
+After=systemd-ask-password-console.path steamos-partsets.service
+Requires=steamos-partsets.service
+Before=sysroot-var.mount initrd-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/steamos-aurora/initrd/steamos-aurora-unlock /run/steamos-aurora/partsets /dev/disk
+StandardError=journal+console
