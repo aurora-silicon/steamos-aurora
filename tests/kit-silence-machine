@@ -56,7 +56,7 @@ userland() {
     done
     return 1
   }
-  install -Sy bash coreutils grep sed gawk findutils util-linux procps-ng kmod systemd pam dbus jq acl alsa-utils pipewire pipewire-audio pipewire-alsa wireplumber
+  install -Sy bash coreutils grep sed gawk findutils util-linux procps-ng kmod systemd pam dbus jq acl alsa-utils inotify-tools pipewire pipewire-audio pipewire-alsa wireplumber
   install -U "$wireplumber" "$libwireplumber"
   pacman --root "$root" -Q pipewire wireplumber systemd
 }

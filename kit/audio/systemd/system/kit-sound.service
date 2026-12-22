@@ -1,14 +1,17 @@
 [Unit]
-Description=Aurora kit: check the Mac's sound, then close it
+Description=Aurora kit: the protection of the Mac's own speakers
 After=systemd-user-sessions.service dbus.service
+# Also when this is stopped, and sound-gate with it: then nothing else makes the
+# checks wait for how it ended.
+Before=kit-checks.service
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 ExecStart=/bin/bash /run/initramfs/kit/sound
-# The speakers, should it have been stopped while they were there.
-ExecStopPost=/bin/bash /run/initramfs/kit/speakers remove
-# The first start downloads the speakers' tuning from Apple.
-TimeoutStartSec=25min
-TimeoutStopSec=15min
+# However the above ends: on its own, by a signal or at the time limit.
+ExecStopPost=/bin/bash /run/initramfs/kit/sound afterwards
+# speakerguardd's first start downloads the speakers' tuning from Apple, for 15
+# minutes at most.
+TimeoutStartSec=35min
+TimeoutStopSec=10min
 StandardOutput=journal+console
 StandardError=journal+console

@@ -1,345 +1,140 @@
-#!/bin/bash
-# The Mac's own speakers behind speakerguardd v2, checked with nothing playing:
-# they come up protected, come back when speakerguardd crashes, go when it fails
-# for good, and come up again after a restart. Only in a kit built with --audio
-# and with a layer that has /usr/lib/steamos-aurora/speakers-off. Needs no login
-# and no Steam: kit/sound runs it as root, with the user's PipeWire and
-# WirePlumber up, before anything that could play exists.
-#
-# usage: speakers          first start: all of it; a later start of the same
-#                          installation: that the speakers come up again
-#        speakers remove   kit-sound.service's ExecStopPost: take the speakers
-#                          away if the run before was killed
-#        speakers limits FILE   speakerguardd's ExecStartPre, see below
-#
-# PipeWire makes the speakers' output at 0 and muted, and a null output is the
-# default. The run stops at the first output that is not "Volume: 0.00 [MUTED]".
-# However it ends, the speakers are gone afterwards and stay away: what could
-# bring them back is stopped and masked. If that can't be shown, the user's
-# PipeWire is stopped and the run fails.
-#
-# What plays, in the source of the packaged speakerguardd-v2 1.0.0alpha.2-42 and
-# aurora-speaker-upgrade 0.1-0.57 (aurora-silicon/speakerguardd at 8fda6b077471):
-# - packaging/session/speakerguardd-selfcheck:585-590: the switch test, aplay
-#   from /dev/zero to the amplifiers, in signed formats only (:703). Not on a Mac
-#   whose speaker path has no V/I sense, like the J773g (:1239-1240).
-# - the same file:1790-1803 and 1826-1833: six streams of zeros into the speakers'
-#   output, only once speakerguardd runs (:1785).
-# - Nothing else there starts a playback program. aurora-speaker-upgrade --check
-#   and the switch run these two (upgrade.py:990, 569, 586, 606).
-# - crates/sgv2-core/src/spp3.rs:1310-1321: of the three protection engines, spp3
-#   adds a tone of its own, about 44 Hz at up to 0.3 of full scale, behind the
-#   volume and the mute. It is on while the program's power is at least
-#   PilotEnableThres (:1291), so zeros keep it off only if that is above 0. The
-#   value is from the Mac's own tuning, and speakerguardd only checks that it is a
-#   number (:441). So "limits" reads it from the compiled limits before each start
-#   of speakerguardd, and refuses the start. The engine never sees limits that did
-#   not pass: it loads the copy that speakerguardd writes once it is started
-#   (crates/sgv2-lv2/src/lib.rs:334, crates/sgv2-supervisor/src/main.rs:1386).
-# That makes every sample zero. It says nothing about a click when the amplifiers
-# power up.
-#
-# What the rest of the kit needs with such a layer:
-# - run/systemd/system/speakerguardd-v2.service and aurora-speaker-upgrade.service,
-#   links to /dev/null, in every kit. Without them the layer turns the speakers on
-#   by itself, at 50 % and not muted, at the first start with a network.
-# - sound: its check that PipeWire has no output for the speakers stays, before
-#   this runs. With the two units masked it holds, and shows that the layer hides
-#   the speakers. It must go by the card's name and the PCM's number, as
-#   speakers() here does, not by the path alone.
-# - sound: after its checks and before it closes the sound devices,
-#     if (( ${#failures[@]} == 0 )) && [[ -e /usr/lib/steamos-aurora/speakers-off ]]; then
-#       bash "$kit/speakers" > "$out/speakers.txt" 2>&1 || fail "speakers: $(grep -m 1 ^FAIL "$out/speakers.txt")"
-#       cat "$out/speakers.txt"
-#     fi
-#   Not through a pipe: a stop at the time limit would end the other side first.
-# - lib: mute and sinks also match Audio/Sink/Internal, which are the amplifiers'
-#   own nodes. Never call them while the speakers are up; this script doesn't.
-# - audio/systemd/system/kit-sound.service: TimeoutStartSec=25min, TimeoutStopSec=15min
-#   and ExecStopPost=/bin/bash /run/initramfs/kit/speakers remove
-# - build-kit: speakers in the list of files it copies.
-#
-# The tuning comes from Apple's restore image, about 26 MB of it, twice, so the
-# first start needs the network. On a Mac speakerguardd refuses, the run says why,
-# checks that there are no speakers, and passes.
-export PATH=/usr/bin
-# It counts "0 and muted" as a stop, and for these speakers that is a weak one:
-# aurora-audio's aurora-speaker-default.lua sets their output to 50 % and unmutes
-# it each time it appears with no volume stored, or 0. Only the property
-# state.restore-props, which this script sets, keeps it from that. So it does not
-# run until it no longer relies on the volume.
-refused="volume 0 and muted is not enough to keep a Mac's own speakers silent (aurora-speaker-default.lua)"
-if (( $# == 0 )) && [[ -n $refused ]]; then
-  echo "FAIL  not started: $refused"
-  exit 1
-fi
-if [[ ${1:-} == limits ]]; then
-  exec python3 -I - "${2-}" <<'PY'
-import struct, sys
-def refuse(why):
-    print("limits: REFUSED:", why)
-    sys.exit(1)
-try:
-    with open(sys.argv[1], "rb") as f:
-        blob = f.read()
-    # crates/sgv2-core/src/blob.rs: Header; spp3.rs: Params, ChannelParams
-    magic, version, unit, channels, _, rate, size = struct.unpack_from("<8sI4s4I", blob)
-    unit, payload = unit[::-1], blob[48:48 + size]
-except (OSError, struct.error) as e:
-    refuse(e)
-if magic != b"SGV2PRM\0" or version != 2 or not 1 <= channels <= 8 or len(payload) != size:
-    refuse("not a limits file of version 2")
-if unit in (b"atsp", b"lsm2"):
-    print(f"limits: {unit.decode()}, which makes no tone of its own")
-    sys.exit()
-if unit != b"spp3" or size != 4 * (15 + 8 * 45):
-    refuse(f"engine {unit!r} with {size} bytes is not known")
-numbers, reals = struct.unpack("<375I", payload), struct.unpack("<375f", payload)
-if numbers[:2] != (channels, rate):
-    refuse("header and limits disagree")
-lowest = None
-for c in range(channels):
-    first = 15 + 45 * c
-    enabled, frequency, threshold = numbers[first + 21], reals[first + 28], reals[first + 29]
-    if enabled not in (0, 1):
-        refuse(f"channel {c}: PilotToneEnabled is {enabled}")
-    if enabled:
-        if not 0 < frequency < rate / 2:
-            refuse(f"channel {c}: PilotFreq is {frequency}")
-        if not threshold > 0:
-            refuse(f"channel {c}: its own tone plays without a program (PilotEnableThres {threshold})")
-        lowest = min(threshold, lowest or threshold)
-print("limits: spp3,", "no tone of its own" if lowest is None else f"its own tone needs {lowest:.4g} W of program")
-PY
-fi
-# shellcheck source=lib
-source "$(dirname -- "${BASH_SOURCE[0]}")/lib"
-supervisor=speakerguardd-v2.service upgrade=aurora-speaker-upgrade.service
+# shellcheck shell=bash
+# Sourced by sound, with kit.speakers=selfcheck: steps 2 and 3 of
+# docs/speaker-test.md. speakerguardd alone, then with PipeWire. There is nothing
+# here for step 4, in which the amplifiers are connected.
 guard=steamos-aurora-speakers-off.service
-# What links the speakers: only a start of the supervisor starts the last two.
-units=("$upgrade" "$supervisor" speakerguardd-v2-switchtest.service speakerguardd-v2-selfcheck.service)
-graph=/run/speakerguardd-graph
-failing=/run/systemd/system/$supervisor.d/90-aurora-kit-fails.conf
-check_limits=/run/systemd/system/$supervisor.d/80-aurora-kit-limits.conf
-null_output=/run/systemd/user/pipewire.service.d/70-aurora-kit-null-output.conf
-made_muted=/run/aurora-kit/pipewire/made-muted.conf
-blocked=/run/steamos-aurora-speakers-off
-work=$(mktemp -d) main=$$ child='' watcher=''
+opens=$out/sound-opened.txt    # the sound devices that were opened, in this order
+allowed=0 marks=0 step=2 refused=
 
-ok() { echo "ok    $*"; }
-stop() { echo "FAIL  $*"; exit 1; }
-# In the background, so that a signal ends the wait at once, and in a process
-# group of its own, for remove.
-run() { local status=0; setsid "$@" & child=$!; wait "$child" || status=$?; child=; return "$status"; }
-within() { # SECONDS COMMAND...
-  local end=$(( SECONDS + $1 ))
-  while ! "${@:2}"; do (( SECONDS < end )) || return 1; sleep 1; done
-}
-show() { systemctl show -P "$1" "$supervisor"; }
+protected() { [[ $(state "$speakerguardd" ActiveState) == active ]] && ! no_graph; }
+said() { journalctl -b "_SYSTEMD_UNIT=$1" -o cat | tail -n 3 | paste -sd' '; }
+# The layer's speakers-off has decided, and lets speakerguardd start again.
+settled() { [[ ! -e /run/steamos-aurora-speakers-off && $(state "$guard" ActiveState) != *activating ]]; }
 
-# The outputs a program could play on.
-outputs() { as_user pw-dump 2> /dev/null | jq -r '.[] | select(.info.props["media.class"]? == "Audio/Sink") | "\(.id) \(.info.props["node.name"])"'; }
-# Anything of the speakers in PipeWire: speakerguardd's outputs, the amplifiers'
-# own nodes, and any other node for a PCM of the Mac's own card but the jack's
-# (0). By the card's name and the PCM's number, wherever PipeWire has them: the
-# Pro Audio profile's path is hw:0,1, and a PCM that was busy has no alsa.device.
-speakers() {
-  as_user pw-dump 2> /dev/null | jq -r '.[] | .info.props // {}
-    | (."api.alsa.path" // "") as $path
-    | ([$path | capture("hw:(CARD=)?(?<card>[^,]*)(,(DEV=)?(?<pcm>[0-9]+))?")][0] // {}) as $named
-    | [."alsa.id", ."api.alsa.card.id", $named.card | strings] as $cards
-    | (."alsa.device" // ."api.alsa.pcm.device" // $named.pcm // "unknown" | tostring) as $pcm
-    | select(((."media.class" // "" | startswith("Audio/Sink")) and (."node.name" // "" | startswith("sgv2.")))
-        or ($path != "" and ."media.class" != "Audio/Device" and $pcm != "0"
-          and any($cards[]; test("^Apple[JK][0-9]+[A-Za-z]?$")))) | ."node.name" // "without a name"'
+# Who opens a PCM closes it within milliseconds, so /proc/asound does not show
+# it. inotifywait does, but a record that was never written looks like one
+# without an open. So it has to show an open made here, each time it is read,
+# and with that it is complete up to now.
+recorded() {
+  local mark=kit-$(( ++marks )) status=0
+  : > "/dev/snd/$mark"
+  within 10 grep -qx "$mark" "$opens" || status=1
+  rm -f -- "/dev/snd/$mark"
+  return "$status"
 }
-no_speakers() { # and PipeWire answers
-  local found
-  as_user pw-cli info 0 > /dev/null 2>&1 && found=$(speakers) && [[ -z $found ]]
-}
-no_graph() { ! compgen -G "$graph/pipewire/*.conf" > /dev/null && ! grep -qsx 'result=pass' "$graph/state"; }
-gone() { no_graph && no_speakers; }
-default_output() { as_user wpctl inspect @DEFAULT_AUDIO_SINK@ 2> /dev/null | sed -n 's/.*node\.name = "\(.*\)"/\1/p'; }
-null_is_default() { [[ $(default_output) == aurora-kit-null ]]; }
-
-quiet() { # every output there is
-  local list id name volume
-  within 20 null_is_default || stop "the null output is not the default, but '$(default_output)'"
-  list=$(outputs)
-  [[ -n $list ]] || stop "PipeWire does not answer"
-  while read -r id name; do
-    volume=$(as_user wpctl get-volume "$id")
-    echo "      $name: $volume"
-    [[ $volume == "${muted:?}" ]] || stop "output $name is not muted ($volume)"
-  done <<< "$list"
-}
-# The same all the time. An output counts when two looks in a row find it: the
-# headphones' is only muted once WirePlumber has seen it.
-watch_outputs() {
-  local before='' now id name
-  while sleep 0.2; do
-    now=$(as_user pw-dump 2> /dev/null | jq -r '.[] | select(.info.props["media.class"]? == "Audio/Sink")
-      | select(any(.info.params.Props[]?; .mute == false or any(.channelVolumes[]?; . > 0))) | "\(.id) \(.info.props["node.name"])"') || now=
-    while read -r id name; do
-      [[ -n $id ]] && grep -qxF -- "$id $name" <<< "$before" || continue
-      as_user wpctl set-mute "$id" 1
-      as_user wpctl set-volume "$id" 0
-      echo "$name" > "$work/loud"
-      kill -USR1 "$main"
-      return
-    done <<< "$now"
-    before=$now
-  done
-}
-
-protected() { [[ $(show ActiveState) == active ]] && outputs | grep -q ' sgv2\.voicing\.'; }
-limits_line() { journalctl -b -u "$supervisor" -o cat | grep '^limits:' | tail -n 1; }
-up() { # WHAT
-  within 60 protected || stop "$1: no protected speakers ($supervisor is $(show ActiveState), outputs: $(outputs | cut -d' ' -f2- | paste -sd' '); $(limits_line))"
-  # That this start of it had the check, and passed.
-  [[ $(show ExecStartPre) == *" limits "*"code=exited ; status=0 }"* ]] || stop "$1: speakerguardd started without the check of its limits"
-  quiet
-  ok "$1: the speakers are there, protected and muted"
-}
-
-stopped() { # all of them, and systemd says so
-  local states
-  states=$(systemctl show -P ActiveState "${units[@]}") && [[ -n $states ]] && ! grep -qvxE '(inactive|failed)?' <<< "$states"
-}
-stay_gone() { for _ in {1..5}; do gone || return 1; sleep 1; done; }
-child_ended() { ! pgrep -g "$child" > /dev/null; }
-remove() { # after a run that ended in any way
-  # The upgrade links the speakers itself, in a program that would outlive it.
-  [[ -z $child ]] || { kill -- "-$child" 2> /dev/null; within 20 child_ended || kill -KILL -- "-$child"; }
-  timeout 60 systemctl stop "$upgrade" "$supervisor" 2> /dev/null
-  rm -f -- "${failing:?}" "${check_limits:?}"
-  systemctl mask --runtime "$supervisor" "$upgrade" > /dev/null 2>&1
-  systemctl daemon-reload
-  # Should something have started them in between. And the self-check of a start
-  # that was cut short: it runs on without the supervisor, and links the speakers.
-  timeout 100 systemctl stop "${units[@]}" 2> /dev/null
-  # What the layer itself does without protection, with its own ways out.
-  no_graph || /usr/lib/steamos-aurora/speakers-off
-  rm -f -- "${null_output:?}" "${made_muted:?}"
-  if [[ $(systemctl is-enabled "$supervisor") == masked* ]] && stopped && within 30 gone && stay_gone; then
-    ok "the speakers are removed"
-    return 0
+look() { # WHAT: the speakers' PCM is closed, and nobody opened one since the last look
+  local new
+  within 60 settled || stop "$1: $guard does not end"
+  [[ $(state "$guard" ActiveState) != failed ]] || stop "$1: $guard failed ($(said "$guard"))"
+  closed || stop "$1: the speakers' PCM is not closed"
+  recorded || stop "$1: the record of opened sound devices has ended"
+  new=$(grep '^pcm' "$opens" | tail -n +$(( allowed + 1 )))
+  if [[ -n $new ]]; then
+    # Only speakerguardd's self-check may, and only where it reads the speakers'
+    # voltage and current. Its own record says so: "derived".
+    [[ $step == 2 && $(jq -r .method /var/lib/speakerguardd/selfcheck.json 2> /dev/null) == derived ]] \
+      && ! grep -qvE '^pcmC[0-9]+D(1p|2c)$' <<< "$new" || stop "$1: something opened $(sort -u <<< "$new" | paste -sd' ')"
+    allowed=$(grep -c '^pcm' "$opens")
+    note "$1: the self-check opened the speakers' PCM or its sense PCM, $(wc -l <<< "$new") times"
   fi
-  echo "FAIL  the speakers could not be shown to be gone: stopping the user's PipeWire"
-  timeout 60 systemctl stop user@1000.service || systemctl kill --signal=KILL user@1000.service
-  return 1
-}
-ended() {
-  local status=$?
-  trap '' USR1 TERM INT HUP PIPE EXIT
-  [[ ! -s $work/loud ]] || { echo "FAIL  output $(< "$work/loud") was not muted"; status=1; }
-  remove || status=1
-  [[ -z $watcher ]] || kill "$watcher" 2> /dev/null
-  rm -rf -- "${work:?}"
-  (( status == 0 )) && echo "speakers: all checks passed" || echo "speakers: FAILED"
-  exit "$status"
+  pass "$1: the speakers' PCM is closed"
 }
 
-if [[ ${1:-} == remove ]]; then
-  # A run that ended by itself has done this.
-  status=0
-  [[ ${SERVICE_RESULT:-} == success ]] || remove || status=1
-  rm -rf -- "${work:?}"
-  exit "$status"
-fi
+step_2() {
+  local before
+  inotifywait -m -e open --format %f /dev/snd > "$opens" 2> "$out/sound-watch.txt" &
+  within 10 grep -qs established "$out/sound-watch.txt"
+  look "before speakerguardd"
+  # aurora-speaker-upgrade starts after it.
+  within 120 systemctl is-active --quiet multi-user.target || stop "SteamOS does not get to multi-user.target"
 
-trap ended EXIT
-trap 'exit 1' USR1 TERM INT HUP
+  rm "/run/systemd/system/$speakerguardd" "/run/systemd/system/$upgrade"
+  systemctl daemon-reload
+  [[ $(state "$upgrade" LoadState) == loaded && $(state "$speakerguardd" LoadState) == loaded ]] || stop "there is no speakerguardd to start"
+  systemctl start "$upgrade" || stop "$upgrade failed: $(said "$upgrade")"
+  (( $(state "$upgrade" ExecMainStatus) < 2 )) || stop "$upgrade could not run: $(said "$upgrade")"
+  # Where it had nothing to do because an earlier start did it, it leaves this to
+  # the unit's own start.
+  if [[ $(aurora-speaker-upgrade status | jq -r .switched) == true ]]; then
+    systemctl start "$speakerguardd"
+    within 60 protected || stop "speakerguardd does not get ready: $(said "$speakerguardd")"
+  elif [[ $(state "$speakerguardd" Result) != @(success|exec-condition) ]]; then
+    stop "speakerguardd does not get ready: $(said "$upgrade")"
+  else
+    refused=$(said "$upgrade")
+    [[ -n $refused ]] || stop "speakerguardd does not run, and there is no reason"
+    within 60 no_graph || stop "speakerguardd refuses this Mac's speakers, and its graph is there"
+    look "speakerguardd refuses this Mac's speakers ($refused)"
+    return
+  fi
+  look "speakerguardd runs"
 
-# As the kit started: no speakers, and nothing that turns them on.
-for unit in "$supervisor" "$upgrade"; do
-  [[ $(systemctl is-enabled "$unit") == masked* ]] || stop "$unit is not masked"
-done
-no_speakers || stop "speakers before their protection was started: $(speakers | paste -sd' ')"
+  before=$(state "$speakerguardd" InvocationID)
+  systemctl kill --kill-whom=main --signal=KILL "$speakerguardd"
+  again() { protected && [[ $(state "$speakerguardd" InvocationID) != "$before" ]]; }
+  within 30 again || stop "speakerguardd killed: it does not come back"
+  look "speakerguardd killed, and back"
 
-# A null output, as the default. PipeWire makes it and the speakers' output at 0
-# and muted, and neither WirePlumber nor aurora-audio's script, which never
-# leaves the speakers at 0, sets a volume where state.restore-props is false.
-mkdir -p "$(dirname "$null_output")" "$(dirname "$made_muted")"
-cat > "$null_output" <<CONF
-[Service]
-ExecStartPre=/usr/bin/mkdir -p %h/.config/pipewire/pipewire.conf.d
-ExecStartPre=/usr/bin/ln -sf $made_muted %h/.config/pipewire/pipewire.conf.d/91-aurora-kit-made-muted.conf
-ExecStartPost=/usr/bin/pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=aurora-kit-null node.description="Null output" media.class=Audio/Sink audio.channels=2 audio.position=[FL FR] priority.session=5000 object.linger=true state.restore-props=false node.param.Props={ mute=true channelVolumes=[0.0 0.0] } }'
-ExecStopPost=/usr/bin/rm -f %h/.config/pipewire/pipewire.conf.d/91-aurora-kit-made-muted.conf
-CONF
-cat > "$made_muted" <<'CONF'
-stream.rules = [
-  { matches = [ { node.name = "~sgv2\\.voicing\\..*" } ]
-    actions = { update-props = { state.restore-props = false node.param.Props = { mute = true channelVolumes = [ 0.0 0.0 ] } } } }
-]
-CONF
-as_user systemctl --user daemon-reload
-as_user systemctl --user restart pipewire.service wireplumber.service || stop "PipeWire does not start with the null output"
-quiet
-watch_outputs &
-watcher=$!
-as_user pw-cli --version | sed -n 's/^Linked with/      PipeWire: linked with/p'
-ok "no speakers, a null output is the default, everything is muted"
+  systemctl stop "$speakerguardd"
+  within 60 no_graph || stop "speakerguardd stopped: its graph stays"
+  look "speakerguardd stopped"
+  systemctl start "$speakerguardd"
+  within 60 protected || stop "speakerguardd started again: it does not come back"
+  look "speakerguardd started again"
 
-mkdir -p "$(dirname "$check_limits")"
-printf '[Service]\nExecStartPre=/usr/bin/bash %s limits ${SGV2_PARAMS}\n' "$(realpath -- "${BASH_SOURCE[0]}")" > "$check_limits"
-systemctl unmask --runtime "$supervisor" "$upgrade" > /dev/null
-systemctl daemon-reload
-[[ $(show LoadState) == loaded ]] || stop "$supervisor is $(show LoadState)"
+  mkdir -p "${failing%/*}"
+  printf '[Service]\nExecStart=\nExecStart=/usr/bin/false\n' > "$failing"
+  systemctl daemon-reload
+  systemctl restart "$speakerguardd"
+  within 180 no_graph || stop "speakerguardd fails for good: its graph stays"
+  look "speakerguardd fails for good"
+  no_graph || stop "speakerguardd fails for good: its graph came back"
+  rm "$failing"
+  systemctl daemon-reload
+  systemctl reset-failed "$speakerguardd"
+  systemctl restart "$speakerguardd"
+  within 60 protected || stop "speakerguardd repaired: it does not come back"
+  look "speakerguardd repaired"
+}
 
-if [[ $(aurora-speaker-upgrade status | jq -r .switched) == true ]]; then
-  # As at a normal start of an installation that has them.
-  run systemctl start "$supervisor" || stop "$supervisor does not start after a restart of the Mac ($(limits_line))"
-  up "after a restart"
-  exit 0
-fi
+# The speakers' output, which programs can choose, and anything of speakerguardd's.
+output() { as_user pw-dump 2> /dev/null | jq -er 'first(.[] | .info.props // {} | select(."media.class" == "Audio/Sink") | ."node.name" // "" | select(startswith("sgv2.voicing.")))'; }
+no_output() { as_user pw-dump 2> /dev/null | jq -e 'any(.[]; .type == "PipeWire:Interface:Core") and all(.[]; .info.props // {} | (."media.class" // "" | startswith("Audio/Sink") | not) or (."node.name" // "" | startswith("sgv2.") | not))' > /dev/null; }
+zeros_arrive() { as_user pw-link -l | grep -A 1 "^$name:" | grep -q 'pw-cat:'; }
+leads_nowhere() { # WHAT
+  silent
+  (( ${#failures[@]} == 0 )) || exit 1
+  ! as_user pw-link -l | grep -q 'sgv2\.speaker' || stop "$1: something is connected with the amplifiers"
+  ! pgrep -f speakerguardd-session > /dev/null || stop "$1: what connects the amplifiers runs"
+}
 
-# Without an answer from Apple's server yet, it says so and can be asked again.
-for try in {1..12}; do
-  status=0
-  run aurora-speaker-upgrade --check || status=$?
-  (( status == 2 && try < 12 )) || break
-  run sleep 15
-done
-case $status in
-  0) ok "speakerguardd accepts this Mac's tuning and wiring; nothing switched" ;;
-  1) no_speakers || stop "speakerguardd refuses this Mac, but it has speakers: $(speakers | paste -sd' ')"
-     ok "speakerguardd refuses this Mac's speakers (the reason is above), and there are none: nothing more to check"
-     exit 0 ;;
-  *) stop "the check could not run (exit $status)" ;;
-esac
-no_speakers || stop "speakers after a check that switches nothing: $(speakers | paste -sd' ')"
+step_3() {
+  local unit name player
+  step=3
+  systemctl start user@1000.service
+  # Asked of the user's own systemd, for which files in the home folder count too.
+  [[ $(as_user systemctl --user show -P LoadState "$session") == masked ]] || stop "$session is not masked"
+  for unit in "${pipewire[@]}"; do rm "/run/systemd/user/$unit"; done
+  as_user systemctl --user daemon-reload
+  as_user systemctl --user start pipewire.service wireplumber.service || stop "PipeWire does not start"
+  within 60 output > /dev/null || stop "PipeWire does not list the speakers' output"
+  name=$(output)
+  # The volumes in it are only for the reader.
+  { as_user wpctl status; as_user pw-link -l; as_user pw-dump; } > "$out/speakers.txt" 2>&1
+  leads_nowhere "PipeWire lists $name"
+  look "PipeWire lists $name"
 
-run aurora-speaker-upgrade || stop "the speakers could not be switched on (exit $?; $(limits_line))"
-up "switched on"
-echo "      $(limits_line)"
+  head -c 1920000 /dev/zero | as_user timeout 60 pw-cat --playback --raw --target "$name" - &
+  player=$!
+  within 10 zeros_arrive || stop "zeros do not get to $name"
+  leads_nowhere "zeros into $name"
+  look "zeros into $name"
+  wait "$player" || stop "zeros into $name: pw-cat failed"
+  look "after the zeros"
 
-before=$(show InvocationID)
-systemctl kill --kill-whom=main --signal=KILL "$supervisor"
-restarted() { [[ $(show ActiveState) == active && $(show InvocationID) != "$before" ]]; }
-within 60 restarted || stop "speakerguardd did not come back after it was killed ($(show ActiveState))"
-up "speakerguardd killed"
-
-printf '[Service]\nExecStart=\nExecStart=/usr/bin/false\n' > "$failing"
-systemctl daemon-reload
-since=$(date +%s)
-run systemctl restart "$supervisor"
-# A crash loop is given up after two minutes. Until then each new attempt may
-# take the graph away and bring it back: wait for the layer's own decision.
-decided() { journalctl -b -u steamos-aurora-speakers-off.service --since "@$since" -o cat | grep -qF 'removing the speakers from the session'; }
-within 180 decided || stop "speakerguardd fails for good, and speakers-off did not act (speakers: $(speakers | paste -sd' '))"
-within 60 gone || stop "speakerguardd fails for good, and the speakers are still there: $(speakers | paste -sd' ')"
-# It looks for a while whether they stay away, and lets speakerguardd start
-# again after that.
-guard_done() { [[ $(systemctl show -P ActiveState "$guard") != *activating && ! -e $blocked ]]; }
-within 60 guard_done || stop "speakers-off did not end well ($(systemctl show -P Result "$guard"))"
-stay_gone || stop "the speakers came back without their protection: $(speakers | paste -sd' ')"
-quiet
-ok "speakerguardd fails for good: the speakers are gone"
-
-rm -f -- "${failing:?}"
-systemctl daemon-reload
-systemctl reset-failed
-run aurora-speaker-upgrade || stop "the speakers could not be switched on again (exit $?)"
-up "switched on again"
+  systemctl stop "$speakerguardd"
+  within 60 no_output || stop "speakerguardd stopped: PipeWire still has its outputs"
+  look "speakerguardd stopped, with PipeWire"
+  no_output || stop "speakerguardd stopped: its outputs came back"
+  leads_nowhere "speakerguardd stopped, with PipeWire"
+}

@@ -23,7 +23,7 @@ stop() {
 }
 echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
 # As kit/build-kit and kit/load do, whatever started this one.
-[[ " $(< /proc/cmdline)" != *" kit.audio="* ]] || stop "a kit with --audio counts \"0 and muted\" as protection for a Mac's own speakers, which it is not (docs/speaker-test.md)"
+[[ " $(< /proc/cmdline)" != *" kit.audio="* ]] || stop "a kit with --audio may start on no Mac for now: its check of a Mac's own speakers has not been reviewed and has run on no Mac (docs/speaker-test.md)"
 /kit/storage-guard /sys /proc || stop "this Mac's own storage could be reached"
 
 # From here a hang restarts the Mac: the watchdog runs until the next program

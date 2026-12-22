@@ -13,15 +13,8 @@ note() { echo "kit: note $*"; echo "note $*" >> "$out/results.txt"; }
 skip() { skipped+=("$*"); echo "kit: not tried: $*"; echo "not tried: $*" >> "$out/results.txt"; }
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" "$kit/arguments"; }
 
-# The session's user, and PipeWire's outputs: all of them, or (sinks device) the
-# ones that end at a sound card or a Bluetooth device.
+# The session's user.
 as_user() { runuser -u "$(id -nu 1000)" -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
-sinks() {
-  as_user pw-dump 2> /dev/null | jq -r --arg only "${1:-}" '.[] | select(.info.props // {}
-    | (."media.class" // "" | test("^Audio/(Sink|Duplex)")) and ($only == "" or has("device.api") or has("api.alsa.path"))) | .id'
-}
-muted='Volume: 0.00 [MUTED]'
-mute() { local id; for id in $(sinks); do as_user wpctl set-volume "$id" 0; as_user wpctl set-mute "$id" 1; done; }
 
 # No sound can leave the Mac: the session's user can open no sound card, and
 # PipeWire has none, so there is no output anybody could turn up.

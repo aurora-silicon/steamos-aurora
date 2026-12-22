@@ -9,7 +9,5 @@ kit=$(dirname -- "$(realpath -- "$0")") run=$1 system=$2 audio=$3
 mkdir -p "$run"
 cp -a "$kit/run/." "$run/"
 if [[ $audio == 1 && $system != firstboot ]]; then
-  # kit/sound puts this rule back before anything that plays can start.
   cp -a "$kit/audio/." "$run/"
-  rm "$run/udev/rules.d/72-aurora-kit-silent.rules"
 fi

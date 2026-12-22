@@ -68,8 +68,8 @@ def main():
     line = ' '.join([(kit / 'cmdline').read_text().strip(), *arguments[3:]])
     # No argument lifts this, and kit/init refuses the same.
     if 'kit.audio=' in line:
-        sys.exit('load: this kit was built with --audio and may start on no Mac for now: it counts "0 and muted"'
-                 " as protection for the Mac's own speakers, which it is not (docs/speaker-test.md)")
+        sys.exit('load: this kit was built with --audio and may start on no Mac for now: its check of'
+                 " the Mac's own speakers has not been reviewed and has run on no Mac (docs/speaker-test.md)")
     if len(line) >= LIMIT:
         sys.exit(f'load: {len(line)} characters of kernel arguments; Linux takes {LIMIT - 1}')
     try:

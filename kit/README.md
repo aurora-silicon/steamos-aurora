@@ -2,7 +2,7 @@
 
 One kernel and one initramfs that test a SteamOS payload on a real Mac entirely from RAM: the installer's first boot onto a RAM disk laid out as a Mac's, then the installed SteamOS with Game Mode on the screen, an update into the other slot, and the way back. The Mac's own disk is never opened. When the test ends, or anything hangs, the Mac restarts as it would have without the kit: into its own system, or into whatever its boot loader waits for.
 
-It checks what CI cannot: Aurora's kernel and drivers with this layer, Game Mode on the screen, the GPU, and PipeWire's outputs. CI runs the kit through all of its steps on a machine that is no Mac ([tests/kit-boot](../tests/kit-boot)), and the same steps with power cuts on a loop disk ([tests/lifecycle](../tests/lifecycle)).
+It checks what CI cannot: Aurora's kernel and drivers with this layer, Game Mode on the screen, the GPU, and that no sound leaves the Mac. CI runs the kit through all of its steps on a machine that is no Mac ([tests/kit-boot](../tests/kit-boot)), and the same steps with power cuts on a loop disk ([tests/lifecycle](../tests/lifecycle)).
 
 ## What keeps the Mac's own system safe
 
@@ -23,10 +23,22 @@ The kit never starts the internal SSD, and never reads or writes data on it.
 - Whatever card appears, only root can open its devices, and PipeWire ignores it ([72-aurora-kit-silent.rules](run/udev/rules.d/72-aurora-kit-silent.rules)). Steam, games and everything else in the session run as SteamOS's user and have no sound output. Nothing of SteamOS that runs as root is known to play sound, but nothing stops root from it.
 - Before each start of Game Mode, [sound-gate](sound-gate) looks whether that holds. If the user can open any sound device, or PipeWire may use a card, Game Mode does not start and the step fails.
 - The checks fail if PipeWire has a sound device, the user can open one, or anything plays, after Steam started and again after the games.
-- Every kit masks the units that turn a Mac's speakers on (`speakerguardd-v2`, `aurora-speaker-upgrade`), should the layer have them. Only the check of the speakers, which no kit runs for now, starts them.
-- **There is no kit with `--audio` for now**, one with the Mac's own sound card: `kit/build-kit` refuses to build it, `kit/load` to load it, and its first program to start it. No option lifts that. Its checks, [sound](sound) and [speakers](speakers), start PipeWire with the card open and count "0 and muted" as protection. For a Mac's own speakers it is none: aurora-audio's `aurora-speaker-default.lua` sets them to 50 % and unmutes them when they appear with no volume stored, or 0 (`docs/speaker-test.md`, which comes with the layer's speakers). The refusal goes when both checks close the speakers' devices before PipeWire starts and count no volume as protection.
+- Every kit masks the units that turn a Mac's speakers on (`speakerguardd-v2`, `aurora-speaker-upgrade`), and the one that connects them with PipeWire, for every user (`speakerguardd-v2-session`). Nothing in the kit unmasks that last one.
+- **There is no kit with `--audio` for now**, one with the Mac's own sound card: `kit/build-kit` refuses to build it, `kit/load` to load it, and its first program to start it. No option lifts that. Its check of the speakers' protection ([sound](sound), [speakers](speakers)) has to be reviewed first, and has run on no Mac.
 
-[tests/kit-silence](../tests/kit-silence) shows this with virtual cards that appear at the wrong moments, and with a card the user can open. It also runs what a kit with `--audio` would, which it puts together itself, in a virtual machine without a sound card of its own. [tests/test-speakers](../tests/test-speakers) runs the check of the speakers against stand-ins. No Mac's card or speakers have been tried.
+### What a kit with `--audio` would do
+
+At every start of SteamOS, before Game Mode, it goes through steps 1 to 3 of [speaker-test.md](../docs/speaker-test.md) and then through "Afterwards". There is nothing in it for step 4, in which the amplifiers are connected. No volume and no mute is part of what keeps the speakers silent. Nothing that plays gets to them:
+
+- Only root can open a sound device, as in every kit. PipeWire runs as SteamOS's user, so it has no card at all: it cannot make the amplifiers' node, and what a program plays into the speakers' output ends there. The headphone jack and a screen's sound are closed the same way, so this check says nothing about them.
+- `speakerguardd-v2-session`, which would connect that output with the amplifiers, stays masked. A sink or a link that leads to them ends the check.
+- PipeWire is masked until step 3.
+
+**What can still open the speakers is speakerguardd's own self-check**, which runs as root. On a Mac whose speakers report voltage and current it sends zeros to them, which powers the amplifiers. Whether that clicks is not known. So steps 2 and 3 run only with `kit.speakers=selfcheck`. Without it, step 1 alone runs, and the result says `not tried: the speakers' protection`. On a Mac without such a report, such as the J773g, nothing opens them. The check does not take that for granted: from before speakerguardd's first start it records every sound device that anybody opens, and fails if one is opened that the self-check has no reason to. It also fails if that record breaks off.
+
+A Mac whose speakers speakerguardd refuses passes, with the reason in the report. If anything else is not as speaker-test.md says, the check stops there and Game Mode does not start. However it ends, also killed or at its time limit, PipeWire and speakerguardd are then stopped and masked. Only after a check that passed can PipeWire start again, for Game Mode, without a sound device.
+
+[tests/kit-silence](../tests/kit-silence) shows with virtual cards that appear at the wrong moments, and with a card the user can open, that no kit makes a sound. [tests/test-speakers](../tests/test-speakers) runs the check of the speakers with systemd, PipeWire and a virtual card, and stand-ins for speakerguardd: every way it can go and end, and what happens without each of its safeguards. No Mac's card or speakers have been tried.
 
 ## Which Mac
 
@@ -77,6 +89,7 @@ These may follow the device tree:
 | `kit.stages=all` | update into slot B as well, whatever the memory |
 | `kit.hold=MINUTES` | after the first checks, leave Game Mode to a person for so long |
 | `kit.sleep=s2idle` or `deep` | with `kit.hold`: sleep once in this way, until someone wakes the Mac |
+| `kit.speakers=selfcheck` | only in a kit with `--audio`: start speakerguardd, whose self-check may power the speakers' amplifiers (see above) |
 | `kit.wait=SECONDS` | how long the summary stays on the screen (600) |
 
 No partition, boot entry or file on the Mac is needed, and none may be made for it.
@@ -109,7 +122,7 @@ It lives in RAM, so take it off before the Mac restarts, one of these ways:
 
 It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody chose one, and the account's name if someone signed in to Steam. Hardware addresses are taken out. Do not post it in public.
 
-`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` and `speakers.txt` too with `--audio`), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
+`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (with `--audio` also `sound-card.txt`, and with `kit.speakers=selfcheck` `speakers.txt` and `sound-opened.txt`, every sound device that was opened during the check), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
 
 `partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so only a `KITREPORT` drive keeps that report, or a photo its summary. Do not just start the kit again: the report is what shows why a link was missing.
 

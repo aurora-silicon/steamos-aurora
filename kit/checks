@@ -15,10 +15,13 @@ before=${#failures[@]}
 gates=(sound-gate)
 [[ $(argument audio) != 1 ]] || gates=(sound-card sound-gate)
 for gate in "${gates[@]}"; do
+  # sound-gate does not even start when the check before it failed.
+  (( ${#failures[@]} == before )) || break
   if [[ ! -e $out/$gate-failures.txt ]]; then fail "there is no result of the $gate check"; continue; fi
   while read -r line; do [[ -z $line ]] || fail "$line"; done < "$out/$gate-failures.txt"
 done
 if (( ${#failures[@]} > before )); then finish_step; exit; fi
+[[ $(argument audio) != 1 || $(argument speakers) == selfcheck ]] || skip "the speakers' protection (kit.speakers=selfcheck)"
 
 # What needs a Mac: Game Mode on its screen, its GPU and its sound.
 hardware() {

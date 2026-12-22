@@ -1,0 +1,352 @@
+#!/bin/bash
+# Inside tests/test-speakers' machines.
+# usage: test-speakers-machine init CASE REPORT_DIR UNITS|-   PID 1: put the
+#          case's files in place, then become systemd (paths outside)
+#        test-speakers-machine card | meddle | session | end   its services
+export PATH=/usr/bin
+report=/run/initramfs/report kit=/run/initramfs/kit graph=/run/speakerguardd-graph
+results=$report/1-checks/results.txt
+if [[ $1 != init ]]; then case=$(< "$kit/case"); fi
+stand_in() { mkdir -p "${1%/*}"; { echo '#!/bin/bash'; echo "case=$case graph=$graph card=AppleJ700"; cat; } > "$1"; chmod +x "$1"; }
+unit() { mkdir -p "${1%/*}"; cat > "$1"; }
+
+# speakerguardd's programs, as far as its units, the layer's and the kit see them.
+programs() {
+  local lib=/usr/lib/speakerguardd-v2
+  stand_in $lib/speakerguardd-gate <<< ':'
+  stand_in $lib/speakerguardd <<'SH'
+echo start >> /run/supervisor-starts
+[[ $case != no-comeback ]] || (( $(wc -l < /run/supervisor-starts) < 2 )) || exec sleep infinity
+[[ $case != never-ready ]] || exec sleep infinity
+[[ $case != sense-keeps ]] || exec 5<> /dev/snd/pcmC0D1p
+systemd-notify --ready
+exec -a "$0" sleep infinity
+SH
+  # As the real one, it records how it checked, and opens the speakers' PCM only
+  # where they report voltage and current.
+  stand_in $lib/speakerguardd-selfcheck <<'SH'
+[[ $1 != pending ]] || exit 1
+number=$(readlink "/proc/asound/$card" | tr -dc 0-9)
+touches() { local pcm; for pcm; do ( exec 5<> "/dev/snd/pcmC${number}D$pcm"; sleep 0.2 ); done; }
+method=derived-nosense
+sleep 1
+case $case in
+  sense | sense-keeps | open-step-3) method=derived; touches 1p 2c ;;
+  sense-jack) method=derived; touches 1p 0p ;;
+  check-opens) touches 1p ;;
+  killed-upgrade) sleep 20 ;;
+esac
+mkdir -p /var/lib/speakerguardd
+echo "{\"result\": \"pass\", \"method\": \"$method\"}" > /var/lib/speakerguardd/selfcheck.json
+SH
+  stand_in $lib/speakerguardd-provision <<'SH'
+user() { runuser -u steamos -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus systemctl --user "$@"; }
+own=$graph/pipewire/90-sgv2.conf
+case $1 in
+  run)
+    mkdir -p /etc/speakerguardd "$graph"
+    printf 'SGV2_ARGS=\nSGV2_PARAMS=none\nSGV2_TUNING=\nSGV2_MACHINE=j700\nSGV2_UID=1000\n' > /etc/speakerguardd/speakerguardd.conf ;;
+  activate)
+    mkdir -p "$graph/pipewire"
+    cp /usr/share/test/graph.conf "$own"
+    : > "$graph/speakerguardd-owns-speakers"
+    echo result=pass > "$graph/state" ;;
+  deactivate)
+    [[ $case != graph-stays ]] || exit 1
+    rm -f "$own" "$graph/speakerguardd-owns-speakers"
+    echo result=off > "$graph/state"
+    ! user is-active --quiet pipewire.service || user restart pipewire.service wireplumber.service ;;
+  graph-user)
+    config=/home/steamos/.config/pipewire/pipewire.conf.d
+    mkdir -p "$config"
+    if grep -qsx result=pass "$graph/state"; then ln -sf "$own" "$config/"; else rm -f "$config/90-sgv2.conf"; fi ;;
+esac
+SH
+  # What connects the amplifiers. It must never run.
+  stand_in $lib/speakerguardd-session <<'SH'
+echo ran >> /tmp/session-helper
+exec -a "$0" sleep infinity
+SH
+  stand_in /usr/bin/aurora-speaker-upgrade <<'SH'
+lib=/usr/lib/speakerguardd-v2 switched=/var/lib/aurora-speaker-upgrade/switched
+mkdir -p "${switched%/*}"
+[[ $1 != status ]] || { echo "{\"switched\": $(cat "$switched" 2> /dev/null || echo false)}"; exit; }
+exec 9> /run/aurora-speaker-upgrade.lock; flock 9
+case $case in
+  later) echo "nothing to do"; echo true > "$switched"; exit ;;
+  refused) echo "refused: no tuning for this Mac"; exit 1 ;;
+  refused-before) echo "refused before for this kernel and this speakerguardd"; exit ;;
+  refused-silently) exit 1 ;;
+  no-network) echo "no network yet"; exit 2 ;;
+  time-limit) exec sleep infinity 9>&- ;;
+esac
+$lib/speakerguardd-provision run && $lib/speakerguardd-selfcheck run && $lib/speakerguardd-provision activate
+echo true > "$switched"
+systemctl daemon-reload; systemctl reset-failed speakerguardd-v2.service
+systemctl restart speakerguardd-v2.service && { echo "done: speakerguardd v2 owns the speakers"; exit; }
+echo false > "$switched"
+systemctl stop speakerguardd-v2.service
+$lib/speakerguardd-provision deactivate
+echo "speakerguardd v2 did not take the speakers"
+exit 1
+SH
+}
+
+# As speakerguardd's graph: an output for programs, a node that keeps it going,
+# and the amplifiers' own.
+graph_conf() {
+  local amplifiers='factory.name = api.alsa.pcm.sink api.alsa.path = "hw:CARD=AppleJ700,DEV=1" audio.format = S32LE audio.rate = 48000' output=sgv2.voicing.j700
+  [[ $case != linked ]] || amplifiers='factory.name = support.null-audio-sink'
+  [[ $case != no-output ]] || output=another
+  cat <<CONF
+context.objects = [
+  { factory = adapter flags = [ nofail ] args = { $amplifiers node.name = sgv2.speaker.j700 media.class = Audio/Sink/Internal audio.position = [ FL FR ] node.autoconnect = false } }
+  { factory = adapter flags = [ nofail ] args = { factory.name = support.null-audio-sink node.name = sgv2.hold.j700 media.class = Audio/Sink/Internal audio.position = [ FL FR ] } }
+  { factory = adapter flags = [ nofail ] args = { factory.name = support.null-audio-sink node.name = $output media.class = Audio/Sink audio.position = [ FL FR ] } }
+]
+CONF
+  [[ $case != linked ]] || cat <<'CONF'
+context.modules = [
+  { name = libpipewire-module-loopback args = {
+      capture.props = { node.name = sgv2.protect.j700 stream.capture.sink = true target.object = sgv2.voicing.j700 }
+      playback.props = { node.name = sgv2.protect.j700.out target.object = sgv2.speaker.j700 } } }
+]
+CONF
+}
+
+# The card's jack is PCM 0 and its speakers PCM 1. Its profile has a device for
+# the speakers unless speakerguardd says that they are its own, as Aurora's has.
+card_profile() {
+  unit /usr/share/alsa/ucm2/conf.d/Loopback/Loopback.conf <<< $'Syntax 4\nSectionUseCase."HiFi" {\n\tFile "/conf.d/Loopback/HiFi.conf"\n\tComment "HiFi"\n}'
+  unit /usr/share/alsa/ucm2/conf.d/Loopback/HiFi.conf <<'UCM'
+SectionVerb {
+	Value {
+		TQ "HiFi"
+	}
+}
+SectionDevice."Headphones" {
+	Comment "Headphones"
+	Value {
+		PlaybackPriority 200
+		PlaybackPCM "hw:${CardId}"
+	}
+}
+If.sgv2 {
+	Condition {
+		Type Path
+		Path "/run/speakerguardd-graph/speakerguardd-owns-speakers"
+		Mode exists
+	}
+	False {
+		SectionDevice."Speaker" {
+			Comment "Speakers"
+			Value {
+				PlaybackPriority 100
+				PlaybackPCM "hw:${CardId},1"
+			}
+		}
+	}
+}
+UCM
+}
+
+# In the place of speakerguardd's packages, unless UNITS has the real ones.
+units() {
+  local system=/usr/lib/systemd/system user=/usr/lib/systemd/user lib=/usr/lib/speakerguardd-v2
+  unit $system/aurora-speaker-upgrade.service <<UNIT
+[Unit]
+After=multi-user.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/aurora-speaker-upgrade run --at-boot
+SuccessExitStatus=1 2
+TimeoutStartSec=900
+UNIT
+  unit $system/speakerguardd-v2-provision.service <<< $'[Service]\nType=oneshot\nExecStart='$lib/speakerguardd-provision\ run
+  unit $system/speakerguardd-v2-selfcheck.service <<UNIT
+[Unit]
+After=speakerguardd-v2-provision.service
+Requires=speakerguardd-v2-provision.service
+[Service]
+Type=oneshot
+ExecStart=$lib/speakerguardd-selfcheck run
+ExecStartPost=$lib/speakerguardd-provision activate
+UNIT
+  unit $system/speakerguardd-v2.service <<UNIT
+[Unit]
+After=speakerguardd-v2-selfcheck.service
+Requires=speakerguardd-v2-selfcheck.service
+[Service]
+Type=notify
+ExecStart=$lib/speakerguardd
+Restart=on-failure
+RestartSec=100ms
+UNIT
+  unit $user/speakerguardd-v2-graph.service <<UNIT
+[Unit]
+Before=pipewire.service wireplumber.service
+[Service]
+Type=oneshot
+ExecStart=$lib/speakerguardd-provision graph-user
+UNIT
+  unit $user/speakerguardd-v2-session.service <<UNIT
+[Unit]
+After=pipewire.service
+BindsTo=pipewire.service
+[Service]
+ExecStart=$lib/speakerguardd-session
+UNIT
+}
+
+in_place() { # UNITS
+  local name path system=/usr/lib/systemd/system user=/usr/lib/systemd/user
+  if [[ $1 != - ]]; then
+    mkdir -p /units; mount -t hostfs none /units -o "hostfs=$1/.."
+    cp /units/system/{speakerguardd-v2*,aurora-speaker-upgrade}.service "$system/"
+    cp /units/user/speakerguardd-v2*.service "$user/"
+    umount /units
+    # Not a Mac, and the stand-ins are scripts.
+    sed -i -E '/^ConditionPathExists=.proc.device-tree/d; /^(DevicePolicy|DeviceAllow|ProtectSystem|ProtectHome|CapabilityBoundingSet|NoNewPrivileges)=/d' "$system"/speakerguardd-v2*.service "$system/aurora-speaker-upgrade.service"
+  else
+    units
+  fi
+  mkdir -p "$user/pipewire.service.wants" /etc/systemd/system/multi-user.target.wants "$system/speakerguardd-v2.service.d"
+  for name in graph session; do ln -sf "../speakerguardd-v2-$name.service" "$user/pipewire.service.wants/"; done
+  # As in an installed SteamOS, both would start by themselves.
+  for name in speakerguardd-v2 aurora-speaker-upgrade; do ln -s "$system/$name.service" /etc/systemd/system/multi-user.target.wants/; done
+  printf '[Service]\nNotifyAccess=all\n%s\n' "$([[ $case == @(never-ready|no-comeback) ]] && echo TimeoutStartSec=4)" > "$system/speakerguardd-v2.service.d/40-test.conf"
+  # The layer's own.
+  cp -r /mnt/layer/files/usr/lib/systemd/system/*speaker*.{service,service.d,path} "$system/"
+  cp -P /mnt/layer/files/usr/lib/systemd/system/multi-user.target.wants/steamos-aurora-speakers* /etc/systemd/system/multi-user.target.wants/
+  mkdir -p /usr/lib/steamos-aurora
+  cp /mnt/layer/files/usr/lib/steamos-aurora/speakers-off /usr/lib/steamos-aurora/
+  for path in usr/lib/systemd/user/wireplumber.service.d usr/share/steamos-aurora/wireplumber usr/share/wireplumber; do
+    mkdir -p "/$path"; cp -r "/mnt/layer/files/$path/." "/$path/"
+  done
+}
+
+service() { # NAME WANTED_BY [LINES]
+  printf '[Unit]\nDefaultDependencies=no\nAfter=basic.target systemd-udevd.service\n%s\n' "${3:-}" > "/run/systemd/system/$1.service"
+  mkdir -p "/run/systemd/system/$2.wants"
+  ln -s "../$1.service" "/run/systemd/system/$2.wants/"
+}
+if [[ $1 == init ]]; then
+  case=$2
+  mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t tmpfs -o mode=755 tmpfs /run
+  mkdir -p "$kit" "$report" /run/systemd/system
+  mount -t hostfs none "$report" -o "hostfs=$3"
+  cp -r "$report/kit/." "$kit/"
+  echo 'A checks' > /run/kit-task
+  echo 1 > "$kit/step"; echo "$case" > "$kit/case"
+  echo "kit.audio=1$([[ $case == step-1 ]] || echo ' kit.speakers=selfcheck')" > "$kit/arguments"
+  bash "$kit/fill-run" /run A 1
+  programs; card_profile; in_place "$4"
+  graph_conf | unit /usr/share/test/graph.conf
+  systemd-sysusers > /dev/null 2>&1; useradd -m -u 1000 -G audio steamos; systemd-machine-id-setup > /dev/null 2>&1
+
+  this="/bin/bash $kit/checks"
+  cp /mnt/tests/test-speakers-machine "$kit/checks"
+  service test-card basic.target "Before=kit-sound.service
+[Service]
+Type=forking
+ExecStart=$this card"
+  service test-meddle graphical.target "[Service]
+ExecStart=$this meddle"
+  # In the place of the kit's checks, and of sddm with gamescope and Steam.
+  printf '[Service]\nExecStart=\nExecStart=%s end\n' "$this" | unit /run/systemd/system/kit-checks.service.d/90-test.conf
+  service sddm graphical.target "After=systemd-user-sessions.service systemd-logind.service
+[Service]
+User=steamos
+PAMName=login
+Environment=XDG_SEAT=seat0 XDG_SESSION_CLASS=user XDG_SESSION_TYPE=wayland
+ExecStart=$this session"
+  : > /etc/fstab
+
+  home=/home/steamos/.config
+  case $case in
+    devices-open) unit /run/udev/rules.d/10-test.rules <<< 'SUBSYSTEM=="sound", MODE:="0666"' ;;
+    unmasked-etc) unit /etc/systemd/user/speakerguardd-v2-session.service < /usr/lib/systemd/user/speakerguardd-v2-session.service ;;
+    unmasked-home) unit $home/systemd/user/speakerguardd-v2-session.service < /usr/lib/systemd/user/speakerguardd-v2-session.service ;;
+    unmasked-speakerguardd) unit /etc/systemd/system/speakerguardd-v2.service < /usr/lib/systemd/system/speakerguardd-v2.service ;;
+    unmasked-pipewire) unit /etc/systemd/user/pipewire.service < /usr/lib/systemd/user/pipewire.service ;;
+    output-stays) unit $home/pipewire/pipewire.conf.d/80-test.conf \
+      <<< 'context.objects = [ { factory = adapter args = { factory.name = support.null-audio-sink node.name = sgv2.voicing.left media.class = Audio/Sink } } ]' ;;
+    no-zeros) stand_in /usr/bin/pw-cat <<< 'exit 1' ;;
+    watch-missing) rm /usr/bin/inotifywait ;;
+    time-limit) unit /run/systemd/system/kit-sound.service.d/90-test.conf <<< $'[Service]\nTimeoutStartSec=20' ;;
+    pipewire-stuck) unit /usr/lib/systemd/user/pipewire.service.d/90-test.conf <<< $'[Service]\nKillSignal=SIGCONT\nSendSIGKILL=no\nTimeoutStopSec=infinity' ;;
+  esac
+  chown -R steamos: /home/steamos
+  exec /usr/lib/systemd/systemd --unit=graphical.target
+fi
+
+after() { until grep -qs -- "$1" "$results"; do sleep 0.1; done; }
+as_user() { runuser -u steamos -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
+kill_it() { systemctl kill --kill-whom=main --signal=KILL kit-sound.service; }
+case $1 in
+  # This test's own record of what was opened, from before the card is there.
+  # On a disk of the machine outside it would come too late.
+  card)
+    mkdir -p /dev/snd
+    if [[ $case == watch-missing ]]; then : > /run/opened
+    else inotifywait -m -e open --format %f /dev/snd > /run/opened 2> /run/watching & until grep -qs established /run/watching; do sleep 0.1; done; fi
+    # The virtual card with a profile has no third PCM.
+    if [[ $case == @(sense|sense-*|open-step-3) ]]; then modprobe snd-dummy id=AppleJ700 pcm_devs=3; else modprobe snd-aloop id=AppleJ700; fi
+    udevadm settle
+    [[ $case != open-before ]] || sleep infinity 5<> /dev/snd/pcmC0D1p &
+    ;;
+  meddle)
+    case $case in
+      open-step-3) after 'PipeWire lists.*closed'; ( exec 5<> /dev/snd/pcmC0D1p; sleep 0.05 ) ;;
+      # Everybody may open the devices, and PipeWire may use the card.
+      access-step-3)
+        after 'speakerguardd repaired.*closed'
+        rm /run/udev/rules.d/72-aurora-kit-silent.rules
+        for _ in 1 2 3; do udevadm control --reload; udevadm trigger --settle --action=add --subsystem-match=sound; done ;;
+      helper-runs) after 'PipeWire lists.*closed'; as_user /usr/lib/speakerguardd-v2/speakerguardd-session ;;
+      graph-stays) after 'speakerguardd killed'; while :; do mkdir -p $graph/pipewire; cp /usr/share/test/graph.conf $graph/pipewire/90-sgv2.conf; sleep 0.1; done ;;
+      watch-ends) after 'speakerguardd runs'; pkill -KILL -P "$(systemctl show -P MainPID kit-sound.service)" inotifywait ;;
+      stopped-step-3) after 'zeros into'; systemctl stop kit-sound.service ;;
+      killed-step-2) after 'speakerguardd runs'; kill_it ;;
+      killed-upgrade) until pgrep -f speakerguardd-selfcheck > /dev/null; do sleep 0.1; done; kill_it ;;
+      killed-failing) until [[ -e /run/systemd/system/speakerguardd-v2.service.d/90-test.conf ]]; do sleep 0.05; done; kill_it ;;
+      killed-step-3 | killed-twice) after 'zeros into'; kill_it ;;&
+      killed-twice) until pgrep -f 'kit/sound afterwards' > /dev/null && ! pgrep -x pipewire > /dev/null; do sleep 0.05; done; pkill -KILL -f 'kit/sound afterwards' ;;
+    esac ;;
+  session)
+    echo started > /tmp/session
+    exec sleep infinity ;;
+  end)
+    # shellcheck source=../kit/lib
+    source "$kit/lib"
+    facts() { # what is so once the check is over
+      local unit
+      for unit in speakerguardd-v2.service aurora-speaker-upgrade.service; do echo "$unit $(systemctl show -P LoadState "$unit") $(systemctl show -P ActiveState "$unit")"; done
+      for unit in speakerguardd-v2-session.service pipewire.service pipewire.socket wireplumber.service; do echo "$unit $(systemctl --global is-enabled "$unit")"; done
+      echo "check $(systemctl show -P Result kit-sound.service)"
+      echo "session $(cat /tmp/session 2> /dev/null || echo none)"
+      echo "helper $(cat /tmp/session-helper 2> /dev/null || echo none)"
+      echo "graph $(compgen -G "$graph/pipewire/*" || echo none)"
+      echo "drop-in $(compgen -G '/run/systemd/system/speakerguardd-v2.service.d/*' || echo none)"
+      echo "pcm $(cat /proc/asound/AppleJ700/pcm1p/sub*/status | sort -u | head -n 1)"
+      echo "pipewire $(pgrep -x 'pipewire.*|wireplumber' > /dev/null && echo runs || echo none)"
+      echo "speakerguardd $(pgrep -f 'speakerguardd-v2/' > /dev/null && echo runs || echo none)"
+    }
+    sleep 2
+    facts > "$report/facts"
+    if [[ -e /tmp/session ]]; then
+      # Game Mode's own PipeWire, and nothing of the check again with sddm.
+      as_user systemctl --user start pipewire.service wireplumber.service
+      sleep 5
+      failures=() out=/tmp
+      silent > /dev/null
+      systemctl restart sddm.service
+      sleep 1
+      echo "silent ${failures[*]:-yes}" >> "$report/facts"
+      echo "checked $(journalctl -b -u kit-sound.service -o cat | grep -c '^kit: ok neither') time" >> "$report/facts"
+    fi
+    cp /run/opened "$report/opened"
+    journalctl -b --no-pager > "$report/journal"
+    : > "$report/done"
+    systemctl --force --force poweroff ;;
+esac

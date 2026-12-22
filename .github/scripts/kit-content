@@ -49,6 +49,7 @@ holds "an update takes the slot's own layer first" grep -q '^for layer in /var/b
 for unit in speakerguardd-v2 aurora-speaker-upgrade; do
   holds "$unit is masked" test "$(readlink "kit/run/systemd/system/$unit.service")" = /dev/null
 done
+holds "speakerguardd-v2-session is masked for every user" test "$(readlink kit/run/systemd/user/speakerguardd-v2-session.service)" = /dev/null
 # Beside the kernel and the initramfs, for the computer that starts the kit.
 for file in load ssd_out.py receive-report README.md; do holds "this commit's $file" cmp "$repo/kit/$file" "$kit/$file"; done
 python3 -B - "$kit" <<'PY'
