@@ -11,6 +11,8 @@
 #   KEYS  disk-password's key files: with them var-A, var-B and home are LUKS2
 #         containers (luks.sh). SteamOS's root filesystems, Valve's public
 #         files, and the efi partitions they start from are not encrypted.
+#         With unlock, those of the SteamOS on this Mac stay; only a damaged
+#         var-A or var-B is made new.
 set -euo pipefail
 
 say() { echo "install: $*"; }
@@ -154,9 +156,20 @@ open_container() {
 }
 # Installing an encrypted SteamOS again keeps its containers, with their keys.
 # Opening them writes nothing: their headers have the options they were made with.
-encrypted=(var-A var-B home)
+new=()
+[[ -z $keys ]] || new=(var-A var-B home)
 if [[ -n $keys && -e $keys/unlock ]]; then
-  for name in "${encrypted[@]}"; do open_container "$name" "$keys/unlock"; done
+  new=()
+  open_container home "$keys/unlock"
+  for name in var-A var-B; do
+    if luks_whole "${dev[$name]}"; then
+      open_container "$name" "$keys/unlock"
+    else
+      [[ -s $keys/password && -s $keys/recovery-key ]] || fail "$name is damaged, and a new one needs the disk password and the recovery key"
+      new+=("$name")
+      say "$name is damaged and will be made new"
+    fi
+  done
 fi
 
 # Up to here nothing of a SteamOS that is already installed has changed, and
@@ -175,13 +188,13 @@ say "downloading and rebuilding SteamOS onto ${dev[rootfs-A]} (about 4.5 GB)"
 progress=
 [[ -t 0 ]] && progress=/dev/tty
 DESYNC=$lib/desync VALVE_PROGRESS_TTY=$progress valve_extract "$bundle" "$store_url" "${dev[rootfs-A]}"
-# A new encrypted SteamOS gets new containers.
-if [[ -n $keys && ! -e $keys/unlock ]]; then
-  for name in "${encrypted[@]}"; do
-    luks_format "${dev[$name]}" "$keys/password" "$keys/recovery-key" || fail "could not encrypt $name"
-    open_container "$name" "$keys/password" --allow-discards --persistent
-  done
-fi
+# A new encrypted SteamOS gets new containers, and so does a damaged var.
+for name in "${new[@]}"; do
+  partition=${dev[$name]}
+  luks_format "$partition" "$keys/password" || fail "could not encrypt $name"
+  open_container "$name" "$keys/password" --allow-discards --persistent
+  luks_finish "$partition" "$keys/password" "$keys/recovery-key" || fail "could not add the recovery key to $name"
+done
 [[ -z $keys ]] || say "var-A, var-B and home are encrypted"
 for slot in A B; do
   mkfs.vfat -n "EFI-$slot" "${dev[efi-$slot]}" > /dev/null
