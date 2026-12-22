@@ -1,13 +1,14 @@
 #!/bin/bash
 # Test an encrypted SteamOS's key handling with real LUKS2 containers, in
 # files, without root: the containers the first boot makes, the first boot's
-# questions, also with a damaged var, the initramfs's names for the partitions,
-# its unlock and what that does to GRUB's count of starts, and the change of
-# password, also when it stops partway and both slots start after that. Stubs
-# stand in for the console, udev and device mapper: a container "opened" as a
-# mapping is one whose secret cryptsetup accepts.
+# questions, also with a damaged var or a keyboard layout that can't type the
+# recovery key, the initramfs's names for the partitions, its unlock and what
+# that does to GRUB's count of starts, and the change of password, also when it
+# stops partway and both slots start after that. Stubs stand in for the console,
+# udev and device mapper: a container "opened" as a mapping is one whose secret
+# cryptsetup accepts.
 #
-# Needs cryptsetup, dialog, python3 and script.
+# Needs cryptsetup, dialog, kbd, python3 and script.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 aurora=$root/layer/files/usr/lib/steamos-aurora
@@ -19,12 +20,15 @@ source "$aurora/luks.sh"
 mkdir -p "$work/bin" "$work/links/by-partuuid" "$work/links/by-partsets/self/efi/EFI/steamos" "$work/partsets" "$work/first"
 real=$(command -v cryptsetup)
 dialog=$(command -v dialog) || fail "needs dialog"
+loadkeys=$(command -v loadkeys) || fail "needs loadkeys"
 mkdir "$work/dialogs"
 # A fast key derivation, and no device mapper. KILL_AT stops luks_change_password
-# at that many changes to a container.
+# at that many changes to a container. UNREAD is a partition isLuks can't read,
+# and its status.
 cat > "$work/bin/cryptsetup" <<STUB
 #!/bin/bash
 case \$1 in
+  isLuks) [[ -z \${UNREAD:-} || \$2 != *"/\${UNREAD% *}" ]] || exit "\${UNREAD#* }" ;;
   luksFormat | luksAddKey) set -- "\$@" --pbkdf pbkdf2 --pbkdf-force-iterations 1000 ;;
   open) if [[ " \$* " != *" --test-passphrase "* ]]; then
       $real open --test-passphrase "\${@:2:\$#-2}" || exit
@@ -53,23 +57,56 @@ from=\${*: -2:1}
 rmdir "\${!#}" && ln -s "\$from" "\${!#}"
 STUB
 printf '#!/bin/bash\nrm "$1" && mkdir "$1"\n' > "$work/bin/umount"
+# A widget's text and size can be in a file: what it shows, but no argument.
 cat > "$work/bin/dialog" <<STUB
 #!/bin/bash
+echo "\$*" >> "$work/arguments"
+if [[ \${*: -2:1} == --file ]]; then
+  text=\$(cat "\${!#}")
+  [[ \$text == '"'*'" 0 0' ]] || exit 1
+  text=\${text#'"'}
+  set -- "\${@:1:\$#-2}" "\${text%'" 0 0'}" 0 0
+fi
 echo "\$*" >> "$work/prompts"
 printf '%s\\0' "\$@" > "$work/dialogs/\$(printf '%s\\0' "\$@" | cksum | cut -d' ' -f1)"
 answer=\$(head -n 1 "$work/answers"); sed -i 1d "$work/answers"
 [[ \$answer != NO ]] || exit 1
 printf '%s' "\$answer" >&3
 STUB
-# A console whose keymap loads back as it was saved, unless KEYMAP_BROKEN. Kbd
-# 2.10.0 names Shift+Tab as here; SteamOS's kbd does not know the name. In the
-# initramfs the keymap loads, unless KEYMAP_REFUSED.
+# A console holds the text of the keymap that was loaded last: a file's, "us",
+# or with -u a file's on top of what it has. It loads back as it was saved,
+# unless KEYMAP_BROKEN. No keymap loads with KEYMAP_REFUSED, nor does the one
+# KEYMAP_MISSING names. What a keymap's keys type (--bkeymap) needs no console,
+# and is loadkeys's own answer.
 cat > "$work/bin/dumpkeys" <<STUB
 #!/bin/bash
-printf 'keycode 15 = Tab Backtab\nkeycode 16 = +a\nstring Backtab = "\\\\033[Z"\n'; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
+cat "$work/console"; [[ -z \${KEYMAP_BROKEN:-} ]] || echo "# \$RANDOM\$RANDOM"
 STUB
+cat > "$work/bin/loadkeys" <<STUB
+#!/bin/bash
+[[ " \$* " != *" --bkeymap "* ]] || exec $loadkeys "\$@"
+[[ -z \${KEYMAP_REFUSED:-} && \${!#} != "\${KEYMAP_MISSING:-none}" ]] || exit 1
+case \${!#} in
+  us) keymap=\$(< "$work/us.map") ;;
+  /dev/tty) keymap=\$(cat) ;;
+  *) keymap=\$(< "\${!#}") ;;
+esac
+[[ " \$* " != *" -u "* ]] || keymap=\$(< "$work/console")\$'\n'\$keymap
+echo "\$keymap" > "\${T:-$work}/console"
+STUB
+# The US layout. Kbd 2.10.0 names Shift+Tab as here; SteamOS's kbd does not know
+# the name.
+{
+  echo "keycode 15 = Tab Backtab"
+  keycode=1 us='1!2@3#4$5%6^7&8*9(0)-_=+    qQwWeErRtTyYuUiIoOpP[{]}    aAsSdDfFgGhHjJkKlL;:'\''"`~  \|zZxXcCvVbBnNmM,<.>/?        '
+  for (( i = 0; i < ${#us}; i += 2 )); do
+    keycode=$(( keycode + 1 ))
+    [[ $keycode != 1[45] && $keycode != 2[89] && $keycode != 42 && $keycode != 5[456] ]] || continue
+    printf 'keycode %d = U+%04x U+%04x\n' "$keycode" "'${us:i:1}" "'${us:i+1:1}"
+  done
+  echo 'string Backtab = "\033[Z"'
+} > "$work/us.map"
 printf '#!/bin/bash\n[[ $1 != wait ]] || echo "$*" >> "%s/waits"\n' "$work" > "$work/bin/udevadm"
-printf '#!/bin/bash\n[[ -z ${KEYMAP_REFUSED:-} ]]\n' > "$work/bin/loadkeys"
 cp "$work/bin/udevadm" "$work/bin/clear"
 chmod 755 "$work"/bin/*
 export PATH=$work/bin:$PATH
@@ -89,12 +126,50 @@ for typed in "" "password" "${key%?}" "${key}A" "${key/%?/0}"; do
   if recovery_form "$typed" > /dev/null; then fail "'$typed' taken for a recovery key"; fi
 done
 
+# macOS's layouts on the console, as the first boot puts them there: the keys
+# that differ from the US layout's.
+declare -A keymaps=(
+  [German]="12:df,3f,bf,2d9 21:7a,5a,3a9,2c7 26:fc,dc,2022,b0 39:f6,d6,153,152 40:e4,c4,e6,c6 44:79,59,a5,2021"
+  [Lithuanian]="2:105,104,, 3:10d,10c,, 4:119,118,, 5:117,116,, 6:12f,12e,, 7:161,160,, 8:173,172,, 9:16b,16a,, 13:17e,17d,,"
+  [Russian]="16:439,419,, 17:446,426,, 18:443,423,, 19:43a,41a,, 20:435,415,, 21:43d,41d,, 22:433,413,, 23:448,428,, 24:449,429,, 25:437,417,,
+    26:445,425,, 27:44a,42a,, 30:444,424,, 31:44b,42b,, 32:432,412,, 33:430,410,, 34:43f,41f,, 35:440,420,, 36:43e,41e,, 37:43b,41b,, 38:434,414,,
+    39:436,416,, 40:44d,42d,, 43:451,401,, 44:44f,42f,, 45:447,427,, 46:441,421,, 47:43c,41c,, 48:438,418,, 49:442,422,, 50:44c,42c,, 51:431,411,, 52:44e,42e,,")
+console() { # LAYOUT
+  layout=$1
+  printf 'keymap=%s\nkeyboard=com.apple.keylayout.%s\n' "$(xargs <<< "${keymaps[$layout]}")" "$layout" > "$work/install.conf"
+  "$aurora/keyboard-setup" "$work/install.conf" /dev/tty "$work/keyboard" > "$work/said" && grep -q "macOS's keys" "$work/said" \
+    || fail "keyboard-setup $layout: $(< "$work/said")"
+}
+console German
+# What no key types, in a locale with and without characters of several bytes.
+lacks() { # KEYMAP TEXT EXPECTED STATUS
+  local locale said status
+  for locale in C C.UTF-8; do
+    status=0
+    said=$(LC_ALL=$locale; keymap_lacks "$1" "$2") || status=$?
+    [[ $said == "$3" && $status == "$4" ]] || fail "keymap_lacks $1 '$2' in $locale: '$said', status $status"
+  done
+}
+sed /Backtab/d "$work/us.map" > "$work/us"
+sed '/^string/d; s/Backtab/Tab/' "$work/console" > "$work/german"
+echo "keycode 16 = nonsense" > "$work/refused"
+lacks "$work/us" 'az AZ 29 $\*?' "" 0
+lacks "$work/us" 'naïve€, naïve€' 'ï€' 1
+lacks "$work/us" 'a🎮й' '🎮й' 1
+lacks "$work/german" 'Grüße Ω Yz' "" 0
+lacks "$work/german" 'é' 'é' 1
+lacks "$work/refused" a "" 2
+lacks "$work/gone" a "" 2
+[[ -z $(keymap_name "$work/gone")$(keymap_name "$work/us") ]] || fail "a keymap without a name has one"
+
 # The first boot's questions: an empty and a mismatched password are asked
 # again, and the recovery key stays until it is written down.
 export password='pass wörd\ $x'
 mkdir -p "$work/lib"
 cp "$root/firstboot/disk-password" "$aurora/luks.sh" "$work/lib/"
-first_boot() { script -qec "timeout --foreground 20 $(printf '%q ' "$work/lib/disk-password" "$@")" /dev/null < /dev/null; }
+first_boot() { # KEYS [CONTAINER...]
+  script -qec "timeout --foreground 20 $(printf '%q ' "$work/lib/disk-password" "$1" "$layout" "${@:2}")" /dev/null < /dev/null
+}
 printf '%s\n' '' "$password" 'other' "$password" "$password" NO NO yes > "$work/answers"
 out=$(first_boot "$work/first") || fail "disk-password failed: $out"
 [[ $(cat "$work/first/password") == "$password" ]] || fail "disk-password saved another password"
@@ -102,11 +177,35 @@ key=$(cat "$work/first/recovery-key")
 [[ $(recovery_form "$key") == "$key" ]] || fail "disk-password saved no recovery key"
 [[ $out != *"$key"* && $out != *"$password"* ]] || fail "disk-password prints a secret to the report"
 grep -qF "$key" "$work/prompts" || fail "disk-password did not show the recovery key"
+if grep -qF -e "$key" -e "$password" "$work/arguments"; then fail "a secret is in dialog's arguments"; fi
 [[ ! -s $work/answers ]] || fail "disk-password asked fewer questions than expected"
 [[ -z $(find "$work/first" -type f ! -perm 600) ]] || fail "key files others can read"
-[[ $(cat "$work/first/keymap") == $'keycode 15 = Tab Tab\nkeycode 16 = +a' ]] || fail "disk-password saved the keymap $(cat "$work/first/keymap")"
+[[ $(cat "$work/first/keymap") == "# layout: German"$'\n'"$(cat "$work/german")" ]] || fail "disk-password saved the keymap $(cat "$work/first/keymap")"
+[[ $(grep -c -- --passwordbox "$work/prompts") == 5 && $(grep -c 'Keyboard layout: German 0 0$' "$work/prompts") == 5 ]] \
+  || fail "a question for a password does not name the layout: $(cat "$work/prompts")"
 mkdir "$work/none"
 if KEYMAP_BROKEN=1 first_boot "$work/none" > /dev/null; then fail "a keymap that does not load back is accepted"; fi
+# A layout that can't type the recovery key: the disk password is typed with the
+# US one, here and at each start, and each question says so. The questions after
+# these have the Mac's own again.
+for name in Russian Lithuanian; do
+  console $name
+  cp "$work/console" "$work/own"
+  mkdir "$work/$name"
+  : > "$work/prompts"
+  printf '%s\n' "$name" "$name" yes > "$work/answers"
+  out=$(first_boot "$work/$name") || fail "disk-password with the $name layout: $out"
+  [[ $(cat "$work/$name/keymap") == "# layout: US"$'\n'"$(sed '/^string/d; s/Backtab/Tab/' "$work/us.map")" ]] || fail "with $name it saved the keymap $(cat "$work/$name/keymap")"
+  typed=$(cat "$work/$name/recovery-key")
+  lacks "$work/$name/keymap" "$typed${typed,,}" "" 0
+  [[ $(grep -c "Keyboard layout: US\..*$name, can't type the recovery key" "$work/prompts") == 2 ]] || fail "with $name it asks: $(cat "$work/prompts")"
+  [[ $out == *"typed with the US keyboard layout, because $name can't"* ]] || fail "with $name it reports: $out"
+  cmp -s "$work/console" "$work/own" || fail "disk-password leaves the console without the $name layout"
+  [[ $(cd "$work/$name" && echo *) == "keymap password recovery-key" ]] || fail "disk-password leaves $(cd "$work/$name" && echo *)"
+  if KEYMAP_MISSING=us first_boot "$work/none" > /dev/null; then fail "goes on with the $name layout"; fi
+done
+[[ ! -e $work/none/password && ! -e $work/none/recovery-key ]] || fail "a secret for a layout that was refused"
+console German
 
 # The containers.
 declare -A uuid=([var-A]=0a [var-B]=0b [home]=0c)
@@ -201,6 +300,24 @@ printf '%s\n' "$password" "$key" NO > "$work/answers"
 if first_boot "$work/stopped" "${some[@]}" > "$work/said"; then fail "disk-password goes on with a home that stays closed"; fi
 [[ ! -s $work/answers && ! -e $work/stopped/unlock ]] && ! grep -q "is damaged" "$work/said" || fail "a home that stays closed: $(cat "$work/said")"
 rm -rf -- "$work/some"
+# One that can't be read, because it is busy or gone, is not damaged. It stops
+# before a question.
+for unread in 0a 0b 0c; do for how in 4 5; do
+  : > "$work/prompts"
+  if UNREAD="$unread $how" first_boot "$work/stopped" "${installed[@]}" > "$work/said"; then fail "disk-password goes on without reading $unread"; fi
+  [[ ! -s $work/prompts ]] && ! grep -q "is damaged" "$work/said" && grep -q "/$unread.* can't be read (cryptsetup's status $how)" "$work/said" \
+    || fail "$unread can't be read, status $how: $(cat "$work/said")"
+  status=0; UNREAD="$unread $how" luks_whole "$work/links/by-partuuid/$unread" || status=$?
+  (( status == how )) || fail "$unread, which can't be read, is status $status"
+done; done
+# Installing again asks with the same rule for the layout.
+mkdir "$work/again-US"
+console Russian
+: > "$work/prompts"
+echo "$key" > "$work/answers"
+first_boot "$work/again-US" "${installed[@]}" > /dev/null || fail "disk-password again with the Russian layout"
+[[ $(keymap_name "$work/again-US/keymap") == US ]] && grep -q "Keyboard layout: US\." "$work/prompts" || fail "again with the Russian layout it asks: $(cat "$work/prompts")"
+console German
 # A damaged home stops it, before a question.
 cp -r "$work/links/by-partuuid" "$work/some"
 damage "$work/some/0c" none
@@ -221,6 +338,13 @@ for file in sys.argv[2:]:
         os.dup2(os.open('/dev/null', os.O_WRONLY), 3)
         os.set_inheritable(3, True)
         os.environ['TERM'] = 'linux'
+        at = next(i for i, a in enumerate(arguments, 1) if a in ('--yesno', '--passwordbox'))
+        if '--yesno' in arguments:
+            read, write = os.pipe()
+            os.write(write, f'"{arguments[at]}" {" ".join(arguments[at + 1:])}'.encode())
+            os.close(write)
+            os.set_inheritable(read, True)
+            arguments[at:] = ['--file', f'/dev/fd/{read}']
         os.execv(sys.argv[1], [sys.argv[1], *arguments])
     screen = b''
     while select.select([console], [], [], 1)[0]:
@@ -270,10 +394,15 @@ rm -rf -- "$work/links/by-partuuid/$efi" "$work/links/by-partuuid"/{e0,e1,e2,r1,
 # The initramfs, in slot A and in slot B. No secret stays in a variable.
 printf 'esp 0e\nhome 0c\n' > "$work/partsets/shared"
 echo 'trap "declare -p > \"\$LEFT\"" EXIT' > "$work/left.sh"
+initrd=$work/initramfs/usr/lib/steamos-aurora
+mkdir -p "$initrd/initrd"
+cp "$aurora/luks.sh" "$aurora/grubenv" "$initrd/"
+cp "$aurora/initrd/steamos-aurora-unlock" "$initrd/initrd/"
+cp "$work/first/keymap" "$initrd/unlock.keymap"
 unlock() {
   local T=${T:-$work}
   : > "$T/opened"; : > "$T/prompts"
-  env -u password BASH_ENV="$work/left.sh" LEFT="$T/left" "$aurora/initrd/steamos-aurora-unlock" "$T/partsets" "$T/links" || return
+  env -u password BASH_ENV="$work/left.sh" LEFT="$T/left" "$initrd/initrd/steamos-aurora-unlock" "$T/partsets" "$T/links" || return
   ! grep -qF -e "wörd" -e "${key#*-}" -e next -e "var only" "$T/left" || fail "a secret stays in a variable: $(grep -F -e "wörd" -e "${key#*-}" -e next -e "var only" "$T/left")"
 }
 slot() { # SELF: start this slot
@@ -292,6 +421,9 @@ for self in 0a 0b; do
 done
 echo "${key//-/}" > "$work/answers"
 unlock || fail "the recovery key does not unlock"
+[[ $(< "$work/prompts") == "Disk password for SteamOS (keyboard layout: German):" ]] || fail "it asks $(< "$work/prompts")"
+if UNREAD="0b 5" unlock 2> "$work/said"; then fail "a var that can't be read starts"; fi
+grep -q "damaged or can't be read (cryptsetup's status 5)" "$work/said" && [[ ! -s $work/prompts ]] || fail "a var that can't be read: $(< "$work/said")"
 # Without a usable partition set it says so, and does not call var damaged.
 mv "$work/partsets/self" "$work/self"
 if unlock 2> "$work/said"; then fail "unlocks without a partition set"; fi
@@ -339,6 +471,7 @@ for tries in 1 2 3; do
     : > "$work/counts"
     printf '%s\n' "var only" wrong "$second" > "$work/answers"
     unlock 2> "$work/said" || fail "a password that does not open home stops the start: $(cat "$work/said")"
+    [[ $(grep -c "(keyboard layout: German):\$" "$work/prompts") == 3 ]] || fail "a prompt does not name the layout: $(cat "$work/prompts")"
     [[ $(wc -l < "$work/prompts") == 3 && $(uniq "$work/counts") == "tries=$(( tries - 1 ))" ]] \
       || fail "$tries starts are $(xargs < "$work/counts") at the question for home"
     [[ $(count) == "$tries" ]] || fail "$tries starts are $(count) after the question for home"
@@ -353,6 +486,7 @@ done
 if grep -q "US keyboard" "$work/prompts"; then fail "the prompt names a US keyboard"; fi
 printf '%s\n' wrong "var only" wrong "$password" > "$work/answers"
 KEYMAP_REFUSED=1 unlock 2> "$work/said" || fail "a keyboard layout that does not load stops the start"
+if grep -q German "$work/prompts"; then fail "the prompt names a layout that did not load"; fi
 [[ $(grep -c "the keys are those of a US keyboard" "$work/prompts") == 4 && $(wc -l < "$work/prompts") == 4 ]] \
   && grep -q "could not load the Mac's keyboard layout" "$work/said" || fail "without the keyboard layout it asks: $(cat "$work/prompts")"
 # The other var opens with whichever of the two opens it.
@@ -382,13 +516,30 @@ mv "$work/varB" "$work/links/by-partuuid/0b"
 
 # The change of password.
 containers=("$work"/links/by-partuuid/0{a,b,c})
-change() { printf '%s\n' "$@" | "$root/layer/files/usr/bin/steamos-aurora-disk-password" "${containers[@]}"; }
+keymap=$work/first/keymap
+change() { printf '%s\n' "$@" | "$root/layer/files/usr/bin/steamos-aurora-disk-password" "$keymap" "${containers[@]}"; }
 all_open() { for c in "${containers[@]}"; do opens "$c" "$1" || return 1; done; }
 none_open() { for c in "${containers[@]}"; do ! opens "$c" "$1" || return 1; done; }
 if change wrong new new 2> /dev/null; then fail "changed with a wrong password"; fi
 if change "$password" new other 2> /dev/null; then fail "changed to a mistyped password"; fi
 if change "$password" '' '' 2> /dev/null; then fail "changed to an empty password"; fi
-all_open "$password" || fail "a refused change changed something"
+# One that the prompt at the start can't type, with its layout and characters.
+refuses() { # PASSWORD LAYOUT CHARACTERS
+  if change "$password" "$1" "$1" 2> "$work/said"; then fail "changed to $1, which the $2 layout can't type"; fi
+  grep -q "you type the password with the $2 keyboard layout" "$work/said" && grep -qF "The $2 keyboard layout has no key for \"$3\"" "$work/said" \
+    || fail "a password the $2 layout can't type: $(< "$work/said")"
+}
+before=$(sha256sum "${containers[@]}")
+refuses 'naïve€' German 'ï€'
+refuses 'пароль' German 'пароль'
+keymap=$work/Russian/keymap
+refuses 'пароль 1' US 'пароль'
+refuses 'größe' US 'öß'
+keymap=$work/gone
+if change "$password" new new 2> "$work/said"; then fail "changed without the prompt's keymap"; fi
+grep -q "Could not read the keyboard layout SteamOS starts with" "$work/said" || fail "without the prompt's keymap: $(< "$work/said")"
+keymap=$work/first/keymap
+[[ $(sha256sum "${containers[@]}") == "$before" ]] && all_open "$password" || fail "a refused change changed something"
 change "$password" 'new one' 'new one' > /dev/null 2>&1 || fail "the change failed"
 all_open 'new one' && none_open "$password" && all_open "$key" || fail "after the change"
 change "$lower" x x > /dev/null 2>&1 && fail "changed with another recovery key"
@@ -435,6 +586,58 @@ steps=()
 for at in {1..12}; do stopped_at $at & steps+=($!); done
 for step in "${steps[@]}"; do wait "$step" || exit 1; done
 [[ -n $(cat "$work"/step-*/twice) ]] || fail "no stop of the change asks for home"
+# A change that stopped is repeated with the recovery key, and stops again: the
+# old password can be left on some, the new one on others. The recovery key
+# opens all of them, in both slots, and a third try with it finishes the change.
+twice() { # FIRST_STEP SECOND_STEP
+  local self
+  export T=$work/twice-$1-$2
+  mkdir -p "$T/partsets"
+  cp "$work/partsets/shared" "$T/partsets/"
+  cp -r "$work/before" "$T/links"
+  containers=("$T"/links/by-partuuid/0{a,b,c})
+  if KILL_AT=$1 change "$password" next next > /dev/null 2>&1; then fail "step $1 did not stop it"; fi
+  rm -- "$T/changes"
+  if KILL_AT=$2 change "$key" third third > "$T/said" 2>&1; then fail "step $2 did not stop the second change"; fi
+  grep -q "or with the recovery key" "$T/said" || fail "stopped twice, it says $(< "$T/said")"
+  all_open "$password" || all_open next || all_open third || : > "$T/mixed"
+  for self in 0a 0b; do
+    slot $self
+    echo "$key" > "$T/answers"
+    unlock 2> "$T/said" && [[ $(sort "$T/opened" | xargs) == "luks-0a luks-0b luks-0c" ]] || fail "stopped at $1 and $2, slot $self does not start with the recovery key"
+  done
+  change "$key" third third > /dev/null 2>&1 && all_open third && all_open "$key" && none_open next && none_open "$password" \
+    || fail "stopped at $1 and $2, a third change does not finish"
+}
+steps=()
+for first in 5 7 9; do for second in 1 3 5; do twice $first $second & steps+=($!); done; done
+for step in "${steps[@]}"; do wait "$step" || exit 1; done
+[[ -n $(find "$work" -path '*/twice-*' -name mixed) ]] || fail "no stop leaves two passwords, as luks.sh and docs/design.md say"
+# Without arguments it changes SteamOS's own three containers, or none.
+rm -rf -- "$work/links"
+cp -r "$work/before" "$work/links"
+containers=("$work"/links/by-partuuid/0{a,b,c})
+mkdir -p "$work/slot/usr/bin" "$work/slot/usr/lib/steamos-aurora"
+cp "$aurora/luks.sh" "$work/slot/usr/lib/steamos-aurora/"
+sed "s|(( EUID == 0 ))|true|; s|/efi/SteamOS/partsets|$work/partsets|; s|/dev/disk|$work/links|; s|/var/lib/steamos-aurora/unlock.keymap|$work/first/keymap|" \
+  "$root/layer/files/usr/bin/steamos-aurora-disk-password" > "$work/slot/usr/bin/change"
+printf 'esp 0e\nvar-A 0a\nrootfs-A 02\nvar-B 0b\nhome 0c\n' > "$work/partsets/all"
+own() { printf '%s\n' "$password" own own | bash "$work/slot/usr/bin/change" > /dev/null 2> "$work/said"; }
+before=$(sha256sum "${containers[@]}")
+while read -r name uuid; do
+  if UNREAD="$uuid 5" own; then fail "changed without reading $name"; fi
+  grep -q "Could not read $name\. Nothing changed" "$work/said" || fail "$name can't be read: $(< "$work/said")"
+  mv "$work/links/by-partuuid/$uuid" "$work/away"
+  truncate -s 20M "$work/links/by-partuuid/$uuid"
+  if own; then fail "changed without $name"; fi
+  grep -q "but $name has no LUKS header\. Nothing changed" "$work/said" || fail "$name has no header: $(< "$work/said")"
+  mv "$work/away" "$work/links/by-partuuid/$uuid"
+  [[ $(sha256sum "${containers[@]}") == "$before" ]] || fail "a change without $name changed something"
+done <<< $'var-A 0a\nvar-B 0b\nhome 0c'
+own && all_open own && none_open "$password" || fail "SteamOS's own containers: $(< "$work/said")"
+for uuid in 0a 0b 0c; do rm -- "$work/links/by-partuuid/$uuid"; truncate -s 20M "$work/links/by-partuuid/$uuid"; done
+if own; then fail "changed a SteamOS that is not encrypted"; fi
+[[ $(< "$work/said") == "This SteamOS is not encrypted." ]] || fail "without encryption: $(< "$work/said")"
 rm -rf -- "$work/links" "$work/changes"
 cp -r "$work/before" "$work/links"
 KILL_AT=13 change "$password" next next > /dev/null 2>&1 || fail "a change has more steps than this tests"

@@ -176,7 +176,9 @@ open_container() {
 # if there is one, and that key opens home: a var it does not open is damaged.
 damaged() { # NAME
   local status=0
-  luks_whole "${dev[$1]}" || return 0
+  luks_whole "${dev[$1]}" || status=$?
+  (( status <= 1 )) || fail "$1 can't be read (cryptsetup's status $status)"
+  (( status == 0 )) || return 0
   [[ -s $keys/recovery-key ]] || return 1
   luks_unlock "${dev[$1]}" "$(< "$keys/recovery-key")" || status=$?
   (( status == 2 ))

@@ -144,7 +144,7 @@ run_install() {
     if [[ -n $record ]] && [[ -e $espdir/SteamOS/conf/A.conf || -e $espdir/aurora/recovery ]]; then
       mapfile -t containers < <(jq -r --arg dir /dev/disk/by-partuuid '.partitions[6, 2, 5] | $dir + "/" + ascii_downcase' "$record")
     fi
-    /usr/lib/steamos-aurora/disk-password "$keys" "${containers[@]}" || return
+    /usr/lib/steamos-aurora/disk-password "$keys" "$(< /run/steamos-aurora/keyboard/name)" "${containers[@]}" || return
   fi
   /usr/lib/steamos-aurora/network "$espdir" || return
   /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk" ${keys:+"$keys"}

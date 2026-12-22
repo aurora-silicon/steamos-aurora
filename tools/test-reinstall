@@ -34,7 +34,7 @@ export BLKID MKFS HOMES=$homes
 
 # The scripts, with each path of the running system inside one Mac's directory.
 for script in firstboot recovery disk-password install-steamos; do
-  sed -E 's|/usr/lib/steamos-aurora|$MAC/lib|g; s|/run/steamos-firstboot|$MAC/run|g; s|/dev/tty|/dev/null|g
+  sed -E 's|/usr/lib/steamos-aurora|$MAC/lib|g; s|/run/steamos-firstboot|$MAC/run|g; s|/dev/tty|/dev/null|g; s|/run/steamos-aurora|$MAC/run|g
     s|/sys/firmware/devicetree/base|$MAC/dt|g; s|/dev/disk/by-partuuid|$MAC/by-partuuid|g
     s|/dev/mapper|$MAC/dev/mapper|g; s|/dev/\$\(lsblk|$MAC/dev/$(lsblk|g; s| -b \$| -e $|g' "$root/firstboot/$script" > "$code/$script"
   chmod +x "$code/$script"
@@ -49,7 +49,7 @@ echo "$1" >> "$MAC/steps"
 [ "$HOW" = off ] && kill -9 0
 exit 1
 SH
-stand_in "$code/keyboard" <<< 'step keyboard'
+stand_in "$code/keyboard" <<< 'step keyboard && mkdir "$MAC/run/keyboard" && echo Test > "$MAC/run/keyboard/name"'
 stand_in "$code/network" <<< 'step network'
 stand_in "$code/mac-settings" <<'SH'
 step mac-settings || exit 1
@@ -152,7 +152,8 @@ for last; do :; done
 case $last in *.EFI.new) step esp-copy || { printf part > "$last"; exit 1; } ;; esac
 exec /usr/bin/cp "$@"
 SH
-# Key slots, one a line: SLOT SECRET. --persistent writes to them.
+# Key slots, one a line: SLOT SECRET. --persistent writes to them. UNREAD is a
+# partition isLuks can't read, its status, and the step from which on.
 stand_in "$bin/cryptsetup" <<'SH'
 action=$1 slot= key= new= options=
 shift
@@ -169,6 +170,11 @@ while [ $# -gt 0 ]; do
 done
 name=$(basename "$(readlink -f "$1")")
 opens() { [ -f "$1/luks" ] || return 1; sed -n "s/^${slot:-[0-9]} //p" "$1/luks" | grep -qxF -e "$key" || return 2; }
+case $action in
+  isLuks)
+    set -- "$1" ${UNREAD:-none 0}
+    [ "$name" != "$2" ] || ! grep -qx "${4:-keyboard}" "$MAC/steps" || exit "$3" ;;
+esac
 case $action in
   luksFormat)
     step luks-format || exit 1
@@ -188,6 +194,10 @@ case $action in
 esac
 SH
 stand_in "$bin/dumpkeys" <<< 'step keymap && echo "keycode 16 = q"'
+# Every keymap's keys type a to z and 0 to 9 (--bkeymap: 263 bytes, then the values).
+stand_in "$bin/loadkeys" <<'SH'
+case $* in *--bkeymap*) head -c 263 /dev/zero; printf '%s\0' a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 ;; esac
+SH
 # The passwords typed are the words of TYPED, the last one again and again;
 # STOP is the button, and the end of what never opens.
 stand_in "$bin/dialog" <<'SH'
@@ -212,7 +222,7 @@ case "$ANSWER $*" in
   *--yesno*) step confirm || exit 255 ;;
 esac
 SH
-for name in clear dmesg iw loadkeys sync; do stand_in "$bin/$name" <<< ''; done
+for name in clear dmesg iw sync; do stand_in "$bin/$name" <<< ''; done
 stand_in "$bin/systemctl" <<< 'echo "$1" >> "$MAC/steps"'
 
 # Before each command of the three scripts, while CUTS names a directory: the
@@ -338,7 +348,7 @@ encrypted_as() { # DIR KIND: its containers, and no secret where macOS can read 
       cmp -s "$mac/dev/$name/luks" "$work/before-encrypted/dev/$name/luks" || return 1
     fi
   done
-  is "$mac/dev/var-A/inside/lib/steamos-aurora/unlock.keymap" "keycode 16 = q" || return 1
+  is "$mac/dev/var-A/inside/lib/steamos-aurora/unlock.keymap" $'# layout: Test\nkeycode 16 = q' || return 1
   grep -rqF -e secret -e "$recovery" -e "$(sed -n 's/^2 //p' "$mac/dev/home/luks")" "$mac"/{output,dev/{esp,efi-A,rootfs-A}}
   [[ $? == 1 ]]
 }
@@ -416,6 +426,15 @@ damaged() { # PARTITION NAME TYPED [lose_slots]
     check "  after a question for each secret, before the network" \
       [ "$(grep -x -e password -e network "$mac/steps" | xargs)" = "$(sed 's/[^ ]*/password/g' <<< "$3") network" ]
   fi
+}
+# A partition cryptsetup can't read, because it is busy or gone, is not damaged:
+# installing again stops, also when that begins after the questions.
+unreadable() { # PARTITION STATUS STEP: from STEP on
+  local mac=$work/mac-unreadable-$1-$2-$3
+  new_mac "$mac" encrypted
+  run "$mac" UNREAD="$1 $2 $3"
+  check "$1 can't be read from $3 on (status $2): nothing changed" unchanged "$mac" encrypted
+  check "  and says so" grep -q "can't be read (cryptsetup's status $2)" "$mac/output"
 }
 is_not_in() { ! grep -qx "$2" "$1"; }
 stopped() { # DIR STEP HOW MESSAGE: it got there, and after an error says what a restart does
@@ -567,6 +586,10 @@ for part in var-A var-B; do
   start damaged $part "key slots, the password, the recovery key, then the password" "secret $recovery secret" lose_slots
   start damaged $part "key slots, only the password, then Stop" "secret STOP" lose_slots
 done
+for status in 4 5; do
+  for part in var-A var-B home; do start unreadable $part $status keyboard; done
+  for part in var-A var-B; do start unreadable $part $status network; done
+done
 start damaged home "key slots, both secrets, then Stop" "secret $recovery STOP" lose_slots
 start damaged home "the password" secret
 start typed "a wrong password" "wrong STOP"
@@ -599,7 +622,7 @@ wait
 cat "$work"/result-* | tee "$work/results"
 stops=$(( 13 + 18 + 5 + 5 * 4 + 5 + 3 ))
 home_checks=$(( 2 * (2 * 2 + 2 * 6 + 1) + 4 * 6 + 6 + 2 * 2 ))
-expected=$(( 5 + home_checks + 2 * 4 + 3 * 5 + 2 + 2 * 2 * (2 * 2 + 3) + 2 * 3 + 2 * 2 * stops + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
+expected=$(( 5 + home_checks + 2 * 4 + 3 * 5 + 2 + 2 * 2 * (2 * 2 + 3) + 2 * 3 + 2 * 2 * 5 + 2 * 2 * stops + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
 passed=$(grep -c '^ok ' "$work/results" || :)
 (( passed == expected && $(wc -l < "$work/results") == expected )) \
   || { echo "test-reinstall: $passed of $expected checks passed" >&2; exit 1; }
