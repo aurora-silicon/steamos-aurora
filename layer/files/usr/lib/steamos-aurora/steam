@@ -50,10 +50,12 @@ pages=()
 # "FEX (Aurora)", which also reads the 32-bit runtime's library paths. FEX
 # needs 4K pages as well. Steam's bootstrap has no 32-bit runtime yet: Steam
 # downloads it, and the next start reads it. Without the paths, x86 games
-# fail and Game Mode still starts.
+# fail and Game Mode still starts. FEX keeps the settings it writes for a run
+# in the directory that Steam names for a game's data.
 fex=/usr/share/steam/compatibilitytools.d/fex-aurora/fex-compat-tool
 if [[ -x $STEAM_RUNTIME/run.sh ]]; then
-  if paths=$("${pages[@]}" "$fex" run -- "$STEAM_RUNTIME/run.sh" --print-steam-runtime-library-paths); then
+  if paths=$(STEAM_COMPAT_DATA_PATH=${XDG_CACHE_HOME:-$HOME/.cache}/steamos-aurora \
+    "${pages[@]}" "$fex" run -- "$STEAM_RUNTIME/run.sh" --print-steam-runtime-library-paths); then
     export STEAM_RUNTIME_LIBRARY_PATH=$paths
   else
     echo "steam: FEX could not read the x86 runtime's library paths; x86 games will fail" >&2

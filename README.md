@@ -7,7 +7,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `lib/valve-bundle.sh`: split, verify, unpack and rebuild Valve's RAUC bundles.
 - `tools/fetch-steamos RELEASE DIR`: fetch and verify one release (`releases/`) on a development machine.
 - `tools/check-layer ROOTFS CACHE PACKAGE...`: which `[aurora]` packages run on a SteamOS release as built.
-- `tools/build-layer ROOTFS MESA DIR`: rebuild the packages that don't (Mesa, lsp-plugins) inside the release, with its toolchain.
+- `tools/build-layer ROOTFS MESA GAMESCOPE FEX DIR`: rebuild the packages that don't (Mesa for arm64 and for x86 games, FEX, alsa-lib, lsp-plugins) and the patched gamescope inside the release, with its toolchain.
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
@@ -18,10 +18,10 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 
 ## Building
 
-On an aarch64 Linux machine, with the release's root filesystem from `tools/fetch-steamos` (restored with `btrfs restore`) and a Mesa checkout at `layer/sources`' `MESA_COMMIT`:
+On an aarch64 Linux machine, with the release's root filesystem from `tools/fetch-steamos` (restored with `btrfs restore`) and clean checkouts of [Mesa](https://github.com/aurora-silicon/mesa), [gamescope](https://github.com/ValveSoftware/gamescope) and [FEX](https://github.com/aurora-silicon/fex) at `layer/sources`' `MESA_COMMIT`, `GAMESCOPE_COMMIT` and `FEX_COMMIT`, the last two with their submodules (`git submodule update --init --recursive`):
 
 ```
-tools/build-layer ROOTFS MESA OUT/layer-build
+tools/build-layer ROOTFS MESA GAMESCOPE FEX OUT/layer-build
 tools/assemble-layer ROOTFS OUT/layer-build CACHE KEY.pem OUT/layer
 tools/build-image 0.4.5 OUT/layer OUT/image
 tools/vm-test OUT/image/bundle QEMU_EFI.fd OUT/vm
