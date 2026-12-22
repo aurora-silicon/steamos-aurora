@@ -34,7 +34,9 @@ timers=/run/rauc/active-timers
 : > "$timers"
 refuse() { # REASON: with the timers it stopped running again
   local timer
-  while read -r timer; do systemctl start "$timer" || :; done < "$timers"
+  while read -r timer; do
+    systemctl start "$timer" || log "warning: $timer does not start again"
+  done < "$timers"
   rm -rf -- "$timers" /run/steamos-aurora/update-layer
   log "$1; the other slot stays as it is"
   exit 1

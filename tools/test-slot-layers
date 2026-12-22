@@ -75,7 +75,9 @@ if [[ $1 == list-units ]]; then
   printf '%s.timer loaded active waiting\n' one two three
 else
   echo "$1 $2" >> /run/timers
-  [[ $* != "stop $(cat /slots/stuck 2> /dev/null)" ]]
+  [[ $* != "stop $(cat /slots/stuck 2> /dev/null)" ]] || exit 1
+  # A timer that systemd-run made is gone once it has stopped.
+  [[ $* != "start $(cat /slots/gone 2> /dev/null)" ]] || { echo "Failed to start $2: Unit $2 not found." >&2; exit 5; }
 fi
 SH
 stand_in curl <<'SH'
@@ -245,7 +247,8 @@ echo renamed > /var/lib/overlays/etc/upper/hostname
 echo saved > /var/lib/a-program
 RUN
 check "  with the layer from the feed, downloaded once" grep -qx "downloaded a layer: 1" "$work/log"
-check "  and without timers during it" grep -qx "timers: $(printf '%s.timer ' "stop "{one,two,three} "start "{one,two,three})" "$work/log"
+all_timers="$(printf '%s.timer ' "stop "{one,two,three} "start "{one,two,three})"
+check "  and without timers during it" grep -qx "timers: $all_timers" "$work/log"
 check "  and slot B has no starts until it is complete" starts_were "nothing to start"
 check "  then all three" starts B ""
 check "slot B, updated: starts with layer two" has B two
@@ -262,7 +265,11 @@ check "slot B again: starts with layer two" has B two
 
 bundle 3
 own_b=$(own B)
-check "slot B: updates slot A to a newer build" run B <<< "rauc install"
+echo two.timer > "$slots/gone"
+check "slot B: updates slot A to a newer build, when a timer is gone once it has stopped" run B <<< "rauc install"
+check "  and warns of that, and starts the others" eval 'grep -qF "post-install: warning: two.timer does not start again" "$work/log" \
+  && grep -qx "timers: $all_timers" "$work/log"'
+rm "$slots/gone"
 check "  and slot A has no starts from before the write until it is complete" starts_were tries=3
 check "  then all three" starts A ""
 check "slot A, updated: starts with layer three" has A three
@@ -311,7 +318,6 @@ layer 4 four
 echo two.timer > "$slots/stuck"
 check "  and when a timer doesn't stop, but starts those it stopped" refused "pre-install: two.timer does not stop" "stop one.timer stop two.timer start one.timer "
 rm "$slots/stuck"
-all_timers="$(printf '%s.timer ' "stop "{one,two,three} "start "{one,two,three})"
 : > "$slots/no-mount"
 check "  and when slot A's starts can't be taken away, and starts all timers" refused "pre-install: its starts can't be taken away" "$all_timers"
 rm "$slots/no-mount"
