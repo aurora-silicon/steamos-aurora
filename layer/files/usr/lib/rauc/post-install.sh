@@ -81,13 +81,18 @@ cp "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img.caibx" /mnt/var/lib/steamos-atomupd/root
 # The Aurora layer for the new build, which pre-install.sh already got.
 build=$(. /mnt/usr/lib/os-release && echo "$BUILD_ID")
 layer=$("$here/fetch-layer" "$build") || fail "the update stays unfinished"
-"$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi"
+# No starts yet, as pre-install.sh left it: the slot isn't complete.
+"$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi" 3
 umount /mnt/var /mnt "$work/efi"
 
 # SteamOS's migrations in the new slot, without its bootloader step.
 steamos-chroot --partset "$target" -- steamos-finalize-install --no-boot-install
 
-# Boot the new slot next, and tell SteamOS a reboot finishes the update.
+# The slot is complete. Give it its three starts, boot it next, and tell
+# SteamOS a reboot finishes the update.
+mount "$efi_dev" "$work/efi"
+"$here/grubenv" "$work/efi/EFI/steamos/grubenv"
+umount "$work/efi"
 steamos-bootconf --image "$target" set-mode reboot
 manifest=$(steamos-chroot --partset "$target" -- cat /etc/steamos-atomupd/manifest.json)
 buildid=$(jq -r '.buildid | select(type == "string")' <<< "$manifest")

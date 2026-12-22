@@ -138,14 +138,13 @@ tries() { # SLOT [NAME=VALUE]...: write its grubenv as SteamOS does
 }
 env_of() { mtype -i "$(at "$1")" ::/EFI/steamos/grubenv | tr '\n#' '  ' | sed -E 's/ *GRUB Environment Block *//; s/ +$//'; }
 
+# The configuration is the one GRUB opens itself, as on a Mac. In one that
+# configfile opens, Esc would leave the menu for GRUB's command line.
 start() { # SLOT [KEY]...: the first thing GRUB would have started
   local number=3
   [[ $1 == B ]] && number=4
-  cat > "$work/grub/grub.cfg" <<GRUB
-set root=hd0,gpt$number
-set prefix=(hd0,gpt$number)/EFI/steamos
-configfile (hd0,gpt$number)/EFI/steamos/grub.cfg
-GRUB
+  { printf 'set root=hd0,gpt%s\nset prefix=(hd0,gpt%s)/EFI/steamos\n' "$number" "$number"
+    mtype -i "$(at "$1")" ::/EFI/steamos/grub.cfg; } > "$work/grub/grub.cfg"
   shift
   timeout 12 script -qec "stty cols 200 rows 40; '$emu' -m '$work/device.map' -d '$work/grub' -r host" /dev/null \
     < <(sleep 0.4; for key; do printf '%b' "$key"; sleep 0.4; done; exec sleep 12) > "$work/output" 2>&1 || :
@@ -204,12 +203,29 @@ other_slot() {
   expect "both failed: the menu, then slot A" "$(start A '\r')" "$linux_a"
   expect "both failed, from slot B: no way back and forth" "$(start B '\r')" "$linux_b"
 }
+unfinished() {
+  # What the update's pre-install step leaves in slot B, and only a complete
+  # update changes.
+  local left
+  left=$(sed -nE 's/.*grubenv" (tries=[0-9]+) .*/\1/p' "$root/layer/files/usr/lib/rauc/pre-install.sh")
+  slot A
+  slot B
+  tries A tries=3
+  tries B "$left"
+  expect "after three, slot B's update stopped: the menu, not slot B" "$(follow A)" "A, then the menu"
+  expect "then slot A" "$(start A '\r')" "$linux_a"
+  gone A aurora/vmlinuz
+  tries A
+  expect "no kernel, slot B's update stopped: the menu, not slot B" "$(follow A)" "A, then the menu"
+  expect "slot B has the starts it had" "$(env_of B)" "$left"
+}
 menu() {
   slot A
   slot B
   tries A tries=1
   expect "Esc, then the second entry: slot B" "$(start A '\e' '\x0e' '\r')" "$grub_b"
   expect "choosing slot B is no failed start of slot A" "$(env_of A)" "tries=1"
+  expect "Esc more than once: still the menu" "$(start A '\e' '\e' '\e' '\x0e' '\r')" "$grub_b"
   expect "slot B's menu offers slot A" "$(start B '\e' '\x0e' '\r')" "$grub_a"
   recovery_system
   asks_first
@@ -332,7 +348,7 @@ by_hand() {
 
 # Each group on its own disk, all at once.
 all=$work
-for group in count other_slot menu recovery no_kernel no_start_left refused_kernel no_initramfs broken_both used_up uncounted by_hand refused_other refused_recovery; do
+for group in count other_slot unfinished menu recovery no_kernel no_start_left refused_kernel no_initramfs broken_both used_up uncounted by_hand refused_other refused_recovery; do
   ( work=$all/$group; new_disk; "$group"; exit "$(( failures > 0 ))" ) > "$all/$group.log" 2>&1 &
   groups[$!]=$group
 done
