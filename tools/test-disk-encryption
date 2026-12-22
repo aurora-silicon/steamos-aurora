@@ -477,6 +477,24 @@ asks 1 Home "US layout" password "$(gap password '# $ % ) * @ ^')"
 console Italian-Pro
 wifi 0 "$PASSWORD"
 asks 1 Home "US layout" password "$(gap password '\ |')"
+# When the Mac's keys don't load, or none are given, the layout is found by its
+# name, and what the keys would have typed doesn't count, here and for the disk
+# password.
+sed "s|^macos=.*|macos=$work/macos|; s|^models=.*|models=$work/models|" "$aurora/keyboard-setup" > "$work/lib/keyboard-setup"
+echo "com.apple.keylayout.Italian-Pro-ISO it -" > "$work/macos"
+echo "$work/us.map it pc105 - -" > "$work/models"
+for name in refused none; do
+  console Italian-Pro-ISO
+  [[ $name != none ]] || sed -i '/^keymap=/d' "$work/install.conf"
+  KEYMAP_MISSING=$work/keyboard/console.map bash "$work/lib/keyboard-setup" "$work/install.conf" /dev/tty "$work/keyboard" > "$work/said" \
+    && grep -qF "keyboard: $work/us.map (macOS used" "$work/said" || fail "a layout by its name: $(< "$work/said")"
+  wifi 0 "$PASSWORD"
+  asks 1 Home "" password Italian-Pro-ISO
+  mkdir "$work/by-name-$name"
+  printf '%s\n' own own yes > "$work/answers"
+  first_boot "$work/by-name-$name" > /dev/null || fail "disk-password with a layout by its name"
+  if grep '^# more keys' "$work/by-name-$name/keymap"; then fail "keys the installer found count for a layout by its name"; fi
+done
 # With letters or digits on Option the US one comes first, and the Mac's own can
 # be chosen, also when it has every character.
 console Serbian
