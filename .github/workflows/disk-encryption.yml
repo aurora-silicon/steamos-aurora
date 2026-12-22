@@ -38,6 +38,8 @@ jobs:
           sudo apt-get install -y -qq kbd squashfs-tools dosfstools cryptsetup-bin > /dev/null
           sudo tools/try-udev "$WORK/image/bundle" "$WORK/test"
   install:
+    # Not again before the cause is known.
+    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:

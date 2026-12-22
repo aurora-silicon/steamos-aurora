@@ -3,6 +3,7 @@
 
 usage: try-udev BUNDLE WORK    as test-encrypted-install, whose code this runs
 """
+import glob
 import sys
 from pathlib import Path
 source = (Path(__file__).resolve().parent / 'test-encrypted-install').read_text()
@@ -47,33 +48,57 @@ def debug_udevd(self):
     self('udevadm', 'settle', '--timeout=60')
 
 
+def mains():
+    return int(output('bash', '-c', 'pgrep -xc systemd-udevd || :'))
+
+
+class OwnNetwork(System):
+    """No other udevd hears this one's events, and this one hears no other's."""
+
+    def command(self, *command):
+        return ['nsenter', '--net=/run/netns/try', *super().command(*command)]
+
+
 def udevds():
     return output('bash', '-c', 'for p in $(pgrep -f "systemd-udevd|udev-worker"); do echo "$p $(ps -o ppid=,lstart=,args= -p $p) root=$(readlink /proc/$p/root)"; done')
 
 
-def start(number_, prepare, debug):
-    """One start; true when self/rootfs is there."""
+shown = 0
+
+
+def start(number_, prepare, debug, system):
+    """One start: how many udevds ran, and whether self/rootfs is there."""
+    global shown
     directory = new_run()
-    initrd = System(initramfs, directory, cmdline)
+    initrd = system(initramfs, directory, cmdline)
     (debug_udevd if debug else System.start_udevd)(initrd)
     events = (work / 'events').open('w+')
     monitor = subprocess.Popen(['udevadm', 'monitor', '--kernel', '--udev', '--subsystem-match=block'], stdout=events)
     time.sleep(0.1)
     initrd('/usr/lib/steamos-aurora/initrd/steamos-partsets')
     good = (links / 'self/rootfs').resolve() == rootfs
+    daemons = mains()
     if not good:
+        # First what is there, without waking udev.
         print(f'\n===== start {number_}: no self/rootfs', flush=True)
+        print(f'by-partuuid: {sorted(p.name for p in Path("/dev/disk/by-partuuid").iterdir())}')
+        for node in [loop, *sorted(glob.glob(f'{loop}p*'))]:
+            print(initrd('udevadm', 'info', '--query=all', f'--name={node}', capture_output=True, check=False).stdout)
         for wait in (0, 1, 5):
             time.sleep(wait)
             print(f'after {wait} s more: {sorted(str(p.relative_to(links)) for p in links.rglob("*") if p.is_symlink())}')
         print(udevds())
-        print((directory / f'udev/data/b{number}').read_text())
+        for file in sorted((directory / 'udev/data').glob('b*')):
+            print(file.name, file.read_text().replace('\n', ' '))
         print(output('bash', '-c', 'ls -la --time-style=full-iso "$1"; wc -l "$1"/*', '_', directory / 'udev/rules.d'))
         monitor.terminate(); monitor.wait()
         events.seek(0)
         print(events.read())
         if debug:
-            print(output('bash', '-c', 'grep -nE "ules|eload|$1|orker|ignal|lock" "$2" | tail -n 400', '_', rootfs.name, debug_log))
+            if not shown:
+                print(output('bash', '-c', 'wc -l "$1"; grep -avE "(sound|input|tty|vtcon|platform|pci)" "$1" | head -n 6000', '_', debug_log))
+            shown += 1
+        print(initrd('udevadm', 'test', '--action=change', f'/sys/class/block/{rootfs.name}', capture_output=True, check=False).stdout[-6000:])
     else:
         monitor.terminate(); monitor.wait()
     if prepare:
@@ -87,21 +112,41 @@ def start(number_, prepare, debug):
         run('cryptsetup', 'luksKillSlot', '--batch-mode', '--key-file=-', nodes['home'], '1', input=recovery)
         (work / 'new').write_text(SECOND)
         run('cryptsetup', 'luksAddKey', '--batch-mode', '--key-file=-', '--key-slot=1', nodes['home'], work / 'new', input=recovery)
-    return good
+    return daemons, good
 
 
 (work / 'top').mkdir()
+run('ip', 'netns', 'add', 'try')
 bad = 0
-for title, count, limit, prepare, debug in (('plain', 250, 240, False, False), ('containers and a new key', 40, 300, True, False),
-                                            ('debug', 200, 240, False, True)):
+results = []
+
+
+def repeat(title, count, limit=230, prepare=False, debug=False, system=System):
+    global bad
     step(title)
-    begin, tried, missing = time.time(), 0, 0
+    print(udevds(), flush=True)
+    begin, tried, missing, others = time.time(), 0, 0, 0
     while tried < count and missing < 3 and time.time() - begin < limit:
         tried += 1
-        missing += not start(tried, prepare, debug)
+        daemons, good = start(tried, prepare, debug, system)
+        missing += not good
+        others += daemons > 1
     bad += missing
-    print(f'{title}: {missing} of {tried} starts without self/rootfs, {(time.time() - begin) / tried:.1f} s each', flush=True)
-print(udevds())
+    results.append(f'{title}: {missing} of {tried} starts without self/rootfs, {others} with a second udevd, '
+                   f'{(time.time() - begin) / tried:.1f} s each')
+    print(results[-1], flush=True)
+
+
+repeat('as the test does it', 200)
+repeat('as the test does it, with udev logging', 200, debug=True)
+repeat('with the containers opened and a new key in between', 30, prepare=True)
+units = ['systemd-udevd-control.socket', 'systemd-udevd-kernel.socket', 'systemd-udevd.service']
+run('systemctl', 'mask', '--runtime', '--now', *units)
+repeat("with the runner's udev masked", 200)
+repeat("with the runner's udev masked, with udev logging", 200, debug=True)
+repeat('in its own network namespace', 200, system=OwnNetwork)
+step('Results')
+print('\n'.join(results))
 new_run()
 drop_disk()
 raise SystemExit(bad > 0)
