@@ -36,6 +36,9 @@ SECOND = 'battery Staple 43'
 MARKER = 'home-marker-5f0c'
 KEYMAP = 'latin-1'  # dumpkeys' table of accents is not UTF-8
 WHICH = 'usr/share/steamos-aurora/which-layer'
+# What the Aurora installer always leaves on the ESP for macOS's recovery.
+INSTALLER = {'aurora/recovery/Aurora Installer.app/Contents/MacOS/OmarchyRecovery': 'app',
+             'aurora/recovery/omarchy-recovery-app.json': '{}'}
 passed, failed = [], []
 
 
@@ -227,11 +230,28 @@ start={root_start}, size={image['root_bytes'] // 512 + 8 * 2097152}, type={linux
     run('dd', f'if={bundle}/root.img', f'of={loop}p4', 'bs=4M', 'status=none')
     with mounted(f'{loop}p2') as esp:
         run('cp', '-r', f'{bundle}/esp/.', esp)
+        for name, text in INSTALLER.items():
+            (esp / name).parent.mkdir(parents=True, exist_ok=True)
+            (esp / name).write_text(text)
         (esp / 'omarchy').mkdir()
         (esp / 'omarchy/install.conf').write_text(
             f'format=1\nencrypt={encrypt}\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\n'
             'keymap=2:26,31,,b4 16:61,41,e6,c6 41:40,23,2022,178\n'
             'hostname=aurora-test\ntimezone=Europe/Brussels\n')
+
+
+def installer_is_there():
+    files = esp_files()
+    return all(files.get(name) == text.encode() for name, text in INSTALLER.items())
+
+
+def set_layout(name, keymap=''):
+    """The keyboard layout macOS used, in install.conf."""
+    with mounted(f'{loop}p2') as esp:
+        conf = esp / 'omarchy/install.conf'
+        lines = [line for line in conf.read_text().splitlines() if not re.match('(keyboard|keymap)=', line)]
+        lines += [f'keyboard=com.apple.keylayout.{name}'] + ([f'keymap={keymap}'] if keymap else [])
+        conf.write_text('\n'.join(lines) + '\n')
 
 
 class mounted:
@@ -262,6 +282,7 @@ def first_boot(answer=None, name='firstboot', installs=True):
     """The first-boot installer, as on the Mac, on console 8."""
     system = System(firstboot_root, new_run(), 'console=tty0 loglevel=4', esp_uuid)
     system.start_udevd()
+    fresh_console()
     console, log = Console(8), work / f'{name}.status'
     log.unlink(missing_ok=True)
     process = system.on_console(console, '/usr/lib/steamos-aurora/firstboot', log=log)
@@ -290,9 +311,21 @@ def dumpkeys(run_in=run):
 
 
 def console_keys():
-    """What the console's keys type. Not Shift+Tab, whose name SteamOS's kbd does not know."""
-    return [line for line in dumpkeys().splitlines()
-            if not re.search(r'keycode +15 =|^string F246 ', line)]
+    """What the console's keys and dead keys type. Not the text of a key the US keymap
+    of the first boot has and SteamOS's kbd does not know (Shift+Tab)."""
+    return [line for line in dumpkeys().splitlines() if not line.startswith('string F246 ')]
+
+
+def fresh_console():
+    """A new start has the kernel's keymap."""
+    run('loadkeys', '-q', '-C', '/dev/tty0', input=kernel_keymap, encoding=KEYMAP)
+
+
+def at_question(console, name):
+    """The first boot asks for a password: with what keys, and does it say so?"""
+    global layout, layout_name
+    layout, layout_name = console_keys(), name
+    check(f'Keyboard layout: {name}' in console.text(), f'the first boot asks with the {name} layout, and says so')
 
 
 def starts(letter, number=None):
@@ -360,20 +393,20 @@ class Slot:
         """The unlock service, with systemd's own console agent on console 9."""
         console, log = Console(9), work / 'unlock.log'
         shell('exec 3<> "$1"; stty sane < "$1"; printf "\\033c" > "$1"', console.tty)
-        # A new start has the kernel's keymap.
-        run('loadkeys', '-q', '-C', '/dev/tty0', input=kernel_keymap, encoding=KEYMAP)
+        fresh_console()
         us = console_keys()
         agent = subprocess.Popen(self.initrd.command(
             'systemd-tty-ask-password-agent', '--watch', f'--console={console.tty}'), start_new_session=True)
         process = subprocess.Popen(self.initrd.command(
             '/usr/lib/steamos-aurora/initrd/steamos-aurora-unlock', '/run/steamos-aurora/partsets', '/dev/disk'),
             stderr=log.open('w'))
-        console.wait('Disk password for SteamOS:', process)
+        console.wait(f'Disk password for SteamOS (keyboard layout: {layout_name}):' if self.has_layout
+                     else 'Disk password for SteamOS:', process)
         refused = "could not load the Mac's keyboard layout" in log.read_text()
         warned = 'the keys are those of a US keyboard' in console.text()
         if self.has_layout:
-            check(not refused and not warned and console_keys() == layout != us,
-                  f"slot {self.letter}: the prompt has the Mac's keyboard layout {log.read_text().strip()}")
+            check(not refused and not warned and console_keys() == layout and (layout_name == 'US' or layout != us),
+                  f"slot {self.letter}: the prompt has the {layout_name} keys the first boot asked with {log.read_text().strip()}")
         else:
             check(refused and warned and console_keys() == us, f'slot {self.letter}: the prompt says that its keys are US ones')
         check(starts(self.letter) == '1', f'slot {self.letter}: this start is not counted at the prompt')
@@ -477,6 +510,7 @@ def scan(secrets):
 def choose_password(console, process):
     """What an owner does: two typing mistakes, then the password."""
     console.wait('Choose the password that unlocks SteamOS', process, 300)
+    at_question(console, 'Belgian')
     console.type(PASSWORD + '\r')
     console.wait('Type the same password again', process)
     console.type('something else\r')
@@ -534,14 +568,14 @@ step('An install with encrypt=1')
 make_disk(1)
 recovery, report = first_boot(choose_password, 'encrypted')
 print(report)
-# The console still has the keys the password was typed with. Its own dumpkeys
-# writes them as disk-password did before it left out Backtab.
-layout = console_keys()
+check(installer_is_there(), "a first install does not mind the Aurora installer's folder, and keeps it")
+# The first boot's kbd has a name for Shift+Tab that SteamOS's does not know.
 system = System(firstboot_root, work / 'run')
-as_dumped = dumpkeys(system)
+as_dumped = dumpkeys(system) + 'shift keycode 15 = Backtab\n'
+known = system('loadkeys', '--parse', '-', input=as_dumped, encoding=KEYMAP, capture_output=True, check=False)
 system.close()
-check('Backtab' in as_dumped and any(re.match(r'keycode +16 = \+?a\b', line) for line in layout),
-      "the console has the Mac's Belgian keys, and the first boot's kbd a name for Shift+Tab")
+check(known.returncode == 0 and any(re.match(r'keycode +16 = \+?a\b', line) for line in layout),
+      f"the console has the Mac's Belgian keys, and the first boot's kbd a name for Shift+Tab {known.stderr}")
 bare = recovery.replace('-', '')
 check(PASSWORD not in report and recovery not in report, 'neither secret is in the report')
 types = {n: output('blkid', '-p', '-o', 'value', '-s', 'TYPE', device(n)) for n in ('var-A', 'var-B', 'home', 'rootfs-A')}
@@ -609,6 +643,14 @@ check(which_layer() == ('two', 'two'), f'slot B has the layer of its update: {wh
 check(system('cat', '/etc/hostname', capture_output=True).stdout == 'aurora-test\n', "slot B has the Mac's name")
 check(system('steamos-bootconf', 'this-image', capture_output=True).stdout.strip() == 'B', 'SteamOS names slot B')
 
+step('A password that the prompt at the start can not type')
+before = [output('cryptsetup', 'luksDump', device(name)) for name in ('var-A', 'var-B', 'home')]
+answer = system('steamos-aurora-disk-password', input=f'{PASSWORD}\nnaïve й\nnaïve й\n', capture_output=True, check=False)
+print(answer.stdout, answer.stderr)
+check(answer.returncode == 1 and 'The Belgian keyboard layout has no key for "ïй"' in answer.stderr
+      and before == [output('cryptsetup', 'luksDump', device(name)) for name in ('var-A', 'var-B', 'home')],
+      'the password tool refuses it, says why, and changes nothing')
+
 step('The password changes in slot B')
 answer = system('steamos-aurora-disk-password', input=f'{PASSWORD}\n{SECOND}\n{SECOND}\n', capture_output=True, check=False)
 print(answer.stdout, answer.stderr)
@@ -670,9 +712,18 @@ def reinstall_then_stop(console, process):
 
 def reinstall(console, process):
     choose_reinstall(console, process)
+    at_question(console, 'US')
+    check("Russian, can't type the recovery key" in console.text(), 'and why')
     console.type(PASSWORD + '\r')
     console.wait('That did not unlock it', process)
+    console.type('\r')  # nothing: asked again with the same text
+    time.sleep(3)
+    console.type(SECOND + '\r')
+    console.wait('but not all of SteamOS', process)
     console.type(bare.lower() + '\r')
+    console.wait('open Konsole', process)
+    check("SteamOS's slot A won't take the disk password you typed" in console.text(), 'the first boot names the slot')
+    console.type('\r')
 
 
 step('Install SteamOS again, then Stop at the password')
@@ -686,20 +737,44 @@ slot.start()
 check((root / 'var/lib/steamos-aurora/marker').read_text() == MARKER, 'slot A is as it was')
 slot.stop()
 
-step('SteamOS is installed again, with the recovery key')
+step("var-A's key slot of the password is damaged, macOS has a Russian layout, and SteamOS is installed again")
+run('dd', 'if=/dev/zero', f'of={device("var-A")}', 'bs=1K', 'seek=512', 'count=252', 'conv=notrunc,fsync', 'status=none')
+russian = re.search(r'\[Russian\]="(.*?)"', (repo / 'tools/test-disk-encryption').read_text(), re.S).group(1)
+set_layout('Russian', ' '.join(russian.split()))
 _, report = first_boot(reinstall, 'again')
 print(report)
-slot = Slot('A', password(SECOND))
-slot.start()
+check("typed with the US keyboard layout, because Russian can't type the recovery key" in report, 'the report names the layout')
+check(re.search(r"disk password: SteamOS's slot A won't take .*sudo steamos-aurora-disk-password.*\n+RESULT:", report),
+      'and ends with the slot that refuses the password')
+check(any(re.match(r'keycode +16 = .*(0439|cyrillic_small_letter_short_i)', line) for line in console_keys()),
+      'the questions after the password have the Russian keys')
+
+
+def refused_then_recovery(console, process):
+    console.type(SECOND + '\r')
+    console.wait("That didn't unlock it", process)
+    console.type(bare.lower() + '\r')
+
+
+slot = Slot('A', refused_then_recovery)
+system = slot.start()
 check((root / 'home/marker').read_text() == MARKER, 'the second install kept home')
 check(not (root / 'var/lib/steamos-aurora/marker').exists(), 'and made a new var')
+answer = system('bash', '-c', 'source /usr/lib/steamos-aurora/luks.sh; keymap_name "$1"; keymap_lacks "$1" "$2"', '_',
+                '/var/lib/steamos-aurora/unlock.keymap', bare + bare.lower(), capture_output=True, check=False)
+check((answer.returncode, answer.stdout) == (0, 'US'), f'the saved keymap types the recovery key: {answer.returncode} {answer.stdout}')
+answer = system('steamos-aurora-disk-password', input=f'{recovery}\n{SECOND}\n{SECOND}\n', capture_output=True, check=False)
+print(answer.stdout, answer.stderr)
+check(answer.returncode == 0, 'the password tool repairs the key slot')
+slot.stop()
+slot = Slot('A', password(SECOND))
 slot.stop()
 new_run()
 
 
-
 def reinstall_damaged(console, process):
     choose_reinstall(console, process)
+    at_question(console, 'Slovak-QWERTY')
     console.type(recovery + '\r')
     console.wait("One of SteamOS's own partitions is damaged", process)
     console.type(SECOND + '\r')
@@ -708,9 +783,14 @@ def reinstall_damaged(console, process):
 step("var-B loses its header and var-A's key slots are damaged, and SteamOS is installed again")
 run('dd', 'if=/dev/zero', f'of={device("var-A")}', 'bs=1K', 'seek=512', 'count=1024', 'conv=notrunc,fsync', 'status=none')
 run('dd', 'if=/dev/zero', f'of={device("var-B")}', 'bs=1M', 'count=16', 'conv=notrunc,fsync', 'status=none')
+# Without the Mac's own keys this one is kbd's sk-qwerty, whose dump does not load
+# back as the same. It has dead keys.
+set_layout('Slovak-QWERTY')
 _, report = first_boot(reinstall_damaged, 'damaged')
 print(report)
 check(SECOND not in report and recovery not in report, 'neither secret is in the report')
+check('disk password: SteamOS' not in report and 'was not checked' not in report, 'and no note, as the password opens everything')
+check(any(re.match(r"compose '\\'' 'r' to (racute|U\+0155)", line) for line in layout), 'the first boot asked with the dead keys of the layout')
 for name in ('var-A', 'var-B', 'home'):
     opens = [subprocess.run(['cryptsetup', 'open', '--test-passphrase', '--key-file=-', device(name)],
                             input=secret.encode(), capture_output=True).returncode == 0
@@ -743,6 +823,8 @@ slot.start()
 check((root / 'home/marker').read_text() == MARKER, 'home is untouched')
 slot.stop()
 new_run()
+
+check(installer_is_there(), "the Aurora installer's folder is as it was")
 
 step('No secret on the raw disk')
 found = scan({PASSWORD, SECOND, recovery, bare, bare.lower(), MARKER})
