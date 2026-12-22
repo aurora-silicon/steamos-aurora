@@ -385,6 +385,8 @@ case $CASE in
   restored)
     touch /run/works
     ! systemctl restart speakerguardd-v2.service || give_up "started after five crashes"
+    # That restart linked the speakers once more, and they are taken away again.
+    settled
     systemctl reset-failed speakerguardd-v2.service; systemctl restart speakerguardd-v2.service ;;
   clean) touch /run/end; sleep 1 ;;
   refused-later) systemctl restart speakerguardd-v2.service ;;
@@ -453,9 +455,9 @@ SH
       unconfigured-unwatched) rm "$system/multi-user.target.wants/steamos-aurora-speakers-off.path" ;;
       handover-refused-unwatched) sed -i '/^Wants=.*-end/d' "$system/speakerguardd-v2.service.d/50-steamos-aurora.conf" ;;
     esac
-    # Two minutes are too long for a test. Four restarts have to fit in, and in
-    # these two cases fewer than systemd's own limit.
-    case $case in endless | slow) limit=15 ;; esac
+    # Two minutes are too long for a test. Four restarts have to fit in. In
+    # these two cases systemd itself never gives up: only speakers-off can.
+    case $case in endless | slow) limit=15; printf '[Unit]\nStartLimitIntervalSec=0\n' > "$system/speakerguardd-v2.service.d/90-no-limit.conf" ;; esac
     sed "s/limit=120/limit=$limit/; s/limit=300/limit=60/" "$files/steamos-aurora/speakers-off" > "$dir/speakers-off"
     chmod +x "$dir/speakers-off"
     # As the user's own: killed, it starts again. It has the speakers when it
@@ -493,8 +495,6 @@ SH
       "$image" /usr/lib/systemd/systemd --unit=multi-user.target > "$dir/log" 2>&1 || :
     got=$(cat "$dir/out/end" 2> /dev/null || echo "no result")
     uniq -c "$dir/out/calls" >> "$dir/log"
-    # Five starts are systemd's limit. speakers-off has to be done before that.
-    [[ $case != @(endless|slow) ]] || (( $(grep -c '^supervisor$' "$dir/out/calls") < 5 )) || got+=", but only at systemd's limit"
     [[ -z ${3:-} ]] || got+=", ended: $(sed -n '/^end$/q; s/^ended: //p' "$dir/out/calls" | tail -n 1)"
     ! sed '1,/^end$/d' "$dir/out/calls" | grep -qx 'provision deactivate' || got+=", removed at the shutdown"
     result "$case" "$got" "$2${3:+, ended: $3}" "$dir/log"
