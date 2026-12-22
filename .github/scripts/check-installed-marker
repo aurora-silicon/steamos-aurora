@@ -1,0 +1,15 @@
+#!/bin/bash
+# The sign that SteamOS is installed is the file aurora/steamos-installed on the
+# ESP. aurora/recovery/ is no such sign: the Aurora installer puts that folder on
+# every Mac before the first install, which would then be taken for a reinstall.
+# This finds uses of it as a sign. What means the folder itself, or a file in it,
+# has a slash after the name.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+status=0
+git grep -nE '(^|[^-])aurora/recover[y]($|[^/[:alnum:]_-])' || status=$?
+case $status in
+  0) echo "check-installed-marker: use aurora/steamos-installed, not the Aurora installer's folder" >&2; exit 1 ;;
+  1) echo "nothing takes the Aurora installer's folder for an installed SteamOS" ;;
+  *) exit "$status" ;;
+esac

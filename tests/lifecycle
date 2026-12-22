@@ -6,10 +6,12 @@
 # finishes an update into slot B, boots that and goes back to slot A; and the
 # installation is removed by the record the first boot left for macOS.
 #
-# usage: lifecycle BUNDLE WORK CACHE
-#   BUNDLE  tools/build-image's bundle
-#   WORK    new directory: the disk image, logs and results
-#   CACHE   Valve's files, which tools/valve-mirror keeps between installs
+# usage: lifecycle BUNDLE PAYLOAD WORK CACHE
+#   BUNDLE   tools/build-image's bundle
+#   PAYLOAD  tools/assemble-payload's output for it: the ESP starts as the
+#            installer makes it from this
+#   WORK     new directory: the disk image, logs and results
+#   CACHE    Valve's files, which tools/valve-mirror keeps between installs
 #
 # Needs root on an arm64 machine with docker that nobody else uses: its udev is
 # stopped while the test's containers run their own. It writes to its own loop
@@ -24,12 +26,13 @@ set -euo pipefail
 trap 'echo "lifecycle failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-(( $# == 3 )) || { echo "usage: lifecycle BUNDLE WORK CACHE" >&2; exit 2; }
-bundle=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3")
+(( $# == 4 )) || { echo "usage: lifecycle BUNDLE PAYLOAD WORK CACHE" >&2; exit 2; }
+bundle=$(realpath "$1") payload=$(realpath "$2") work=$(realpath -m "$3") cache=$(realpath -m "$4")
 [[ $(uname -m) == aarch64 && $(id -u) == 0 ]] || { echo "lifecycle: needs root on arm64" >&2; exit 2; }
 [[ -f $bundle/image.json && -f $bundle/boot.img ]] || { echo "$bundle is not an image bundle" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
 mkdir -p "$work"/{esp,test} "$cache"
+"$root/kit/installer-esp" "$payload" "$work/installer-esp"
 source "$root/releases/$(jq -r .steamos_release "$bundle/image.json")"
 say() { echo "== $(date -u +%T) $*"; }
 fail() { echo "lifecycle: FAIL $*" >&2; exit 1; }
@@ -62,7 +65,7 @@ detach() {
 on_esp() { mount -t vfat "$esp" "$work/esp"; "$@"; umount "$work/esp"; }
 
 run=(docker run --name lifecycle --rm --privileged --cgroupns private
-  -v /dev:/dev -v "$root:/repo:ro" -v "$bundle:/bundle:ro" -v "$work:/work")
+  -v /dev:/dev -v "$root:/repo:ro" -v "$bundle:/bundle:ro" -v "$work/installer-esp:/bundle/esp:ro" -v "$work:/work")
 first_boot() { "${run[@]}" -e ESP_UUID="${esp_uuid:-}" -e STOP_AT="$stop" first-boot /repo/tests/in-first-boot "$@"; }
 
 say "the image's first-boot system, as a container"
@@ -152,6 +155,8 @@ start_first_boot last
 report() { cat "$work/esp/aurora/steamos-firstboot-report.txt"; }
 on_esp report | tee "$work/firstboot-report.txt"
 grep -q '^RESULT: SteamOS installed' "$work/firstboot-report.txt" || fail "the install did not finish"
+installer_files() { "$root/kit/installer-esp" --kept "$work/installer-esp" "$work/esp"; }
+on_esp installer_files
 
 # What the test adds to the SteamOS it starts, all of it in /run: the disk
 # holds only what an installation does. The commands run as a unit; and since
@@ -337,6 +342,7 @@ rm -r -- "${work:?}/after-cut"
 echo "after the cut, slot B has no starts left and slot A is the one that starts"
 
 say "removal"
+on_esp installer_files
 mount -t vfat -o ro "$esp" "$work/esp"
 python3 "$root/tests/check-removal" "$work/before.json" "$work/esp" "$loop" --remove
 [[ $(sha256sum < "${loop}p1") == "$other" ]] || fail "the other system's partition changed"

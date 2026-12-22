@@ -94,7 +94,7 @@ With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They 
 4. With enough memory: the update (Game Mode stays on the screen), a restart into slot B, the same checks and three updates that must be refused, and a restart back into slot A. There another update is cut off while it writes slot B. Slot A must start again by itself, and the next update is cut off at its very end, when slot B is complete but for its three starts. Slot A starts again, an update runs to its end, and slot B starts from it with the same checks. There one more update is refused because slot A is mounted, and then, in the same start, goes through without that.
 5. A text screen with one line per step and `RESULT: PASS` or `RESULT: FAIL (step)`. After ten minutes the Mac restarts. Holding the power button at any time turns it off; the kit is gone then.
 
-It takes about 45 minutes with everything, half of that for the download; 25 without the update. These are estimates until the first run on a Mac.
+It takes about an hour with everything, nearly half of that for the download; 25 minutes without the update. These are estimates until the first run on a Mac.
 
 ## The report
 

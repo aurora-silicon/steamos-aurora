@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""The ESP as the Aurora installer leaves a Mac's before SteamOS's first boot:
+what its payload has below esp/, the installer's own app for macOS Recovery
+included, and the names of what the installer and that app write themselves.
+
+usage: installer-esp PAYLOAD_DIR OUT
+           PAYLOAD_DIR  tools/assemble-payload's output
+           OUT          a new directory, which gets the files
+       installer-esp --kept OUT ESP
+           ESP          a mounted ESP that started with OUT's files. Each of
+                        them must still be there, unchanged. Only SteamOS's boot
+                        loader may be in the place of Aurora's GRUB, which must
+                        then be aurora/firstboot.efi
+
+OUT lacks omarchy/install.conf, which whoever lays out a disk brings, and
+vendorfw/firmware.cpio: that is Apple's firmware, and comes only from the Mac.
+"""
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+METADATA = 'installer-data-steamos-gamemode.json'
+APP = 'aurora/recovery/Aurora Installer.app/Contents/Info.plist'
+LOADER = 'EFI/BOOT/BOOTAA64.EFI'
+RECOVERY = 'aurora/firstboot.efi'
+
+# aurora-installer writes these on the Mac. Nothing in SteamOS or its first boot
+# reads them, so a line that says so will do. It also writes aurora/install-ids,
+# but only for an image that asks for it, and this one doesn't.
+WRITTEN = (
+    'asahi/RestoreVersion.plist', 'asahi/all_firmware.tar.gz', 'asahi/stub_info.json',
+    'vendorfw/firmware.tar', 'vendorfw/manifest.txt', 'vendorfw/u-boot/asmedia/asm2214a-apple.bin',
+    # Its app for macOS Recovery, at the Mac's first start.
+    'aurora/logs/recovery-timing.log', 'aurora/secboot/owner', 'aurora/secboot/policy',
+)
+
+
+def fail(message):
+    sys.exit(f'installer-esp: {message}')
+
+
+def fill(payload, out):
+    if out.exists():
+        fail(f'{out} exists')
+    entry, = json.loads((payload / METADATA).read_text())['os_list']
+    with zipfile.ZipFile(payload / entry['package']) as archive:
+        for name in archive.namelist():
+            path = name.removeprefix('esp/')
+            # A Mac gets one Stage 2, as m1n1/boot.bin, and none of the others.
+            if path == name or name.endswith('/') or path.startswith('m1n1/boot-') and path != 'm1n1/boot-ctxr.bin':
+                continue
+            if '..' in Path(path).parts or Path(path).is_absolute():
+                fail(f'the payload holds {name}')
+            (out / path).parent.mkdir(parents=True, exist_ok=True)
+            (out / path).write_bytes(archive.read(name))
+    for path in (APP, LOADER, 'm1n1/boot.bin'):
+        if not (out / path).is_file():
+            fail(f'the payload has no esp/{path}')
+    for path in WRITTEN:
+        if (out / path).exists():
+            fail(f'the payload has esp/{path}, which the installer writes')
+        (out / path).parent.mkdir(parents=True, exist_ok=True)
+        (out / path).write_text('A stand-in for what the Aurora installer writes here.\n')
+
+
+def kept(out, esp):
+    changed = []
+    for file in sorted(path for path in out.rglob('*') if path.is_file()):
+        path = file.relative_to(out).as_posix()
+        same = [(esp / name).is_file() and (esp / name).read_bytes() == file.read_bytes()
+                for name in ([path, RECOVERY] if path == LOADER else [path])]
+        if not any(same):
+            changed.append(path)
+    if changed:
+        fail(f"the installer's files changed: {', '.join(changed)}")
+    print("installer-esp: all of the installer's files are as they were")
+
+
+def main():
+    if len(sys.argv) == 4 and sys.argv[1] == '--kept':
+        kept(Path(sys.argv[2]), Path(sys.argv[3]))
+    elif len(sys.argv) == 3 and not sys.argv[1].startswith('-'):
+        fill(Path(sys.argv[1]), Path(sys.argv[2]))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main()
