@@ -132,7 +132,7 @@ sleep 1
 pid1=$(< "$root/tests/kit-boot-pid1")
 stage=first started=$SECONDS
 limit=5400
-# The virtual USB drive writes 14 MB/s.
+# Slower than a disk in RAM, and there is more to write.
 [[ -z $serial ]] || limit=10800
 deadline=$(( SECONDS + limit ))
 # With a USB drive, a kit that hangs is noticed sooner: neither its console nor

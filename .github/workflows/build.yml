@@ -71,7 +71,7 @@ jobs:
             echo "udevadm trigger --settle: $status (124: it still waited after 20 seconds)"
             [[ $status == 124 ]]' - "${DISK}2"
       - if: always()
-        run: sudo dmesg | grep -iE 'usb|vudc|vhci|gadget|scsi|sd[a-z]' | tail -n 60
+        run: sudo dmesg | grep -iE 'usb|vhci|scsi|sd[a-z]' | tail -n 60; cat /usb.img.log
 
   # The kit of run 51099456286, on a USB drive.
   usb:
@@ -163,6 +163,7 @@ jobs:
           mkdir -p "$WORK/logs"
           sudo cp -r "$WORK"/kit-boot/{*.log,*.txt,report} "$WORK/logs/" || :
           sudo dmesg > "$WORK/logs/host-dmesg.txt"
+          cp /usb.img.log "$WORK/logs/virtual-usb.txt" || :
           sudo chown -R "$(id -u)" "$WORK/logs"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
