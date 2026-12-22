@@ -10,7 +10,7 @@
 #   KIT_DIR  kit/build-kit's output: its own initramfs, at its real size. Without
 #            it, only a small one with this repository's kit/ in it
 #
-# Needs x86_64, no root.
+# Needs x86_64 and root or unprivileged user namespaces.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 (( $# == 2 || $# == 3 )) || { echo "usage: kit-unpack UML_DIR WORK [KIT_DIR]" >&2; exit 2; }
@@ -30,8 +30,10 @@ $b find / -xdev \( -path /proc -o -path /dev -o -path /own -o -path /root \) -pr
 echo END
 $b poweroff -f'
 
-# The lines a machine printed, without what the kernel makes itself.
-lines() { tr -d '\r' < "$2" | sed -n "s/^$1 //p" | grep -vE ' /(proc|dev|own|root)?$' | LC_ALL=C sort; }
+# What the kernel has whether it was sent or not, and this test's own program.
+not_theirs() { grep -vE ' /(proc|dev|own|root)?$'; }
+# The lines a machine printed.
+lines() { tr -d '\r' < "$2" | sed -n "s/^$1 //p" | not_theirs | LC_ALL=C sort; }
 
 unpack() { # CASE MEMORY FIRMWARE_BYTES: WORK/CASE has initramfs.img and files/, what is in it
   local dir=$work/$1 rule=kit/run/udev/rules.d/90-nm-thunderbolt.rules
@@ -62,7 +64,7 @@ judge() { # CASE: 0 if the kernel has everything
   diff <(cd files; find . -type f -printf '/%P\0' | xargs -0 -I{} sha256sum .{} | sed 's|  \.|  |' | LC_ALL=C sort) <(lines FILE machine.log) > difference.txt \
     || { echo "$1: not the files that were sent: $(grep -c '^<' difference.txt) missing or different"; return 1; }
   # As the kit's build has them, but all of them root's.
-  diff <(cd files; find . -mindepth 1 ! -type l -printf '%m 0:0 /%P\n' | LC_ALL=C sort) <(lines MODE machine.log) > difference.txt \
+  diff <(cd files; find . -mindepth 1 ! -type l -printf '%m 0:0 /%P\n' | not_theirs | LC_ALL=C sort) <(lines MODE machine.log) > difference.txt \
     || { echo "$1: other owners or permissions"; head -n 6 difference.txt; return 1; }
   echo "$1: all $(lines FILE machine.log | wc -l) files, $(du -sm --apparent-size files | cut -f1) MB"
 }
@@ -82,7 +84,8 @@ if [[ -n $kit ]]; then
   mkdir -p "$work/kit/files"
   ( cd "$kit"; grep ' initramfs\.img$' SHA256SUMS | sha256sum --strict -c )
   cp --reflink=auto "$kit/initramfs.img" "$work/kit/"
-  zstd -dcqf "$kit/initramfs.img" | bsdtar -C "$work/kit/files" -xpf -
+  # As root of a user namespace: mount and umount would lose their setuid bit.
+  zstd -dcqf "$kit/initramfs.img" | unshare --user --map-root-user bsdtar -C "$work/kit/files" -xpf -
   unpack kit 3584M $(( 62 * 1048576 + 1 )) &
 fi
 wait
