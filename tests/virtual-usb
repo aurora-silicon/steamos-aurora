@@ -1,25 +1,208 @@
 #!/usr/bin/env python3
-"""Plug a USB drive into this machine that is only a file on it. The kernel has
-both ends of the cable: usbip's virtual device port, with the mass storage
-gadget on it, and its virtual host port, where usb-storage finds a drive as on
-any other. It is a high-speed drive with sectors of 512 bytes, and does at most
-50 MB/s.
+"""Plug a USB drive into this machine that is only a file on it. The machine's
+end of the cable is the kernel's: usbip's virtual host port, where usb-storage
+finds a drive as on any other. The other end is this program. It answers as a
+high-speed drive with sectors of 512 bytes, in USB's bulk-only protocol.
 
 usage: virtual-usb FILE SERIAL   prints the drive, /dev/sdX
 
-Needs root, and a machine that restarts or goes away afterwards: this does not
-unplug the drive.
+Needs root, and a machine that restarts or goes away afterwards: the drive stays
+until then, and the program behind it stays with it. What goes wrong in it is
+in FILE.log.
+
+(The kernel has a virtual drive of its own, usbip-vudc. For each request it wants
+128 KiB of memory in one piece, and the first time it gets none, after half an
+hour or so, the drive is gone.)
 """
+import ctypes
+import os
 import re
+import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
-DEVICE = Path('/sys/devices/platform/usbip-vudc.0/usbip_sockfd')
 HOST = Path('/sys/devices/platform/vhci_hcd.0/attach')
 HIGH_SPEED = 3
+SECTOR = 512
+SUBMIT, UNLINK, SUBMITTED, UNLINKED = 1, 2, 3, 4
+STALL = -32
+IN = 0x80
+PR_SET_IO_FLUSHER = 57
+
+# USB 2.0, one configuration with one interface: mass storage, SCSI, bulk-only.
+# 1209:0001 is there for tests; the kernel has no exceptions for it.
+DEVICE = struct.pack('<BBHBBBBHHHBBBB', 18, 1, 0x200, 0, 0, 0, 64, 0x1209, 0x0001, 0x100, 1, 2, 3, 1)
+QUALIFIER = struct.pack('<BBHBBBBBB', 10, 6, 0x200, 0, 0, 0, 64, 1, 0)
+CONFIGURATION = (struct.pack('<BBHBBBBB', 9, 2, 32, 1, 1, 0, 0x80, 50) + struct.pack('<BBBBBBBBB', 9, 4, 0, 0, 2, 8, 6, 80, 0)
+                 + struct.pack('<BBBBHB', 7, 5, IN | 1, 2, 512, 0) + struct.pack('<BBBBHB', 7, 5, 2, 2, 512, 0))
+# SCSI's reasons for a refusal: sense key, additional code.
+NO_SUCH_COMMAND, NO_SUCH_FIELD, OUT_OF_RANGE, MEDIUM_ERROR = (5, 0x20), (5, 0x24), (5, 0x21), (3, 0x0c)
+
+
+class Refused(Exception):
+    pass
+
+
+class Drive:
+    """The drive's end of the cable, on a stream socket that usbip has the other end of."""
+
+    def __init__(self, wire, backing, serial):
+        self.wire, self.file = wire, os.open(backing, os.O_RDWR)
+        self.sectors = os.fstat(self.file).st_size // SECTOR
+        self.strings = [None, 'Aurora', 'Test', serial]
+        self.buffer = memoryview(bytearray(1 << 20))
+        self.sense = (0, 0)
+        self.command = None    # the one whose data or status comes next
+
+    def receive(self, length):
+        """The next bytes of the stream, valid until the next call; None at its end."""
+        if length > len(self.buffer):
+            self.buffer = memoryview(bytearray(length))
+        part = self.buffer[:length]
+        while part:
+            got = self.wire.recv_into(part)
+            if not got:
+                return None
+            part = part[got:]
+        return self.buffer[:length]
+
+    def serve(self):
+        while (header := self.receive(48)) is not None:
+            kind, number, _, to_host, endpoint, _, length = struct.unpack_from('>6Ii', header)
+            setup = bytes(header[40:48])
+            if kind == UNLINK:
+                # Every request has its answer by now, so there is nothing to take back.
+                self.wire.sendall(struct.pack('>6I', UNLINKED, number, 0, 0, 0, 0).ljust(48, b'\0'))
+                continue
+            if kind != SUBMIT:
+                raise ValueError(f'usbip request {kind}')
+            sent = None if to_host or not length else self.receive(length)
+            if endpoint == 0:
+                answer = self.control(setup, length)
+            elif to_host:
+                answer = self.bulk_in(length)
+            else:
+                answer = self.bulk_out(sent)
+            status = STALL if answer is None else 0
+            data = answer if to_host and answer else b''
+            done = len(data) if to_host else 0 if answer is None else length
+            self.wire.sendall(struct.pack('>5I2i', SUBMITTED, number, 0, 0, 0, status, done).ljust(48, b'\0'))
+            if data:
+                self.wire.sendall(data)
+
+    # None is a stall, here and below.
+    def control(self, setup, length):
+        kind, request, value, _, _ = struct.unpack('<BBHHH', setup)
+        if (kind, request) == (0x80, 6):
+            number = value & 0xff
+            if value >> 8 == 3:
+                if number == 0:
+                    found = b'\x04\x03\x09\x04'
+                elif number < len(self.strings):
+                    text = self.strings[number].encode('utf-16-le')
+                    found = bytes([len(text) + 2, 3]) + text
+                else:
+                    return None
+            else:
+                found = {1: DEVICE, 2: CONFIGURATION, 6: QUALIFIER}.get(value >> 8)
+            return found and found[:length]
+        if kind & IN:
+            answers = {(0x80, 0): b'\0\0', (0x81, 0): b'\0\0', (0x82, 0): b'\0\0', (0x80, 8): b'\x01', (0x81, 10): b'\0',
+                       (0xa1, 0xfe): b'\0'}    # the last: one drive (LUN) only
+            return answers.get((kind, request))
+        if (kind, request) == (0x21, 0xff):    # start again
+            self.command = None
+        return b''
+
+    def bulk_out(self, data):
+        if self.command is None:
+            if len(data) != 31 or bytes(data[:4]) != b'USBC':
+                return None
+            tag, expected, flags, _, size = struct.unpack_from('<IIBBB', data, 4)
+            self.command = {'tag': tag, 'left': expected, 'in': bool(flags & IN), 'failed': False, 'data': None, 'at': None}
+            self.start(bytes(data[15:15 + size]))
+            return b''
+        command = self.command
+        if command['in'] or len(data) > command['left']:
+            return None
+        if command['at'] is not None and not command['failed']:
+            try:
+                if len(data) > command['room'] or os.pwrite(self.file, data, command['at']) != len(data):
+                    raise OSError('not all of it was written')
+                command['at'] += len(data)
+                command['room'] -= len(data)
+            except OSError:
+                traceback.print_exc()
+                self.fail(MEDIUM_ERROR)
+        command['left'] -= len(data)
+        return b''
+
+    def bulk_in(self, length):
+        command = self.command
+        if command is None:
+            return None
+        if command['in'] and command['data'] is not None:
+            data, command['data'] = command['data'], None
+            return data[:length]
+        if command['in'] and command['at'] is not None and command['room'] and length != 13:
+            size = min(length, command['room'])
+            data = os.pread(self.file, size, command['at'])
+            if len(data) != size:
+                raise OSError(f'{len(data)} bytes of {size} at {command["at"]}')
+            command['at'] += size
+            command['room'] -= size
+            command['left'] -= size
+            return data
+        if command['in'] and length != 13:
+            return b''    # less than asked for: the status comes next
+        self.command = None
+        return struct.pack('<4sIIB', b'USBS', command['tag'], command['left'], command['failed'])
+
+    def fail(self, reason):
+        self.sense, self.command['failed'] = reason, True
+
+    def start(self, block):
+        command = self.command
+        try:
+            data = self.scsi(block)
+            if data is not None:
+                command['data'] = data[:command['left']]
+                command['left'] -= len(command['data'])
+        except Refused as reason:
+            self.fail(reason.args[0])
+
+    def scsi(self, block):
+        """What a command sends back, or None."""
+        operation = block[0]
+        if operation in (0x00, 0x1b, 0x1e, 0x35):    # ready?, start or stop, removal, write the cache out
+            return None
+        if operation == 0x03:
+            (key, code), self.sense = self.sense, (0, 0)
+            return bytes([0x70, 0, key, 0, 0, 0, 0, 10, 0, 0, 0, 0, code, 0, 0, 0, 0, 0])[:block[4]]
+        if operation == 0x12:
+            if block[1] & 1:
+                raise Refused(NO_SUCH_FIELD)
+            return (bytes([0, 0, 2, 2, 31, 0, 0, 0]) + b'Aurora  Test            0100')[:block[4]]
+        if operation in (0x1a, 0x5a):
+            # Writable, with a cache that is written out when asked to.
+            page = bytes([8, 10, 4]) + bytes(9) if block[2] & 0x3f in (8, 0x3f) else b''
+            if operation == 0x1a:
+                return (bytes([3 + len(page), 0, 0, 0]) + page)[:block[4]]
+            return (bytes([0, 6 + len(page), 0, 0, 0, 0, 0, 0]) + page)[:block[7] << 8 | block[8]]
+        if operation == 0x25:
+            return struct.pack('>II', self.sectors - 1, SECTOR)
+        if operation in (0x28, 0x2a):
+            first, count = struct.unpack('>I', block[2:6])[0], block[7] << 8 | block[8]
+            if first + count > self.sectors:
+                raise Refused(OUT_OF_RANGE)
+            self.command['at'], self.command['room'] = first * SECTOR, count * SECTOR
+            return None
+        raise Refused(NO_SUCH_COMMAND)
 
 
 def drive(serial):
@@ -33,18 +216,41 @@ def drive(serial):
     return None
 
 
+def become_the_drive(wire, backing, serial):
+    os.setsid()
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    log = os.open(f'{backing}.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    nothing = os.open('/dev/null', os.O_RDWR)
+    for number, target in enumerate((nothing, nothing, log)):
+        os.dup2(target, number)
+    # Memory is freed by writing to this drive: never wait for that in here, nor
+    # let the kernel choose this program when there is none left.
+    ctypes.CDLL(None).prctl(PR_SET_IO_FLUSHER, 1, 0, 0, 0)
+    ctypes.CDLL(None).mlockall(3)
+    Path('/proc/self/oom_score_adj').write_text('-1000')
+    try:
+        Drive(wire, backing, serial).serve()
+        print('virtual-usb: the drive was unplugged', file=sys.stderr, flush=True)
+    except BaseException:
+        traceback.print_exc()
+        sys.stderr.flush()
+        os._exit(1)
+    os._exit(0)
+
+
 def main():
     if len(sys.argv) != 3 or not Path(sys.argv[1]).is_file():
         sys.exit(__doc__)
     backing, serial = Path(sys.argv[1]).resolve(), sys.argv[2]
     if drive(serial):
         sys.exit(f'virtual-usb: there is a drive {serial} already')
-    subprocess.run(['modprobe', '-a', 'usbip-vudc', 'vhci-hcd', 'usb-storage'], check=True)
-    subprocess.run(['modprobe', 'g_mass_storage', f'file={backing}', f'iSerialNumber={serial}', 'iManufacturer=Aurora',
-                    'iProduct=Test'], check=True)
-    # Each end takes its socket over, and keeps it when this program ends.
-    device, host = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    DEVICE.write_text(f'{device.fileno()}\n')
+    subprocess.run(['modprobe', '-a', 'vhci-hcd', 'usb-storage'], check=True)
+    ours, host = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    if os.fork() == 0:
+        host.close()
+        become_the_drive(ours, backing, serial)
+    ours.close()
+    # The kernel takes this end over, and keeps it when this program ends.
     HOST.write_text(f'0 {host.fileno()} 0 {HIGH_SPEED}\n')
     for _ in range(300):
         name = drive(serial)
@@ -53,7 +259,8 @@ def main():
             print(f'/dev/{name}')
             return
         time.sleep(0.1)
-    sys.exit('virtual-usb: the kernel found no drive; see dmesg')
+    sys.exit(f'virtual-usb: the kernel found no drive; see dmesg and {backing}.log')
 
 
-main()
+if __name__ == '__main__':
+    main()
