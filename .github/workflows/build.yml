@@ -63,6 +63,10 @@ jobs:
           sudo mkdir "$WORK/rootfs"
           sudo mount -t btrfs -o ro,loop "$WORK/steamos/rootfs.img" "$WORK/rootfs"
           df -h "$WORK"
+      - name: Update two slots with different layers
+        run: |
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work:ro" -w /src builder tools/test-slot-layers /work/rootfs
       # The compiled packages depend only on these files. When one of them
       # changes, or a build failed, ccache still has the objects compiled
       # before. A main or release build uses neither.
