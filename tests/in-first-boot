@@ -1,0 +1,41 @@
+#!/bin/bash
+# Entry point of the first-boot system's container (tests/lifecycle): give it
+# what a Mac booting it has, then run a command in it.
+# - its own udev, for the disk under test (the machine's is stopped meanwhile);
+# - the device tree property that names the ESP m1n1 started from (ESP_UUID).
+# STOP_AT stops the command where a power cut would, for lifecycle to kill the
+# container: "before:PROGRAM ARGUMENT" or "after:PROGRAM ARGUMENT", at the
+# first run of PROGRAM with ARGUMENT.
+#
+# usage: in-first-boot COMMAND...
+set -euo pipefail
+mount -t tmpfs tmpfs /run
+mkdir -p /run/lock
+mount -t tmpfs tmpfs /sys/firmware
+mkdir -p /sys/firmware/devicetree/base/chosen
+printf 'apple,test\0' > /sys/firmware/devicetree/base/compatible
+[[ -z ${ESP_UUID:-} ]] || printf '%s\0' "$ESP_UUID" > /sys/firmware/devicetree/base/chosen/asahi,efi-system-partition
+/usr/lib/systemd/systemd-udevd --daemon
+udevadm trigger --settle --subsystem-match=block
+# The container has its network already and no console: firstboot's network
+# and keyboard steps, which set those up on a Mac, have nothing to do.
+for step in network keyboard; do
+  printf '#!/bin/sh\necho "%s: left to the test"\n' "$step" > /usr/lib/steamos-aurora/$step
+done
+if [[ ${STOP_AT:-} == *:* ]]; then
+  when=${STOP_AT%%:*} command=${STOP_AT#*:}
+  program=${command%% *}
+  mkdir -p /run/stop
+  cat > "/run/stop/$program" <<SHIM
+#!/bin/bash
+real=$(command -v "$program")
+if [[ "\$*" != *"${command#* }"* ]]; then exec "\$real" "\$@"; fi
+if [[ $when == after ]]; then "\$real" "\$@"; sync; fi
+echo "STOPPED $STOP_AT"
+touch /work/stopped
+sleep infinity
+SHIM
+  chmod +x "/run/stop/$program"
+  export PATH=/run/stop:$PATH
+fi
+exec "$@"

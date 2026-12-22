@@ -5,8 +5,9 @@
 # RAUC check Valve's bundle signature and every chunk's hash.
 #
 # usage: valve-mirror CACHE LOG [HOLD]
-#   Listens on 127.0.0.1 (a VM's 10.0.2.2) and prints its port. LOG gets one
-#   line per request: HIT, MISS or MISSING, then the path.
+#   Listens on 127.0.0.1 (a VM's 10.0.2.2), or the address VALVE_MIRROR_LISTEN
+#   names, and prints its port. LOG gets one line per request: HIT, MISS or
+#   MISSING, then the path.
 #   HOLD  serve that many chunks, then hold every further chunk request until
 #         the mirror gets SIGUSR1, and drop the held ones unanswered: they
 #         came from a VM the test has stopped since. Serving goes on as usual.
@@ -99,6 +100,6 @@ class Mirror(http.server.BaseHTTPRequestHandler):
         self.answer(False)
 
 
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Mirror)
+server = http.server.ThreadingHTTPServer((os.environ.get('VALVE_MIRROR_LISTEN', '127.0.0.1'), 0), Mirror)
 print(server.server_address[1], flush=True)
 server.serve_forever()

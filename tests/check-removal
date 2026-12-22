@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Decide from a test disk what the Aurora installer would remove, by the rules
+its macOS side has (AuroraRemovalRecognition.swift: RemovalReplacedRoot and the
+layout check; RemovalPartialInstallation.installed), and optionally remove it.
+
+usage: check-removal BEFORE ESP_MOUNT DISK [--remove]
+  BEFORE     sfdisk -J of the disk as lay-out-disk left it
+  ESP_MOUNT  the test disk's ESP, mounted
+  DISK       the test disk
+  --remove   delete the installation's partitions, ESP and Boot included, and
+             check that the other system's partition stays as it was
+
+Exit status 0 when the installer would recognize the whole installation.
+"""
+import json
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+GAP = 16 << 20          # memberGap: partitions closer than this belong together
+MAXIMUM_MEMBERS = 10    # maximumMembers: the startup container, ESP, Boot and seven more
+LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
+
+
+def refuse(message):
+    sys.exit(f'check-removal: {message}')
+
+
+def table(document):
+    parts = document['partitiontable']
+    sector = parts['sectorsize']
+    return [{'node': p['node'], 'start': p['start'] * sector, 'size': p['size'] * sector,
+             'end': (p['start'] + p['size']) * sector, 'type': p['type'].upper(), 'uuid': p['uuid'].upper()}
+            for p in sorted(parts['partitions'], key=lambda p: p['start'])]
+
+
+def without_nodes(parts):
+    """The partitions themselves: a loop disk gets another number when it is attached again."""
+    return [{key: value for key, value in part.items() if key != 'node'} for part in parts]
+
+
+def live(disk):
+    return table(json.loads(subprocess.run(['sfdisk', '-J', disk], check=True, capture_output=True).stdout))
+
+
+def record(path):
+    """RemovalReplacedRoot(json:), None when the first boot recorded nothing."""
+    if not path.exists():
+        return None
+    document = json.loads(path.read_text())
+    if set(document) != {'schema', 'root', 'partitions'} or type(document['schema']) is not int or document['schema'] != 1:
+        refuse(f'the installer would not read {path.name}: {document}')
+    partitions = [str(uuid.UUID(value)).upper() for value in document['partitions']]
+    root = str(uuid.UUID(document['root'])).upper()
+    if not partitions or len(partitions) > MAXIMUM_MEMBERS - 3 or len(set(partitions)) != len(partitions) or root in partitions:
+        refuse(f'the installer would not accept the partitions {path.name} names')
+    return root, partitions
+
+
+def main():
+    arguments = [a for a in sys.argv[1:] if a != '--remove']
+    if len(arguments) != 3:
+        sys.exit(__doc__)
+    other, esp, boot, root = table(json.loads(Path(arguments[0]).read_text()))
+    mount, disk = Path(arguments[1]), arguments[2]
+    now = live(disk)
+    if without_nodes(now[:3]) != without_nodes([other, esp, boot]):
+        refuse('the other system, the ESP or Boot changed')
+    rest = now[3:]
+    if not rest or any(part['type'] != LINUX for part in rest):
+        refuse('what follows Boot is not all Linux partitions')
+    if any(after['start'] - before['end'] >= GAP for before, after in zip(now[1:], now[2:])):
+        refuse('there is a gap in the installation')
+    if len(rest) == 1 and rest[0]['uuid'] == root['uuid'] and rest[0]['size'] == root['size']:
+        print("check-removal: Root is still the installer's")
+    else:
+        found = record(mount / 'aurora/replaced-root.json')
+        if found is None:
+            refuse('Root is gone and aurora/replaced-root.json does not say what replaced it')
+        if found[0] != root['uuid']:
+            refuse('aurora/replaced-root.json names another Root')
+        if len(found[1]) != len(rest) or set(found[1]) != {part['uuid'] for part in rest}:
+            refuse('the partitions after Boot are not the ones aurora/replaced-root.json names')
+        if rest[-1]['end'] - rest[0]['start'] > root['size'] or rest[0]['start'] < root['start'] or rest[-1]['end'] > root['end']:
+            refuse("the partitions do not fit in Root's place")
+        print(f'check-removal: {len(rest)} partitions in place of Root, as recorded')
+    if '--remove' not in sys.argv:
+        return
+    subprocess.run(['umount', mount], check=True)
+    numbers = [part['node'].removeprefix(disk).lstrip('p') for part in now[1:]]
+    subprocess.run(['flock', disk, 'sfdisk', '-q', '--delete', disk, *numbers], check=True)
+    if without_nodes(live(disk)) != without_nodes([other]):
+        refuse('removal left more than the other system')
+    print(f"check-removal: removed; {root['end'] - esp['start']} bytes are free again")
+
+
+main()

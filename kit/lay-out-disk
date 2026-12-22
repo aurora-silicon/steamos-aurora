@@ -1,0 +1,72 @@
+#!/bin/bash
+# Lay out an empty block device as the Aurora installer leaves a Mac: another
+# system's partition, then the ESP, Boot and the Root placeholder of a
+# first-boot image, back to back, the ESP starting on a 4 KiB boundary off a
+# MiB one, as macOS's container ends. The other system's partition gets random
+# data, for a test to show nothing wrote to it.
+#
+# usage: lay-out-disk BUNDLE DISK INSTALL_CONF   prints the ESP's partition
+#                                                UUID, which m1n1 puts in the
+#                                                device tree
+#        lay-out-disk --ours DISK                exit status 0 if this laid DISK
+#                                                out before
+#   BUNDLE        tools/build-image's bundle
+#   DISK          a block device without any partition or signature on it
+#   INSTALL_CONF  what the installer writes as omarchy/install.conf on the ESP
+#
+# Needs root. Refuses a disk that holds anything: it never replaces a system.
+set -euo pipefail
+
+fail() { echo "lay-out-disk: $*" >&2; exit 1; }
+other_name="Aurora test: another system"
+if [[ ${1:-} == --ours ]]; then
+  [[ $(sfdisk -J "$2" 2> /dev/null | jq -r '.partitiontable.partitions[0].name') == "$other_name" ]]
+  exit
+fi
+(( $# == 3 )) || fail "usage: lay-out-disk BUNDLE DISK INSTALL_CONF"
+bundle=$(realpath "$1") disk=$(realpath "$2") conf=$(realpath "$3")
+[[ -b $disk ]] || fail "$disk is not a block device"
+[[ -z $(wipefs --noheadings "$disk") && $(lsblk -nro NAME "$disk" | wc -l) == 1 ]] || fail "$disk is not empty"
+image() { jq -er "$1" "$bundle/image.json"; }
+
+sector=$(blockdev --getss "$disk")
+sectors() { echo $(( $1 / sector )); }
+mib=1048576
+efi_bytes=$(image .efi_bytes) boot_bytes=$(image '.images["boot.img"].bytes') root_bytes=$(image .root_bytes)
+other_bytes=$(( 64 * mib ))
+esp_start=$(( mib + other_bytes + 140 * 4096 ))
+boot_start=$(( esp_start + efi_bytes ))
+root_start=$(( boot_start + boot_bytes ))
+end=$(( root_start + root_bytes + mib ))
+(( $(blockdev --getsize64 "$disk") >= end )) || fail "$disk is smaller than $end bytes"
+esp_uuid=$(cat /proc/sys/kernel/random/uuid)
+linux_type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+flock "$disk" sfdisk -q "$disk" <<EOT
+label: gpt
+start=$(sectors $mib), size=$(sectors $other_bytes), type=7C3457EF-0000-11AA-AA11-00306543ECAC, name="$other_name"
+start=$(sectors $esp_start), size=$(sectors "$efi_bytes"), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$esp_uuid
+start=$(sectors $boot_start), size=$(sectors "$boot_bytes"), type=$linux_type
+start=$(sectors $root_start), size=$(sectors "$root_bytes"), type=$linux_type
+EOT
+# Without udev, the kernel makes the partitions' nodes on its own.
+udev() { [[ ! -S /run/udev/control ]] || udevadm "$@"; }
+udev settle
+parts=()
+while read -r node; do parts+=("$node"); done < <(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[].node')
+(( ${#parts[@]} == 4 )) || fail "$disk did not get its four partitions"
+(( root_start % mib )) || fail "Root must start off a MiB boundary, as on a Mac"
+
+head -c "$other_bytes" /dev/urandom > "${parts[0]}"
+volume=$(image .efi_volume_id)
+mkfs.vfat -F 32 -S "$sector" -i "$volume" "${parts[1]}" > /dev/null
+dd if="$bundle/boot.img" of="${parts[2]}" bs=4M conv=fsync status=none
+dd if="$bundle/root.img" of="${parts[3]}" bs=4M conv=fsync status=none
+mnt=$(mktemp -d)
+mount -t vfat "${parts[1]}" "$mnt"
+cp -r "$bundle"/esp/. "$mnt/"
+mkdir -p "$mnt/omarchy"
+cp "$conf" "$mnt/omarchy/install.conf"
+umount "$mnt"
+rmdir "$mnt"
+udev trigger --settle "${parts[@]}"
+echo "$esp_uuid"
