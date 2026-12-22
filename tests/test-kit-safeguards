@@ -207,6 +207,7 @@ nothing_seen() {
   echo 'no screen: Game Mode was not tried' | tee report/{1-install,2-checks}/screen.txt
 }
 broke_off() { rm report/2-checks/*; }
+watchdog_taken() { rm dev/watchdog; mkdir dev/watchdog; }
 other_slot() { sed -i 's/"\${plan\[step\]}"/B/' kit/boot-disk; }
 no_guard() { in_kit storage-guard <<< 'exit 1'; }
 init() { # WHAT IS BROKEN
@@ -326,6 +327,7 @@ cases=(
   '  the step broke off|^2\. A: checks *FAIL: the system ended before|fails="2"|start 2 8 broke_off'
   "  the disk starts another slot|^3\. A: update *FAIL: the disk starts 'B', not A||start 2 8 other_slot"
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached$||start 2 8 no_guard"
+  '  the watchdog does not open|^RESULT STOPPED: the watchdog could not be opened$||start 2 8 watchdog_taken'
   'after a step whose checks failed, all is well|^RESULT step 3 starts$|fails="2"|start 2 8'
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached .failed before: 2\. A: checks.$|fails=2|start 2 8 no_guard"
   'after a cut-off update, all is well|^RESULT step 6 starts$||start 5 8'

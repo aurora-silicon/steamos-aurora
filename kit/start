@@ -15,7 +15,8 @@ argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
 # (kit/init says why).
 wait=$(( $(argument wait) + 0 ))
 (( wait )) || wait=600
-exec 9> /dev/watchdog || echo "kit: the watchdog did not open: it restarts the Mac soon"
+watchdog=1
+exec 9> /dev/watchdog || watchdog=
 ( while (( SECONDS < wait + 900 )) && echo >&9; do sleep 5 9>&-; done ) &
 feeder=$!
 exec 9>&-
@@ -105,6 +106,9 @@ finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
   echo b > /proc/sysrq-trigger
   sleep infinity
 }
+
+# It restarts the Mac within a minute then.
+[[ -n $watchdog ]] || finish "STOPPED: the watchdog could not be opened"
 
 # The start that ended: its task leaves a result, or it did not get to one.
 if (( step > 0 )); then
