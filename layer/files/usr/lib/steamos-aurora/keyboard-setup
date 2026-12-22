@@ -46,10 +46,13 @@ parse() {
 # The console's keymap: US for every key the Mac's don't name (Escape,
 # arrows, F-keys), then the Mac's keys over it, as Unicode, in a load of
 # their own (US's keymaps line leaves out Shift+Option). Either Option key
-# types the third and fourth levels, as on the Mac.
+# types the third and fourth levels, as on the Mac. The keymaps line has US's
+# tables and Shift+Option's, for Shift, Option and Control to be the same in all:
+# the console looks a key that is let go up in the table of those still held, and
+# with nothing for it there, or another one, the first stays pressed.
 console_keys() {
   local file=$1 i l value sym lower names=(plain shift altgr "shift altgr") values
-  echo "keycode 56 = AltGr" > "$file"
+  printf '%s\n' "keymaps 0-6,8-9,12" "keycode "{42,54}" = Shift" "keycode "{56,100}" = AltGr" "keycode "{29,97}" = Control" > "$file"
   for i in "${!keys[@]}"; do
     IFS=, read -r -a values <<< "${levels[i]},"
     for l in 0 1 2 3; do

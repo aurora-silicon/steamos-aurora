@@ -7,7 +7,12 @@
 # chainloader. Every step can run again: an interrupted install resumes from
 # Boot on the next start.
 #
-# usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK
+# usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK [KEYS]
+#   KEYS  disk-password's key files: with them var-A, var-B and home are LUKS2
+#         containers (luks.sh). SteamOS's root filesystems, Valve's public
+#         files, and the efi partitions they start from are not encrypted.
+#         With unlock, those of the SteamOS on this Mac stay; only a damaged
+#         var-A or var-B is made new.
 set -euo pipefail
 
 say() { echo "install: $*"; }
@@ -19,11 +24,12 @@ put() {
   mv -- "$2.new" "$2"
   sync -f "$2"
 }
-(( $# == 3 )) || fail "usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK"
-esp=$1 boot=$2 disk=$3
+(( $# == 3 || $# == 4 )) || fail "usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK [KEYS]"
+esp=$1 boot=$2 disk=$3 keys=${4:-}
 lib=/usr/lib/steamos-aurora
 steam=$boot/steamos
 source "$lib/valve-bundle.sh"
+source "$lib/luks.sh"
 source "$steam/release"
 source "$lib/layout"
 work=/run/steamos-firstboot/install
@@ -132,13 +138,68 @@ done
 
 # Once SteamOS was installed, home holds somebody's games and files, and they
 # were told that these stay: it is never formatted then, whatever is in it. One
-# that is no ext4 may only be damaged, and SteamOS can't use it either.
+# that is no ext4 may only be damaged, and SteamOS can't use it either. An
+# encrypted one has to open first, and the file system in it counts.
 again= resumed=
-[[ ! -e $esp/aurora/recovery ]] || again=1
+[[ ! -e $esp/aurora/steamos-installed ]] || again=1
 [[ -z $again ]] || ! same "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI" || resumed=1
+keep_home() { # WHY
+  [[ -z $resumed ]] || fail "$1. It was left as it is, and the install does not go on without it"
+  fail "$1. Nothing was changed: installing again would have erased it"
+}
+if [[ -n $again && -z $keys ]] && cryptsetup isLuks "${dev[home]}" 2> /dev/null; then
+  keep_home "home is encrypted, and omarchy/install.conf says encrypt=0"
+fi
+[[ -z $again || -z $keys || -e $keys/unlock ]] || keep_home "home stays closed without the password it has"
+
+mnt=$work/mnt
+containers=()
+cleanup() {
+  for m in "$mnt"/var "$mnt"/rootfs "$mnt"/efi-A "$mnt"/efi-B; do mountpoint -q "$m" && umount "$m"; done
+  for container in "${containers[@]}"; do cryptsetup close "$container" || :; done
+}
+trap cleanup EXIT
+# open_container NAME KEY_FILE [OPTION]...: the partition is then its container.
+open_container() {
+  local name=$1 key=$2 container
+  shift 2
+  container=luks-$(lsblk -dnro PARTUUID "${dev[$name]}")
+  cryptsetup open --batch-mode "$@" --key-file "$key" "${dev[$name]}" "$container" \
+    || fail "the disk password does not open $name"
+  containers+=("$container")
+  udevadm wait --timeout=60 "/dev/mapper/$container"
+  dev[$name]=/dev/mapper/$container
+}
+# Installing an encrypted SteamOS again keeps its containers, with their keys.
+# Opening them writes nothing: their headers have the options they were made with.
+# Only a damaged var gets a new one. disk-password hands over the recovery key
+# if there is one, and that key opens home: a var it does not open is damaged.
+damaged() { # NAME
+  local status=0
+  luks_whole "${dev[$1]}" || status=$?
+  (( status <= 1 )) || fail "$1 can't be read (cryptsetup's status $status)"
+  (( status == 0 )) || return 0
+  [[ -s $keys/recovery-key ]] || return 1
+  luks_unlock "${dev[$1]}" "$(< "$keys/recovery-key")" || status=$?
+  (( status == 2 ))
+}
+new=()
+[[ -z $keys ]] || new=(var-A var-B home)
+if [[ -n $keys && -e $keys/unlock ]]; then
+  new=()
+  open_container home "$keys/unlock"
+  for name in var-A var-B; do
+    if ! damaged "$name"; then
+      open_container "$name" "$keys/unlock"
+    else
+      [[ -s $keys/password && -s $keys/recovery-key ]] || fail "$name is damaged, and a new one needs the disk password and the recovery key"
+      new+=("$name")
+      say "$name is damaged and will be made new"
+    fi
+  done
+fi
 if [[ -n $again && $(blkid -p -o value -s TYPE "${dev[home]}" 2> /dev/null) != ext4 ]]; then
-  [[ -z $resumed ]] || fail "home cannot be read. It was left as it is, and the install does not go on without it"
-  fail "home cannot be read. Nothing was changed: installing again would have erased it"
+  keep_home "home cannot be read"
 fi
 
 # Up to here nothing of a SteamOS that is already installed has changed, and
@@ -157,6 +218,14 @@ say "downloading and rebuilding SteamOS onto ${dev[rootfs-A]} (about 4.5 GB)"
 progress=
 [[ -t 0 ]] && progress=/dev/tty
 DESYNC=$lib/desync VALVE_PROGRESS_TTY=$progress valve_extract "$bundle" "$store_url" "${dev[rootfs-A]}"
+# A new encrypted SteamOS gets new containers, and so does a damaged var.
+for name in "${new[@]}"; do
+  partition=${dev[$name]}
+  luks_format "$partition" "$keys/password" || fail "could not encrypt $name"
+  open_container "$name" "$keys/password" --allow-discards --persistent
+  luks_finish "$partition" "$keys/password" "$keys/recovery-key" || fail "could not add the recovery key to $name"
+done
+[[ -z $keys ]] || say "var-A, var-B and home are encrypted"
 for slot in A B; do
   mkfs.vfat -n "EFI-$slot" "${dev[efi-$slot]}" > /dev/null
   mkfs.ext4 -q -F -L "var-$slot" "${dev[var-$slot]}"
@@ -165,10 +234,7 @@ if [[ -z $again && $(blkid -o value -s LABEL "${dev[home]}" 2> /dev/null) != hom
   mkfs.ext4 -q -F -L home -O casefold -T huge -m 0 "${dev[home]}"
 fi
 
-mnt=$work/mnt
 mkdir -p "$mnt"/{rootfs,var,efi-A,efi-B}
-cleanup() { for m in "$mnt"/var "$mnt"/rootfs "$mnt"/efi-A "$mnt"/efi-B; do mountpoint -q "$m" && umount "$m"; done; }
-trap cleanup EXIT
 mount -t btrfs -o ro "${dev[rootfs-A]}" "$mnt/rootfs"
 mount "${dev[var-A]}" "$mnt/var"
 mount "${dev[efi-A]}" "$mnt/efi-A"
@@ -186,6 +252,9 @@ if grep -qx 'macos_wireless=1' "$esp/omarchy/install.conf"; then
   : > "$mnt/var/lib/steamos-aurora/macos-wireless"
   say "SteamOS will use macOS's Wi-Fi networks and Bluetooth devices"
 fi
+# slot-setup takes the keys the disk password is typed with from here, now and
+# for each update.
+if [[ -n $keys ]]; then install -Dm644 "$keys/keymap" "$mnt/var/lib/steamos-aurora/unlock.keymap"; fi
 # The index of what is in slot A: the seed SteamOS's updater starts from.
 mkdir -p "$mnt/var/lib/steamos-atomupd"
 cp "$bundle/bundle/rootfs.img.caibx" "$mnt/var/lib/steamos-atomupd/rootfs.caibx"
@@ -231,7 +300,7 @@ if ! same "$steamcl" "$esp/EFI/BOOT/BOOTAA64.EFI"; then
   [[ -e $esp/aurora/firstboot.efi ]] || put "$esp/EFI/BOOT/BOOTAA64.EFI" "$esp/aurora/firstboot.efi"
   # SteamOS's boot menu offers aurora/firstboot.efi as recovery only with this
   # file beside it: firstboot asks (recovery) before it changes an installation.
-  : > "$esp/aurora/recovery"
+  : > "$esp/aurora/steamos-installed"
   : > "$esp/EFI/BOOT/steamcl-restricted"
   put "$steamcl" "$esp/EFI/BOOT/BOOTAA64.EFI"
 fi

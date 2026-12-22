@@ -38,11 +38,16 @@ fi
 # replaced Root recorded that there first.
 espdir=$work/esp
 record=
+encrypt=0
 if [[ -b $esp ]] && mkdir -p "$espdir" && mount -t vfat "$esp" "$espdir"; then
   mkdir -p "$espdir/aurora"
   if [[ -f $espdir/omarchy/install.conf ]]; then
     ok "install.conf: $(tr '\n' ' ' < "$espdir/omarchy/install.conf")"
-    grep -qx 'encrypt=0' "$espdir/omarchy/install.conf" || bad "install.conf asks for encryption; SteamOS has none"
+    case $(sed -n '/^encrypt=/{s///p;q}' "$espdir/omarchy/install.conf") in
+      0) ;;
+      1) encrypt=1; ok "SteamOS will be encrypted" ;;
+      *) bad "install.conf does not say whether to encrypt" ;;
+    esac
   else
     bad "no omarchy/install.conf on the ESP"
   fi
@@ -123,30 +128,52 @@ gpu=$(ls /dev/dri 2>/dev/null | tr '\n' ' ')
 # Aurora's GRUB is in steamcl's place, and that install resumes.
 starts_steamos() {
   local loader=$espdir/EFI/BOOT/BOOTAA64.EFI grub=$espdir/aurora/firstboot.efi
-  [[ -e $espdir/aurora/recovery && $(sha256sum < "$loader") != "$(sha256sum < "$grub")" ]]
+  [[ -e $espdir/aurora/steamos-installed && $(sha256sum < "$loader") != "$(sha256sum < "$grub")" ]]
+}
+
+# The install. Everything it asks comes first.
+run_install() {
+  local keys="" containers=()
+  /usr/lib/steamos-aurora/keyboard "$espdir" || return
+  if (( encrypt )); then
+    keys=$work/keys
+    mkdir -m 700 "$keys" || return
+    # With a boot configuration or this file SteamOS was installed before, and
+    # its home may hold files: install-steamos keeps home, var-A and var-B, so
+    # they must open.
+    if [[ -n $record ]] && [[ -e $espdir/SteamOS/conf/A.conf || -e $espdir/aurora/steamos-installed ]]; then
+      mapfile -t containers < <(jq -r --arg dir /dev/disk/by-partuuid '.partitions[6, 2, 5] | $dir + "/" + ascii_downcase' "$record")
+    fi
+    /usr/lib/steamos-aurora/disk-password "$keys" "$(< /run/steamos-aurora/keyboard/name)" "${containers[@]}" || return
+  fi
+  /usr/lib/steamos-aurora/network "$espdir" || return
+  /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk" ${keys:+"$keys"}
 }
 
 # The install, once every check has passed.
 installed=0
 kept=0
+password_note=
 if (( failures == 0 )) && starts_steamos && ! /usr/lib/steamos-aurora/recovery; then
   kept=1
 elif (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdline; then
   echo
-  if /usr/lib/steamos-aurora/keyboard "$espdir" && /usr/lib/steamos-aurora/network "$espdir" \
-    && /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk"; then
+  if run_install; then
     installed=1
   elif starts_steamos; then
     bad "SteamOS was not installed again; the one on this Mac is unchanged, and restarting starts it"
   else
     bad "the install did not finish; starting this Mac again resumes it"
   fi
+  (( installed )) && [[ -e $work/keys/note ]] && password_note=$(< "$work/keys/note")
+  rm -rf -- "$work/keys"
 fi
 
 echo
 errors=$(dmesg --level=err,crit,alert,emerg 2>/dev/null)
 note "kernel errors: $(grep -c . <<< "$errors")"
 [[ -z $errors ]] || sed 's/^/        /' <<< "$errors" | tail -n 20
+[[ -z $password_note ]] || note "disk password: $password_note"
 echo
 if (( kept )); then
   echo "RESULT: SteamOS left as it is; restarting into it"

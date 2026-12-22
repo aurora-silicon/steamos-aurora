@@ -2,18 +2,26 @@
 # SPDX-License-Identifier: MIT
 # Run the first-boot installer over a finished SteamOS install and stop it at
 # every step, once by an error and once by a power cut, then take the disk as a
-# power cut before every single command would leave it. Up to the first write to the installed system the
-# ESP must stay as it was, so that the Mac starts SteamOS; after it, starting
-# the Mac must resume the install without a question.
+# power cut before every single command would leave it. Up to the first write
+# to the installed system the ESP must stay as it was, so that the Mac starts
+# SteamOS; after it, starting the Mac must resume the install without a
+# question. An encrypted SteamOS is the same, but a resumed install may ask for
+# its disk password; and with a damaged var, for the recovery key too.
 #
 # Installing again promises that games and files stay: home has to come through
-# it as it was, and one that cannot be read has to stop it, not be formatted.
+# it as it was, and one that cannot be read or opened has to stop it, not be
+# formatted.
 #
-# firstboot, recovery and install-steamos are the real ones. The disk, the
-# network, the console, slot-setup and Valve's files are stand-ins: the
-# partitions are directories. Only home's holds a real file system, in a file,
-# for the real mkfs.ext4 and blkid. A cut loses no cached writes here, so this
-# checks the order of the steps, not their syncs.
+# The ESP has the Aurora installer's folder, aurora/recovery/, from the start, as
+# on every Mac: it is no sign that SteamOS is installed.
+#
+# firstboot, recovery, disk-password, luks.sh and install-steamos are the real
+# ones. The disk, cryptsetup, the network, the console, slot-setup and Valve's
+# files are stand-ins: the partitions are directories, and an encrypted one
+# holds its key slots (luks) and what is in the container (inside). Only home
+# holds a real file system, in a file, for the real mkfs.ext4 and blkid. A cut
+# loses no cached writes here, so this checks the order of the steps, not their
+# syncs.
 #
 # usage: test-reinstall     needs jq, setsid, blkid and mkfs.ext4; no root, no
 #                           disk, no network
@@ -25,16 +33,16 @@ code=$work/code bin=$work/bin homes=$work/homes
 mkdir -p "$code" "$bin" "$homes"
 PATH=$PATH:/usr/sbin:/sbin
 BLKID=$(command -v blkid) MKFS=$(command -v mkfs.ext4)
-export BLKID MKFS
+export BLKID MKFS HOMES=$homes
 
 # The scripts, with each path of the running system inside one Mac's directory.
-for script in firstboot recovery install-steamos; do
-  sed -E 's|/usr/lib/steamos-aurora|$MAC/lib|g; s|/run/steamos-firstboot|$MAC/run|g; s|/dev/tty|/dev/null|g
+for script in firstboot recovery disk-password install-steamos; do
+  sed -E 's|/usr/lib/steamos-aurora|$MAC/lib|g; s|/run/steamos-firstboot|$MAC/run|g; s|/dev/tty|/dev/null|g; s|/run/steamos-aurora|$MAC/run|g
     s|/sys/firmware/devicetree/base|$MAC/dt|g; s|/dev/disk/by-partuuid|$MAC/by-partuuid|g
-    s|/dev/\$\(lsblk|$MAC/dev/$(lsblk|g; s| -b \$| -e $|g' "$root/firstboot/$script" > "$code/$script"
+    s|/dev/mapper|$MAC/dev/mapper|g; s|/dev/\$\(lsblk|$MAC/dev/$(lsblk|g; s| -b \$| -e $|g' "$root/firstboot/$script" > "$code/$script"
   chmod +x "$code/$script"
 done
-cp "$root/firstboot/partitions.conf" "$code/"
+cp "$root/firstboot/partitions.conf" "$root/layer/files/usr/lib/steamos-aurora/luks.sh" "$code/"
 stand_in() { { echo "#!/bin/sh"; cat; } > "$1"; chmod +x "$1"; }
 
 # step NAME: where a run can be stopped (STOP, HOW=error or off).
@@ -44,7 +52,7 @@ echo "$1" >> "$MAC/steps"
 [ "$HOW" = off ] && kill -9 0
 exit 1
 SH
-stand_in "$code/keyboard" <<< 'step keyboard'
+stand_in "$code/keyboard" <<< 'step keyboard && mkdir "$MAC/run/keyboard" && echo Test > "$MAC/run/keyboard/name"'
 stand_in "$code/network" <<< 'step network'
 stand_in "$code/mac-settings" <<'SH'
 step mac-settings || exit 1
@@ -85,7 +93,9 @@ SH
 # filesystem in $MAC/dev/NAME, its label in $MAC/labels/NAME.
 stand_in "$bin/blkid" <<'SH'
 for last; do :; done
-case $last in */home) [ -e "$last/filesystem" ] || exit 2; exec "$BLKID" "$@/filesystem" ;; esac
+case $(readlink -f "$last") in
+  "$MAC"/dev/home | "$MAC"/dev/home/inside) [ -e "$last/filesystem" ] || exit 2; exec "$BLKID" "$@/filesystem" ;;
+esac
 case "$1 $2" in
   "-t PARTUUID="*) name=$(awk -v u="${2#PARTUUID=}" '$2 == u {print $1}' "$MAC/parts") ;;
   "-t UUID=boot") name=boot ;;
@@ -130,7 +140,9 @@ stand_in "$bin/mkfs.ext4" <<'SH'
 for last; do [ "${previous:-}" = -L ] && label=$last; previous=$last; done
 find "${last:?}/" -mindepth 1 -delete
 echo "$label" > "$MAC/labels/${last##*/}"
-case $last in */home) truncate -s 2M "$last/filesystem"; exec "$MKFS" "$@/filesystem" ;; esac
+case $(readlink -f "$last") in
+  "$MAC"/dev/home | "$MAC"/dev/home/inside) truncate -s 2M "$last/filesystem"; exec "$MKFS" "$@/filesystem" ;;
+esac
 SH
 stand_in "$bin/curl" <<'SH'
 step download || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
@@ -143,7 +155,68 @@ for last; do :; done
 case $last in *.EFI.new) step esp-copy || { printf part > "$last"; exit 1; } ;; esac
 exec /usr/bin/cp "$@"
 SH
+# Key slots, one a line: SLOT SECRET. --persistent writes to them. UNREAD is a
+# partition isLuks can't read, its status, and the step from which on.
+stand_in "$bin/cryptsetup" <<'SH'
+action=$1 slot= key= new= options=
+shift
+while [ $# -gt 0 ]; do
+  case $1 in
+    --key-slot) slot=$2; shift ;;
+    --key-file) key=$(cat "$2"); shift ;;
+    --key-file=-) key=$(cat) ;;
+    --type | --luks2-metadata-size) shift ;;
+    --*) options="$options $1" ;;
+    *) break ;;
+  esac
+  shift
+done
+name=$(basename "$(readlink -f "$1")")
+opens() { [ -f "$1/luks" ] || return 1; sed -n "s/^${slot:-[0-9]} //p" "$1/luks" | grep -qxF -e "$key" || return 2; }
+case $action in
+  isLuks)
+    set -- "$1" ${UNREAD:-none 0}
+    [ "$name" != "$2" ] || ! grep -qx "${4:-keyboard}" "$MAC/steps" || exit "$3" ;;
+esac
+case $action in
+  luksFormat)
+    step luks-format || exit 1
+    find "${1:?}/" -mindepth 1 -delete
+    [ "${1##*/}" != home ] || cp "$HOMES/luks" "$1/filesystem"
+    mkdir "$1/inside" && echo "$slot $key" > "$1/luks" ;;
+  isLuks) [ -f "$1/luks" ] ;;
+  luksDump) [ -f "$1/luks" ] && sed -n 's/^\([0-9]\) .*/  \1: luks2/p' "$1/luks" ;;
+  luksAddKey) new=$slot; slot=; opens "$1" || exit; step luks-key || exit 1; echo "$new $(cat "$2")" >> "$1/luks" ;;
+  open)
+    opens "$1" || exit
+    case $options in *--test-passphrase*) exit 0 ;; *--persistent*) echo "options$options" >> "$1/luks" ;; esac
+    step "open-$name" || exit 1
+    [ -d "$1/inside" ] && ln -s "$(readlink -f "$1")/inside" "$MAC/dev/mapper/$2" ;;
+  close) unlink "$MAC/dev/mapper/$1" ;;
+  *) echo "cryptsetup: the test has no $action" >&2; exit 1 ;;
+esac
+SH
+stand_in "$bin/dumpkeys" <<< 'step keymap && echo "keycode 16 = q"'
+# Every keymap's keys type a to z and 0 to 9 (--bkeymap: 263 bytes, then two for each key).
+stand_in "$bin/loadkeys" <<'SH'
+case $* in *--bkeymap*) head -c 267 /dev/zero; printf '%s\0' 1 2 3 4 5 6 7 8 9 0 ' ' ' ' ' ' ' ' q w e r t y u i o p ' ' ' ' ' ' ' ' a s d f g h j k l ' ' ' ' ' ' ' ' ' ' z x c v b n m ;; esac
+SH
+# The passwords typed are the words of TYPED, the last one again and again;
+# STOP is the button, and the end of what never opens.
 stand_in "$bin/dialog" <<'SH'
+case $* in
+  *--passwordbox*)
+    step password || exit 1
+    set -- $TYPED
+    typed=$(grep -cx password "$MAC/steps")
+    [ "${typed:-99}" -lt 20 ] || exit 1
+    [ "$typed" -le $# ] || typed=$#
+    shift $(( typed - 1 ))
+    [ "$1" != STOP ] || exit 1
+    printf %s "$1" >&3
+    exit ;;
+  *"Recovery key"* | *--msgbox*) exit 0 ;;
+esac
 echo question >> "$MAC/steps"
 case "$ANSWER $*" in
   "restart "*--menu*) echo restart >&3 ;;
@@ -177,11 +250,21 @@ truncate -s 2M "$homes/nothing"
 { printf 'LUKS\xba\xbe\0\1aes\0'; head -c 4096 /dev/urandom; } > "$homes/luks"
 truncate -s 2M "$homes/luks"
 
+# What the Aurora installer leaves on the ESP for macOS's recovery.
+installer=$work/installer
+mkdir -p "$installer/Aurora Installer.app/Contents/MacOS"
+echo app > "$installer/Aurora Installer.app/Contents/MacOS/OmarchyRecovery"
+echo '{}' > "$installer/omarchy-recovery-app.json"
+
 uuid() { printf '%08x-0000-4000-8000-000000000000' "$1"; }
-new_mac() { # DIR KIND: SteamOS installed, or a first install that has its partitions
+# DIR KIND: SteamOS installed, or a first install that has its partitions; the
+# same with encryption: encrypted, first-encrypted, and damaged: encrypted, but
+# var-B has lost its header.
+new_mac() {
   local mac=${1:?} number=0 name
-  mkdir -p "$mac"/{lib,dt/chosen,by-partuuid,labels,dev/disk} "$mac"/dev/esp/{EFI/BOOT,aurora,omarchy} "$mac/dev/boot/steamos"
+  mkdir -p "$mac"/{lib,dt/chosen,by-partuuid,labels,dev/disk,dev/mapper} "$mac"/dev/esp/{EFI/BOOT,aurora/recovery/,omarchy} "$mac/dev/boot/steamos"
   cp "$code"/* "$mac/lib/"
+  cp -r "$installer/." "$mac/dev/esp/aurora/recovery/"
   printf 'IMAGE_VERSION=test\nBOOT_UUID=boot\nROOT_UUID=root\n' > "$mac/lib/layout"
   printf 'BUILD_ID=1\nROOTFS_BYTES=1048576\nBUNDLE_URL=bundle\nSTORE_URL=store\n' > "$mac/dev/boot/steamos/release"
   for name in esp boot efi-A rootfs-A var-A efi-B rootfs-B var-B home; do
@@ -191,30 +274,58 @@ new_mac() { # DIR KIND: SteamOS installed, or a first install that has its parti
     ln -s "$mac/dev/$name" "$mac/by-partuuid/$(uuid $number)"
     : > "$mac/labels/$name"
   done
+  : > "$mac/output"
   uuid 1 > "$mac/dt/chosen/asahi,efi-system-partition"
   echo encrypt=0 > "$mac/dev/esp/omarchy/install.conf"
+  [[ $2 != *encrypted && $2 != damaged ]] || echo encrypt=1 > "$mac/dev/esp/omarchy/install.conf"
   echo "Aurora's GRUB" > "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI"
   sed 1,2d "$mac/parts" | cut -d' ' -f2 | tr a-f A-F | jq -Rn '{schema: 1, root: "GONE", partitions: [inputs]}' \
     > "$mac/dev/esp/aurora/replaced-root.json"
-  [[ $2 == installed ]] || return 0
+  [[ $2 != first* ]] || return 0
   mkdir -p "$mac/dev/esp/SteamOS/conf"
   mv "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI" "$mac/dev/esp/aurora/firstboot.efi"
   echo steamcl > "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI"
-  touch "$mac/dev/esp/EFI/BOOT/steamcl-restricted" "$mac/dev/esp/aurora/recovery"
+  touch "$mac/dev/esp/EFI/BOOT/steamcl-restricted" "$mac/dev/esp/aurora/steamos-installed"
   echo "slot A as it was" > "$mac/dev/esp/SteamOS/conf/A.conf"
   for name in efi-A rootfs-A var-A efi-B rootfs-B var-B; do echo "$name as it was" > "$mac/dev/$name/system"; done
   cp "$homes/home" "$mac/dev/home/filesystem"
+  [[ $2 == encrypted || $2 == damaged ]] || return 0
+  # A change of password stopped partway: "secret" opens every container, the
+  # others only some.
+  for name in var-A var-B home; do
+    mkdir "$mac/inside"
+    mv "$mac/dev/$name"/* "$mac/inside/"
+    mv "$mac/inside" "$mac/dev/$name/"
+    printf '1 secret\n2 %s\n3 only-%s\noptions --allow-discards --persistent\n' "$recovery" "$name" > "$mac/dev/$name/luks"
+    echo crypto_LUKS > "$mac/labels/$name"
+    number=$(awk -v n="$name" '$1 == n {print $2}' "$mac/parts")
+    echo "$name" > "$mac/labels/luks-$number"
+  done
+  cp "$homes/luks" "$mac/dev/home/filesystem"
+  [[ $2 != damaged ]] || lose_header "$mac" var-B
 }
+lose_header() { # DIR PARTITION: what is in the container is still there
+  rm -- "$1/dev/$2/luks"
+  : > "$1/labels/$2"
+  [[ $2 != home ]] || cp "$homes/nothing" "$1/dev/home/filesystem"
+}
+# Its header can still be read, but nothing opens it any more.
+lose_slots() { sed -i 's/^\([0-9]\) .*/\1 lost/' "$1/dev/$2/luks"; } # DIR PARTITION
+recovery=ABCD-EFGH-JKLM-NPQR-STUV-WXYZ
 run() { # DIR [NAME=VALUE]...: start the first-boot system once
-  local mac=${1:?}
+  local mac=${1:?} typed=secret
   shift
-  rm -rf -- "${mac:?}/run"
+  rm -rf -- "${mac:?}/run" "$mac/dev/mapper"
+  mkdir "$mac/dev/mapper"
   : > "$mac/steps"
-  { env MAC="$mac" PATH="$bin:$PATH" ANSWER=reinstall "$@" setsid --wait "$mac/lib/firstboot" < /dev/null || :; } 2>&1 \
+  # A first install asks for the password twice, one over a damaged var for both secrets.
+  [[ ! -e $mac/dev/esp/SteamOS/conf/A.conf ]] || typed+=" $recovery"
+  { env MAC="$mac" PATH="$bin:$PATH" ANSWER=reinstall TYPED="$typed" "$@" setsid --wait "$mac/lib/firstboot" < /dev/null || :; } 2>&1 \
     | cat > "$mac/output"
 }
 state() { (cd "$1" && find . -type f ! -name steamos-firstboot-report.txt -print0 | sort -z | xargs -0 -r sha256sum); }
 esp_state() { state "$1/dev/esp"; }
+# The next start has no container open.
 system_state() {
   local part
   for part in efi-A rootfs-A var-A efi-B rootfs-B var-B home; do
@@ -230,106 +341,208 @@ check() { # WHAT COMMAND...: the command must succeed
   shift
   if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fi
 }
+not() { ! "$@"; }
 is() { [[ -f $1 && $(< "$1") == "$2" ]]; } # FILE CONTENT
-holds() { cmp -s "$1/dev/home/filesystem" "$homes/$2"; } # DIR KIND: home is as it was
-new_home() { [[ $("$BLKID" -p -o value -s TYPE -s LABEL "$1/dev/home/filesystem") == $'home\next4' ]]; }
-complete() { # DIR KIND: a finished install, with recovery and home as they
-  # should be: KIND is new_mac's, or what an installed one's home held
+# Home's file system, in its container if it has one.
+home_of() { if [[ -e $1/dev/home/luks ]]; then echo "$1/dev/home/inside/filesystem"; else echo "$1/dev/home/filesystem"; fi; }
+holds() { cmp -s "$(home_of "$1")" "$homes/$2"; } # DIR HOME: home is as it was
+new_home() { [[ $("$BLKID" -p -o value -s TYPE -s LABEL "$(home_of "$1")") == $'home\next4' ]]; }
+encrypted_as() { # DIR KIND: its containers, and no secret where macOS can read it
+  local mac=$1 name lost=
+  case $2 in damaged) lost=var-B ;; damaged-*) lost=${2#damaged-} ;; esac
+  for name in var-A var-B home; do
+    if [[ $2 == first* || $lost == "$name" ]]; then
+      grep -qx '1 secret' "$mac/dev/$name/luks" && grep -Eqx "2 ([A-Z2-9]{4}-){5}[A-Z2-9]{4}" "$mac/dev/$name/luks" || return 1
+      [[ $(wc -l < "$mac/dev/$name/luks") == 3 ]] || return 1
+      [[ $2 == first* ]] || grep -qx "2 $recovery" "$mac/dev/$name/luks" || return 1
+    else
+      cmp -s "$mac/dev/$name/luks" "$work/before-encrypted/dev/$name/luks" || return 1
+    fi
+  done
+  [[ $(grep -v ' = VoidSymbol$' "$mac/dev/var-A/inside/lib/steamos-aurora/unlock.keymap") == $'# layout: Test\nkeycode 16 = q' ]] || return 1
+  grep -rqF -e secret -e "$recovery" -e "$(sed -n 's/^2 //p' "$mac/dev/home/luks")" "$mac"/{output,dev/{esp,efi-A,rootfs-A}}
+  [[ $? == 1 ]]
+}
+# DIR KIND [HOME]: a finished install, with recovery, and home new after a
+# first install, else what it held. KIND is new_mac's, or damaged-PARTITION.
+complete() {
   local mac=$1 esp=$1/dev/esp
-  [[ $(starts "$mac") == SteamOS && -e $esp/aurora/recovery && ! -e $esp/EFI/BOOT/BOOTAA64.EFI.new ]] || return 1
+  [[ $(starts "$mac") == SteamOS && -f $esp/aurora/steamos-installed && ! -e $esp/EFI/BOOT/BOOTAA64.EFI.new ]] || return 1
+  diff -r "$installer" "$esp/aurora/recovery/" || return 1
   is "$esp/aurora/firstboot.efi" "Aurora's GRUB" || return 1
   is "$esp/SteamOS/conf/A.conf" "--image A set-mode reboot" || return 1
   is "$mac/dev/rootfs-A/system" "new SteamOS" || return 1
   is "$mac/dev/efi-A/grub.cfg" "slot A" || return 1
-  case $2 in installed) holds "$mac" home ;; first) new_home "$mac" ;; *) holds "$mac" "$2" ;; esac
+  case $2 in first*) new_home "$mac" ;; *) holds "$mac" "${3:-home}" ;; esac || return 1
+  [[ $2 != *encrypted && $2 != damaged* ]] || encrypted_as "$mac" "$2"
 }
 finishes() { complete "$@" && [[ $(tail -n 1 "$1/steps") == reboot ]]; }
-unchanged() { # DIR: as new_mac left it
-  [[ $(starts "$1") == SteamOS && $(esp_state "$1") == "$before_esp" && $(system_state "$1") == "$before_system" ]]
+unchanged() { # DIR [KIND]: as new_mac left a KIND, or as it was at noted
+  local before=${2:-$1}
+  [[ $(starts "$1") == SteamOS && $(esp_state "$1") == "${before_esp[$before]}" && $(system_state "$1") == "${before_system[$before]}" ]]
 }
-resumes() { # DIR KIND: the next start finishes the install and asks nothing
+noted() { before_esp[$1]=$(esp_state "$1") before_system[$1]=$(system_state "$1"); } # DIR
+resumes() { # DIR KIND [HOME]: the next start finishes the install and asks nothing
   [[ $(starts "$1") == installer ]] || return 1
   run "$1"
-  ! asked "$1" && finishes "$1" "$2"
+  ! asked "$1" && finishes "$@"
 }
 
-new_mac "$work/before" installed
-before_esp=$(esp_state "$work/before")
-before_system=$(system_state "$work/before")
+declare -A before_esp before_system
+for kind in installed encrypted damaged; do
+  new_mac "$work/before-$kind" $kind
+  before_esp[$kind]=$(esp_state "$work/before-$kind")
+  before_system[$kind]=$(system_state "$work/before-$kind")
+done
 
 left_alone() { # ANSWER
   local mac=$work/mac-$1
   new_mac "$mac" installed
   run "$mac" ANSWER="$1"
-  check "asked, and left alone ($1): nothing changed" unchanged "$mac"
+  check "asked, and left alone ($1): nothing changed" unchanged "$mac" installed
   check "  and restarts into SteamOS" grep -qx reboot "$mac/steps"
 }
-again() {
-  local mac=$work/mac-again
-  new_mac "$mac" installed
+again() { # KIND
+  local mac=$work/mac-again-$1
+  new_mac "$mac" "$1"
   run "$mac"
-  check "not stopped: SteamOS installed again" finishes "$mac" installed
+  check "$1, not stopped: SteamOS installed again" finishes "$mac" "$1"
   check "  after a question" asked "$mac"
 }
+# What is typed as the disk password of an encrypted SteamOS.
+typed() { # NAME TYPED [NOTE]: NOTE is what the report ends with
+  local mac=$work/mac-typed-${1//[^a-zA-Z]/-}
+  new_mac "$mac" encrypted
+  run "$mac" TYPED="$2"
+  if [[ $2 == *STOP ]]; then
+    check "$1, then Stop: nothing changed" unchanged "$mac" encrypted
+    check "  and was there" stopped "$mac" password error "is unchanged, and restarting starts it"
+    check "  before the network" is_not_in "$mac/steps" network
+  else
+    check "$1: SteamOS installed again" finishes "$mac" encrypted
+    [[ -z ${3:-} ]] || check "  and the report ends with how to get a password that works" ends "$mac" "$3"
+  fi
+}
+ends() { # DIR NOTE
+  grep -B 2 '^RESULT: SteamOS installed' "$1/dev/esp/aurora/steamos-firstboot-report.txt" | grep -q "disk password: $2.*sudo steamos-aurora-disk-password"
+}
+# An encrypted SteamOS with a partition that lost its header, or its key slots.
+damaged() { # PARTITION NAME TYPED [lose_slots]
+  local mac=$work/mac-damaged-$1-${2//[^a-zA-Z]/-}
+  new_mac "$mac" encrypted
+  "${4:-lose_header}" "$mac" "$1"
+  noted "$mac"
+  run "$mac" TYPED="$3"
+  if [[ $1 == home || $3 == *STOP ]]; then
+    check "damaged $1, $2: nothing changed" unchanged "$mac"
+    check "  and says that restarting starts it" grep -q "is unchanged, and restarting starts it" "$mac/output"
+    check "  before the network" is_not_in "$mac/steps" network
+  else
+    check "damaged $1, $2: made new, with home kept" finishes "$mac" "damaged-$1"
+    check "  after a question for each secret, before the network" \
+      [ "$(grep -x -e password -e network "$mac/steps" | xargs)" = "$(sed 's/[^ ]*/password/g' <<< "$3") network" ]
+  fi
+}
+# A partition cryptsetup can't read, because it is busy or gone, is not damaged:
+# installing again stops, also when that begins after the questions.
+unreadable() { # PARTITION STATUS STEP: from STEP on
+  local mac=$work/mac-unreadable-$1-$2-$3
+  new_mac "$mac" encrypted
+  run "$mac" UNREAD="$1 $2 $3"
+  check "$1 can't be read from $3 on (status $2): nothing changed" unchanged "$mac" encrypted
+  check "  and says so" grep -q "can't be read (cryptsetup's status $2)" "$mac/output"
+}
+is_not_in() { ! grep -qx "$2" "$1"; }
 stopped() { # DIR STEP HOW MESSAGE: it got there, and after an error says what a restart does
   grep -qx "$2" "$1/steps" || return 1
   [[ $3 == off ]] || grep -q "$4" "$1/output"
 }
-before_write() { # STEP HOW
-  local mac=$work/mac-$1-$2 message="is unchanged, and restarting starts it"
+before_write() { # KIND STEP HOW
+  local kind=$1 mac=$work/mac-$1-$2-$3 message="is unchanged, and restarting starts it"
+  shift
   case $1 in menu | confirm) message="RESULT: SteamOS left as it is" ;; esac
-  new_mac "$mac" installed
+  new_mac "$mac" "$kind"
   run "$mac" STOP="$1" HOW="$2"
-  check "stopped at $1 ($2): nothing changed" unchanged "$mac"
+  check "$kind, stopped at $1 ($2): nothing changed" unchanged "$mac" "$kind"
   check "  and was there" stopped "$mac" "$1" "$2" "$message"
 }
-after_write() { # STEP HOW
-  local mac=$work/mac-$1-$2
-  new_mac "$mac" installed
+after_write() { # KIND STEP HOW
+  local kind=$1 mac=$work/mac-$1-$2-$3
+  shift
+  new_mac "$mac" "$kind"
   run "$mac" STOP="$1" HOW="$2"
-  check "stopped at $1 ($2), after the first write" stopped "$mac" "$1" "$2" "starting this Mac again resumes it"
-  check "  and the next start finishes it, without a question" resumes "$mac" installed
+  check "$kind, stopped at $1 ($2), after the first write" stopped "$mac" "$1" "$2" "starting this Mac again resumes it"
+  check "  and the next start finishes it, without a question" resumes "$mac" "$kind"
 }
-# Homes that do not look like the one this installer makes.
+# Homes that are not as this installer made them.
 unread="home cannot be read"
-keeps() { # HOME: installing again keeps it, at once and when it resumes
-  local mac=$work/mac-keeps-$1
-  new_mac "$mac" installed
-  cp "$homes/$1" "$mac/dev/home/filesystem"
-  run "$mac"
-  check "home ($1), installed again: kept" finishes "$mac" "$1"
-  switched "$mac-resumed" "$1"
-  check "home ($1), resumed: kept" resumes "$mac-resumed" "$1"
+change_home() { # DIR HOW: HOMES/HOW is what it holds, or it no longer opens
+  case $2 in
+    encrypt=0) echo encrypt=0 > "$1/dev/esp/omarchy/install.conf" ;;
+    "no header") lose_header "$1" home ;;
+    "no header, encrypt=0") change_home "$1" "no header"; change_home "$1" encrypt=0 ;;
+    *) cp "$homes/$2" "$(home_of "$1")" ;;
+  esac
 }
-refuses() { # HOME: installing again stops before anything changes
-  local mac=$work/mac-refuses-$1 before_system
-  new_mac "$mac" installed
-  cp "$homes/$1" "$mac/dev/home/filesystem"
-  before_system=$(system_state "$mac")
+keeps() { # KIND HOME: installing again keeps it, at once and when it resumes
+  local mac=$work/mac-keeps-$1-$2
+  new_mac "$mac" "$1"
+  change_home "$mac" "$2"
   run "$mac"
-  check "home ($1), installed again: nothing changed" unchanged "$mac"
-  check "  and says why" grep -q "$unread. Nothing was changed: installing again would have erased it" "$mac/output"
+  check "$1, home ($2), installed again: kept" finishes "$mac" "$1" "$2"
+  switched "$mac-resumed" "$1"
+  change_home "$mac-resumed" "$2"
+  check "$1, home ($2), resumed: kept" resumes "$mac-resumed" "$1" "$2"
+}
+refuses() { # KIND HOW WHY: installing again stops before anything changes
+  local mac=$work/mac-refuses-$1-${2//[^a-z0]/-} why=$3 home
+  local fresh=". Nothing was changed: installing again would have erased it" resumed=". It was left as it is"
+  # That one is disk-password's, which stops both.
+  [[ $why == home* ]] || fresh="; it stays as it is" resumed="; it stays as it is"
+  new_mac "$mac" "$1"
+  change_home "$mac" "$2"
+  noted "$mac"
+  run "$mac"
+  check "$1, home ($2), installed again: nothing changed" unchanged "$mac"
+  check "  and says why" grep -q "$why$fresh" "$mac/output"
   check "  and what a restart does" grep -q "is unchanged, and restarting starts it" "$mac/output"
   switched "$mac-resumed" "$1"
+  cp -a "$mac-resumed/dev" "$mac-resumed/dev-repaired"
+  change_home "$mac-resumed" "$2"
+  home=$(state "$mac-resumed/dev/home")
   run "$mac-resumed"
-  check "home ($1), resumed: not touched" holds "$mac-resumed" "$1"
-  check "  and says why" grep -q "$unread. It was left as it is" "$mac-resumed/output"
-  # Repaired, the install goes on.
-  cp "$homes/games" "$mac-resumed/dev/home/filesystem"
-  check "  and goes on once it can be read" resumes "$mac-resumed" games
+  check "$1, home ($2), resumed: not touched" [ "$(state "$mac-resumed/dev/home")" = "$home" ]
+  check "  and says why" grep -q "$why$resumed" "$mac-resumed/output"
+  rm -r -- "${mac:?}-resumed/dev"
+  mv "$mac-resumed/dev-repaired" "$mac-resumed/dev"
+  check "  and goes on once that is repaired" resumes "$mac-resumed" "$1"
 }
-switched() { # DIR HOME: a reinstall cut off after the switch, and its home then
-  new_mac "$1" installed
+switched() { # DIR KIND: a reinstall cut off after the switch
+  new_mac "$1" "$2"
   run "$1" STOP=extract HOW=off
   [[ $(starts "$1") == installer ]] || echo "FAIL  not after the switch"
-  cp "$homes/$2" "$1/dev/home/filesystem"
 }
-formats() { # HOME: a first install does, whatever was on the disk before
-  local mac=$work/mac-formats-$1
-  new_mac "$mac" first
-  cp "$homes/$1" "$mac/dev/home/filesystem"
+formats() { # KIND HOME: a first install does, whatever was on the disk before
+  local mac=$work/mac-formats-$1-$2
+  new_mac "$mac" "$1"
+  cp "$homes/$2" "$mac/dev/home/filesystem"
   run "$mac"
-  check "first install over an old header ($1): complete, with a new home" finishes "$mac" first
+  check "$1 install over an old header ($2): complete, with a new home" finishes "$mac" "$1"
+}
+closed() { # NAME TYPED: a resumed install that is not given the password
+  local mac=$work/mac-closed-${1//[^a-zA-Z]/-} home
+  switched "$mac" encrypted
+  home=$(state "$mac/dev/home")
+  run "$mac" TYPED="$2"
+  check "resumed with $1: home not touched" [ "$(state "$mac/dev/home")" = "$home" ]
+  check "  and the next start finishes it" resumes "$mac" encrypted
+}
+lost_conf() { # KIND: installed before, whether or not its boot configuration is there
+  local mac=$work/mac-lost-conf-$1
+  new_mac "$mac" "$1"
+  rm -- "$mac/dev/esp/SteamOS/conf/A.conf"
+  run "$mac"
+  check "$1, without its boot configuration: installed again, home kept" finishes "$mac" "$1"
 }
 power_cut() { # KIND SNAPSHOT: start the Mac with the disk a power cut left
   local mac=$2.mac what
@@ -339,10 +552,10 @@ power_cut() { # KIND SNAPSHOT: start the Mac with the disk a power cut left
   if [[ $(starts "$mac") != SteamOS ]]; then
     what="$(starts "$mac") starts and finishes the install, without a question"
     check "$1, power cut: the $what" resumes "$mac" "$1"
-  elif [[ $1 == installed && $(system_state "$mac") == "$before_system" ]]; then
+  elif [[ $1 != first* && $(system_state "$mac") == "${before_system[$1]}" ]]; then
     # A cut while the switch was being copied leaves the unused copy.
     rm -f -- "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI.new"
-    check "$1, power cut: SteamOS starts, nothing changed" unchanged "$mac"
+    check "$1, power cut: SteamOS starts, nothing changed" unchanged "$mac" "$1"
   else
     check "$1, power cut: the new SteamOS starts, complete" complete "$mac" "$1"
   fi
@@ -353,6 +566,7 @@ record() { # KIND: one whole install, with the disk before each command
   mkdir "$cuts"
   run "$mac" BASH_ENV="$work/cuts.sh" CUTS="$cuts"
   check "$1: complete, $(stat -c %s "$cuts/commands") commands" finishes "$mac" "$1"
+  [[ $1 != first* ]] || check "  without a question" not asked "$mac"
 }
 
 # Each on its own Mac, several at a time; their results in order.
@@ -362,27 +576,71 @@ start() {
   while (( $(jobs -rp | wc -l) >= $(nproc) )); do wait -n || :; done
   "$@" > "$work/$(printf 'result-%04d' $number)" 2>&1 &
 }
-start record installed
-start record first
-for kind in home games; do start keeps $kind; done
-for kind in damaged nothing luks; do start refuses $kind; done
-for kind in games damaged nothing luks; do start formats $kind; done
+kinds="installed first encrypted first-encrypted damaged"
+for kind in $kinds; do start record $kind; done
+for kind in installed encrypted; do
+  for home in home games; do start keeps $kind $home; done
+  for home in damaged nothing; do start refuses $kind $home "$unread"; done
+  start lost_conf $kind
+done
+start refuses installed luks "$unread"
+start refuses encrypted encrypt=0 "home is encrypted, and omarchy/install.conf says encrypt=0"
+start refuses encrypted "no header" "the home of the SteamOS on this Mac, has no LUKS header"
+start refuses encrypted "no header, encrypt=0" "$unread"
+for home in games damaged nothing luks; do start formats first $home; done
+for home in games luks; do start formats first-encrypted $home; done
+start closed "a wrong password" "wrong STOP"
+start closed "no password" STOP
 start left_alone restart
 start left_alone back
-start again
+start again installed
+start again encrypted
+for part in var-A var-B; do
+  start damaged $part "the password, then the recovery key" "secret $recovery"
+  start damaged $part "the recovery key, then the password" "$recovery secret"
+  start damaged $part "only the password, then Stop" "secret secret STOP"
+  start damaged $part "key slots, the recovery key, then the password" "$recovery secret" lose_slots
+  start damaged $part "key slots, the password, the recovery key, then the password" "secret $recovery secret" lose_slots
+  start damaged $part "key slots, only the password, then Stop" "secret STOP" lose_slots
+done
+for status in 4 5; do
+  for part in var-A var-B home; do start unreadable $part $status keyboard; done
+  for part in var-A var-B; do start unreadable $part $status network; done
+done
+start damaged home "key slots, both secrets, then Stop" "secret $recovery STOP" lose_slots
+start damaged home "the password" secret
+start typed "a wrong password" "wrong STOP"
+start typed "no password" "STOP"
+for only in var-A var-B home; do start typed "a password that opens only $only" "only-$only STOP"; done
+start typed "a wrong password, then the right one" "wrong secret"
+start typed "the recovery key in lower case, without dashes" "abcdefghjklmnpqrstuvwxyz" "You typed the recovery key"
+start typed "a password that opens only home, then the recovery key" "only-home $recovery" "SteamOS's slot A and slot B won't take"
+before="menu confirm keyboard network download split signature unpack build size partitions room esp-copy"
+after="extract mkfs mac-settings slot-setup bootconf"
+containers="open-var-A open-var-B open-home"
+new_container="luks-format luks-key open-var-B"
 for how in error off; do
-  for step in menu confirm keyboard network download split signature unpack build size partitions room esp-copy; do
-    start before_write $step $how
+  for step in $before; do start before_write installed $step $how; done
+  for step in $before keymap password $containers; do start before_write encrypted $step $how; done
+  for step in partitions esp-copy password open-var-A open-home; do start before_write damaged $step $how; done
+  for step in $after; do
+    start after_write installed $step $how
+    start after_write encrypted $step $how
+    start after_write first-encrypted $step $how
+    start after_write damaged $step $how
   done
-  for step in extract mkfs mac-settings slot-setup bootconf; do start after_write $step $how; done
+  for step in luks-format luks-key $containers; do start after_write first-encrypted $step $how; done
+  for step in $new_container; do start after_write damaged $step $how; done
 done
 wait
-for kind in installed first; do
+for kind in $kinds; do
   for snapshot in "$work/cuts-$kind"/*/; do start power_cut $kind "${snapshot%/}"; done
 done
 wait
 cat "$work"/result-* | tee "$work/results"
-expected=$(( 2 + 2 * 2 + 3 * 6 + 4 + 2 * 3 + 2 * 2 * 18 + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
+stops=$(( 13 + 18 + 5 + 5 * 4 + 5 + 3 ))
+home_checks=$(( 2 * (2 * 2 + 2 * 6 + 1) + 4 * 6 + 6 + 2 * 2 ))
+expected=$(( 5 + 2 + home_checks + 2 * 4 + 3 * 5 + 1 + 2 * 2 + 2 * 2 * (2 * 2 + 3) + 2 * 3 + 2 * 2 * 5 + 2 * 2 * stops + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
 passed=$(grep -c '^ok ' "$work/results" || :)
 (( passed == expected && $(wc -l < "$work/results") == expected )) \
   || { echo "test-reinstall: $passed of $expected checks passed" >&2; exit 1; }

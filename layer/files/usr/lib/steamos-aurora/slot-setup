@@ -59,6 +59,14 @@ kernels=("$ext"/usr/lib/modules/*/vmlinuz)
 (( ${#kernels[@]} == 1 )) || fail "the layer must carry exactly one kernel"
 kver=$(basename "$(dirname "${kernels[0]}")")
 
+# An encrypted slot asks for the disk password in its initramfs, typed with the
+# keys it was chosen with. Any other slot's initramfs has none of that.
+unlock=
+if [[ $(lsblk -dnro TYPE "$(findmnt -nro SOURCE -T "$var")") == crypt ]]; then
+  unlock=steamos-aurora-unlock
+  [[ -s $var/lib/steamos-aurora/unlock.keymap ]] || fail "no $var/lib/steamos-aurora/unlock.keymap to type the disk password with"
+fi
+
 # The slot as it boots: SteamOS with the extension over /usr. Its own
 # mkinitcpio, systemd and GRUB build the boot files, in a private mount
 # namespace: its mounts end with it, so the work directory below holds none
@@ -73,9 +81,10 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$work/root" "$work/out"
-unshare --mount --propagation private /bin/bash -euo pipefail -s -- "$work" "$rootfs" "$ext" "$kver" <<'BUILD' \
+[[ -z $unlock ]] || cp "$var/lib/steamos-aurora/unlock.keymap" "$work/out/unlock.keymap"
+unshare --mount --propagation private /bin/bash -euo pipefail -s -- "$work" "$rootfs" "$ext" "$kver" "$unlock" <<'BUILD' \
   || { tail -n 30 "$work/build.log" >&2; fail "building the slot's boot files failed"; }
-work=$1 rootfs=$2 ext=$3 kver=$4
+work=$1 rootfs=$2 ext=$3 kver=$4 unlock=$5
 exec > "$work/build.log" 2>&1
 mount --bind -o ro "$rootfs" "$work/root"
 # The slot's own /usr, from the bind: on the booted slot "$rootfs/usr" is the
@@ -87,7 +96,14 @@ mount --rbind /sys "$work/root/sys"
 mount -t tmpfs tmpfs "$work/root/run"
 mount --bind "$work/out" "$work/root/tmp"
 in_slot() { chroot "$work/root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 "$@"; }
-in_slot mkinitcpio -k "$kver" -c /usr/lib/steamos-aurora/mkinitcpio.conf -g /tmp/initramfs.img
+# The slot's own loadkeys loads the keymap when it starts, and refuses all of it
+# for one name it does not know. With --bkeymap this needs no console; a binary
+# keymap on standard output is not for the log.
+if [[ -n $unlock ]] && ! in_slot loadkeys --parse --bkeymap --unicode /tmp/unlock.keymap > /dev/null; then
+  echo "SteamOS's loadkeys refuses the keyboard layout the disk password is typed with (unlock.keymap)"
+  exit 1
+fi
+in_slot mkinitcpio -k "$kver" -c /usr/lib/steamos-aurora/mkinitcpio.conf -g /tmp/initramfs.img ${unlock:+-A "$unlock"}
 in_slot lsinitcpio /tmp/initramfs.img > "$work/initramfs.txt"
 # SteamOS keeps GRUB's own tools in /usr/lib/grub.
 in_slot /usr/lib/grub/grub-mkimage -O arm64-efi -p /EFI/steamos -o /tmp/grubaa64.efi \
@@ -98,6 +114,13 @@ for unit in steamos-partsets.service steamos-aurora-sysext.service steamos-auror
   aurora-vendor-firmware.service; do
   grep -qx "usr/lib/systemd/system/$unit" "$work/initramfs.txt" || fail "the initramfs lacks $unit"
 done
+if [[ -n $unlock ]]; then
+  for file in lib/systemd/system/steamos-aurora-unlock.service lib/systemd/system/systemd-ask-password-console.path \
+    lib/steamos-aurora/unlock.keymap bin/cryptsetup; do
+    grep -qx "usr/$file" "$work/initramfs.txt" || fail "the encrypted slot's initramfs lacks $file"
+  done
+  grep -q '/dm-crypt\.ko' "$work/initramfs.txt" || fail "the encrypted slot's initramfs lacks dm-crypt"
+fi
 
 # Aurora's kernel arguments, from the same GRUB snippets Aurora's other
 # systems use, then SteamOS's: root from this slot's partition set.
