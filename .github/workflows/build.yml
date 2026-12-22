@@ -40,6 +40,11 @@ jobs:
           git grep -lE '^#!/usr/bin/(env )?python3' | while read -r script; do
             python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$script"
           done
+      - name: The search for SteamOS's files
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q cpio e2fsprogs squashfs-tools zstd > /dev/null
+          python3 -m unittest discover -s tests
       - name: Steam's default compatibility tool
         run: tools/test-steam-compat-default
       - name: Every step of a reinstall, and the slots' GRUB
@@ -81,6 +86,12 @@ jobs:
           sudo mkdir "$WORK/rootfs"
           sudo mount -t btrfs -o ro,loop "$WORK/steamos/rootfs.img" "$WORK/rootfs"
           df -h "$WORK"
+      # What leaves this runner is compared with SteamOS by content. The other
+      # jobs have only this list, not SteamOS.
+      - name: List SteamOS's files by SHA-256
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
+            tools/check-steamos-files list /work/rootfs /work/steamos /work/steamos-files
       # The compiled packages depend only on these files. When one of them
       # changes, or a build failed, ccache still has the objects compiled
       # before. A main or release build uses neither.
@@ -128,6 +139,10 @@ jobs:
         with:
           path: /home/runner/steamos-aurora/ccache
           key: layer-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Look for SteamOS's files in the compiled packages
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work:ro" -w /src builder \
+            tools/check-steamos-files stage /work/steamos-files /work/build/stage
       - name: Keep the compiled packages for the next push
         if: steps.stage.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -144,11 +159,20 @@ jobs:
               openssl pkeyutl -verify -pubin -inkey /work/layer/layer-key.pub -rawin \
                 -in /work/layer/layer.json -sigfile /work/layer/layer.json.sig'
           { echo '### Layer'; echo; echo 'Signed with a throwaway key.'; echo '```'; cat "$WORK/layer/layer.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Look for SteamOS's files in the layer
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work:ro" -w /src builder \
+            tools/check-steamos-files layer /work/steamos-files /work/layer
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: layer
           path: /home/runner/steamos-aurora/layer
           compression-level: 0
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: steamos-files
+          path: /home/runner/steamos-aurora/steamos-files
           retention-days: 14
       - name: Collect the build logs
         if: always()
@@ -184,6 +208,10 @@ jobs:
         with:
           name: layer
           path: /home/runner/steamos-aurora/layer
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: steamos-files
+          path: /home/runner/steamos-aurora
       - name: Build the builder container
         run: .github/scripts/builder builder
       - name: Build the first-boot image
@@ -194,12 +222,12 @@ jobs:
           df -h "$WORK"
       - name: Check the image
         run: |
-          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder tools/check-image /work/image/bundle
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder tools/check-image /work/image/bundle /work/steamos-files /work/image/package-files
           sudo chown -R "$(id -u):$(id -g)" "$WORK/image/bundle"
       - name: Assemble and check the installer payload
         run: |
           tools/assemble-payload installer "$WORK/image/bundle" "$WORK/payload"
-          tools/check-payload "$WORK/payload" "$WORK/image/bundle" installer
+          tools/check-payload "$WORK/payload" "$WORK/image/bundle" installer "$WORK/steamos-files"
           tar -C "$WORK/image" --sparse -cf - bundle | zstd -T0 -q -o "$WORK/image.tar.zst"
           { echo '### First-boot image'; echo '```'; cat "$WORK/image/bundle/image.json"; ls -l "$WORK/payload" "$WORK/image.tar.zst"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -1,0 +1,20 @@
+# Files the layer has in common with SteamOS, byte for byte: its path in the
+# layer, its path in SteamOS and where else it is from, the paths as shell
+# patterns. tools/check-steamos-files refuses every other file of SteamOS's.
+# A line allows only the files SteamOS has below its second path, so nothing
+# else of SteamOS's passes under the first.
+
+usr/share/alsa/ucm2/*  usr/share/alsa/ucm2/*  alsa-ucm-conf, of which SteamOS has an older release (extra/alsa-ucm-conf in layer/packages)
+usr/share/alsa/alsa.conf  usr/share/alsa/alsa.conf  alsa-lib, which tools/build-layer builds from its release
+usr/share/alsa/ctl/default.conf  usr/share/alsa/ctl/default.conf  alsa-lib, which tools/build-layer builds from its release
+usr/share/alsa/pcm/*.conf  usr/share/alsa/pcm/*.conf  alsa-lib, which tools/build-layer builds from its release
+usr/share/glvnd/egl_vendor.d/50_mesa.json  usr/share/glvnd/egl_vendor.d/50_mesa.json  Mesa, which tools/build-layer builds from its source
+usr/share/guestos/fex-mesa/usr/share/glvnd/egl_vendor.d/50_mesa.json  usr/share/guestos/fex-mesa/usr/share/glvnd/egl_vendor.d/50_mesa.json  Mesa for x86, which tools/build-layer builds from its source
+usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json  usr/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.aarch64.json  gamescope, which tools/build-layer builds from its public source
+
+# Only in the compiled packages, which a pull request's cache keeps; the layer
+# leaves headers out.
+usr/include/EGL/egl*ext*.h  usr/include/EGL/egl*ext*.h  Mesa, which tools/build-layer builds from its source
+usr/include/GL/internal/dri_interface.h  usr/include/GL/internal/dri_interface.h  Mesa, which tools/build-layer builds from its source
+usr/include/gbm*.h  usr/include/gbm*.h  Mesa, which tools/build-layer builds from its source
+usr/share/licenses/lsp-plugins-lv2/COPYING  usr/share/*/COPYING  the GNU GPL's text, from lsp-plugins' source

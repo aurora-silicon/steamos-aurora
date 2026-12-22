@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Look for SteamOS's files in what leaves the machine that built it, by
+content, whatever they are called there. A changed or compressed copy of a file
+is another file to this check.
+
+usage: check-steamos-files list ROOTFS FETCHED LIST
+       check-steamos-files layer LIST LAYER_DIR
+       check-steamos-files stage LIST STAGE_DIR
+       check-steamos-files packages CACHE DATABASES PACKAGES
+       check-steamos-files image LIST BUNDLE PACKAGES
+  ROOTFS     the mounted root filesystem of a SteamOS release
+  FETCHED    tools/fetch-steamos's output, which ROOTFS is in
+  LIST       the SHA-256 of every file in it, which the other commands read
+  LAYER_DIR  tools/assemble-layer's output
+  STAGE_DIR  the packages tools/build-layer built (OUT/stage)
+  CACHE      the packages pacman fetched for the image, and checked
+  DATABASES  pacman's databases with their signatures
+  PACKAGES   the SHA-256 of every file in them, with the key that signed the
+             package, which "image" reads
+  BUNDLE     tools/build-image's bundle
+
+tools/check-payload does the same for the installer payload. "list" needs root,
+to read every file.
+"""
+import base64
+import gzip
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+repo = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(repo / 'lib'))
+import steamos_files  # noqa: E402
+from steamos_files import Shared, Steamos, archive, check, tree  # noqa: E402
+
+
+def fail(message):
+    sys.exit(f'check-steamos-files: {message}')
+
+
+def layer(directory):
+    """Every file in the layer's archive, and what lies beside it."""
+    archives = sorted(Path(directory).glob('*.tar.zst'))
+    if len(archives) != 1:
+        fail(f'{directory} has {len(archives)} archives of a layer')
+    yield from tree(directory, 'upload/')
+    yield from archive(archives[0])
+
+
+def stage(directory):
+    """Every file of the compiled packages, under its path in the layer."""
+    for path, sha in tree(directory):
+        yield path.split('/', 1)[-1], sha
+
+
+def ext4(image, out):
+    """The files of an ext4 image. debugfs reports what it cannot read, but ends with 0."""
+    out.mkdir()
+    messages = subprocess.run(['debugfs', '-R', f'rdump / {out}', image], check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout.splitlines()
+    problems = [line for line in messages if not line.startswith('debugfs ') and 'changing ownership' not in line]
+    if problems:
+        fail(f'{image}: {problems[0]}')
+    return out
+
+
+def initramfs(path):
+    """The files of an initramfs: cpio archives one after the other, the last
+    ones packed with zstd."""
+    data, position, archives = path.read_bytes(), 0, 0
+    while position < len(data):
+        if data[position] == 0:
+            position += 1
+            continue
+        if data[position:position + 4] == b'\x28\xb5\x2f\xfd':
+            data, position = subprocess.run(['zstd', '-dcq'], input=data[position:], check=True,
+                                            stdout=subprocess.PIPE).stdout, 0
+            continue
+        archives += 1
+        while True:
+            header = data[position:position + 110]
+            if header[:6] not in (b'070701', b'070702'):
+                fail(f'{path.name}: neither cpio nor zstd at byte {position}')
+            mode, size, length = (int(header[6 + 8 * field:14 + 8 * field], 16) for field in (1, 6, 11))
+            name = data[position + 110:position + 110 + length - 1].decode(errors='surrogateescape')
+            start = position + (110 + length + 3 & ~3)
+            position = start + (size + 3 & ~3)
+            if name == 'TRAILER!!!':
+                break
+            if mode & 0o170000 == 0o100000:
+                yield f'{path.name}/{name}', steamos_files.hashlib.sha256(data[start:start + size]).hexdigest()
+    if not archives:
+        fail(f'{path.name} is empty')
+
+
+def signatures(databases):
+    """{file name of a package: its signature} from pacman's databases."""
+    found = {}
+    for path in sorted(Path(databases).glob('*.db')):
+        with tarfile.open(path) as database:
+            for member in database:
+                if member.name.endswith('/desc'):
+                    lines = database.extractfile(member).read().decode().split('\n')
+                    if '%PGPSIG%' in lines:
+                        name, signature = (lines[lines.index(field) + 1] for field in ('%FILENAME%', '%PGPSIG%'))
+                        found[name] = base64.b64decode(signature)
+    return found
+
+
+def write_packages(cache, databases, output):
+    """The SHA-256 of every file in the packages pacman installed, from the
+    archives it fetched, with the one of keys/pacman that signed each."""
+    archives = sorted(path for path in Path(cache).glob('*.pkg.tar.*') if path.suffix != '.sig')
+    if not archives:
+        fail(f'{cache} has no packages')
+    known, keys, lines = signatures(databases), sorted((repo / 'keys/pacman').glob('*.gpg')), []
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        for key in keys:
+            subprocess.run(['gpg', '--batch', '--no-options', '--homedir', work, '--output', work / key.stem,
+                            '--dearmor', key], check=True, stderr=subprocess.DEVNULL)
+        for path in archives:
+            # pacman fetches a signature that is not in the database.
+            signature, beside = work / 'signature', path.with_name(f'{path.name}.sig')
+            signature.write_bytes(beside.read_bytes() if beside.exists() else known.get(path.name, b''))
+            for key in keys:
+                if subprocess.run(['gpgv', '--homedir', work, '--keyring', work / key.stem, signature, path],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                    break
+            else:
+                fail(f'{path.name}: no key in keys/pacman signed it')
+            subprocess.run(['tar', '-xf', path, '-C', work, '--occurrence=1', '.PKGINFO', '.MTREE'], check=True)
+            name = re.search(r'^pkgname = (\S+)$', (work / '.PKGINFO').read_text(), re.MULTILINE).group(1)
+            for sha in re.findall(rb' sha256digest=([0-9a-f]{64})', gzip.decompress((work / '.MTREE').read_bytes())):
+                lines.append(f'{sha.decode()} {key.stem} {name}\n')
+    Path(output).write_text(''.join(lines))
+    return len(archives)
+
+
+def packaged(listed, allowed):
+    """{sha256: (why it is no secret of SteamOS's, package)} from
+    write_packages' list. Arch Linux ARM builds its packages from public
+    sources; the others are named in image/shared-files."""
+    files, lines = {}, Path(listed).read_text().splitlines()
+    if not lines:
+        fail(f'{listed} lists no package')
+    for line in lines:
+        sha, signer, package = line.split(' ')
+        if signer == 'archlinuxarm':
+            files.setdefault(sha, ('packages Arch Linux ARM signed', package))
+        elif package in allowed:
+            files.setdefault(sha, (f'package {package}: {allowed[package]}', package))
+    return files
+
+
+def check_image(steamos, bundle, listed_packages):
+    shared, layer_shared = Shared(repo / 'image/shared-files'), Shared(repo / 'layer/shared-files')
+    with tempfile.TemporaryDirectory(dir=bundle.parent) as work:
+        work = Path(work)
+        boot, root = (ext4(bundle / f'{name}.img', work / name) for name in ('boot', 'root'))
+        subprocess.run(['unsquashfs', '-q', '-n', '-no-xattrs', '-d', work / 'system', boot / 'steamos/system.sqfs'],
+                       check=True, stdout=subprocess.DEVNULL)
+        # Root's files have modes that keep other accounts out, also as copies.
+        subprocess.run(['chmod', '-R', 'u+rwX', work / 'system'], check=True)
+        packages = packaged(listed_packages, shared.packages)
+        check('the first-boot system', tree(work / 'system'), steamos, shared, packages)
+        images = sorted(boot.glob('initramfs-*.img'))
+        if not images:
+            fail('Boot has no initramfs')
+        for image in images:
+            check(image.name, initramfs(image), steamos, shared, packages)
+        check('Boot', tree(boot, 'boot/'), steamos, shared, packages)
+        check('Root', tree(root, 'root/'), steamos, shared)
+        check("the image's layer", layer(boot / 'steamos/layer'), steamos, layer_shared)
+        check('the bundle', tree(bundle, 'bundle/'), steamos, shared)
+
+
+def main():
+    match sys.argv[1:]:
+        case ['list', rootfs, fetched, output]:
+            print(f'{output}: {steamos_files.write_list(rootfs, fetched, output)} files of SteamOS')
+        case ['layer', listed, directory]:
+            check('the layer', layer(directory), Steamos(listed), Shared(repo / 'layer/shared-files'))
+        case ['stage', listed, directory]:
+            check('the compiled packages', stage(directory), Steamos(listed), Shared(repo / 'layer/shared-files'))
+        case ['packages', cache, databases, output]:
+            print(f'{output}: {write_packages(cache, databases, output)} packages')
+        case ['image', listed, bundle, packages]:
+            check_image(Steamos(listed), Path(bundle).resolve(), packages)
+        case _:
+            sys.exit(__doc__)
+
+
+main()

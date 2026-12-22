@@ -1,0 +1,17 @@
+# Files the first-boot image has in common with SteamOS, byte for byte, in the
+# format of layer/shared-files. SteamOS is made from Arch Linux's packages, and
+# so is the first-boot system: a file of a package that Arch Linux ARM signed
+# needs no line here. Another package's does: "package NAME WHY".
+
+package alsa-card-profiles  Aurora's build of PipeWire, public source
+package alsa-utils-aurora  Aurora's build of alsa-utils, public source
+package aurora-stub-tools  the Unicode licence's text
+package grub  Aurora's build of GRUB, public source
+package libpipewire  Aurora's build of PipeWire, public source
+package pipewire  Aurora's build of PipeWire, public source
+package pipewire-audio  Aurora's build of PipeWire, public source
+
+etc/ca-certificates/extracted/cadir/*.pem  etc/ca-certificates/extracted/cadir/*.pem  Mozilla's certificates, which update-ca-trust unpacks from ca-certificates-mozilla
+var/lib/pacman/local/*  usr/lib/holo/pacmandb/local/*  pacman's records of packages both have in the same version
+var/cache/fontconfig/CACHEDIR.TAG  var/cache/fontconfig/CACHEDIR.TAG  fontconfig writes the same text everywhere
+boot/steamos/valve-steamos-ca.pem  etc/rauc/trusted_keys/*  Valve's public certificate (keys/), to check the signature on SteamOS with
