@@ -271,6 +271,11 @@ lacks "$work/first/keymap" 'é' 'é' 1
 mkdir "$work/typed"
 cp "$work/asked" "$work/typed/first"
 modifiers "$work/asked" || fail "disk-password: a modifier can stay pressed"
+# The stand-in for dialog hands on every character. The real one keeps Tab and the
+# arrow keys for itself, so nothing can refuse them: each question for a new
+# password names them.
+[[ $(grep -c "Choose the password .* Tab and the arrow keys can't be part of it\." "$work/prompts") == 5 ]] \
+  || fail "a question for a new password does not name the keys that can't be part of it: $(cat "$work/prompts")"
 [[ $(grep -c -- --passwordbox "$work/prompts") == 7 && $(grep -c 'Keyboard layout: German 0 0$' "$work/prompts") == 7 ]] \
   || fail "a question for a password does not name the layout: $(cat "$work/prompts")"
 [[ $(grep -o -e "can't be empty" -e "an arrow key" -e "too long" -e "passwords differ" "$work/prompts" | xargs -d '\n') == "can't be empty an arrow key too long passwords differ" ]] \

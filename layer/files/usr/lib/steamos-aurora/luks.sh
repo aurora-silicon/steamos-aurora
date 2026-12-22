@@ -86,6 +86,8 @@ luks_whole() {
 # some of them, since then all, so an update could lock an owner out. Of a
 # password over 2047 bytes it hands on nothing. The limit is that of
 # cryptsetup's own prompt, for whoever opens the disk with another system.
+# It sees only what the question for the password hands on: read has every key's
+# characters, but dialog, at the first boot, not those of Tab and the arrow keys.
 # usage: password_flaw PASSWORD
 password_flaw() {
   local LC_ALL=C.UTF-8
