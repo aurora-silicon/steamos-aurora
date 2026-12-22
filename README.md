@@ -13,6 +13,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/test-boot-menu [GRUB_EMU]`: run a slot's GRUB configuration in GRUB's emulator: failed starts, the other slot, recovery.
 - `tools/test-reinstall`: run the first-boot installer over a finished install, with stand-ins for the disk and the network, and stop it at every step.
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
+- `sudo tools/test-partitions [WORK]`: replace `Root` on a loop disk with a table like a Mac's, and cut the power at every step and inside each write of the table.
 - `tools/assemble-payload INSTALLER BUNDLE DIR`: turn the bundle into the installer payload with the installer's own assembler.
 - `tools/macos-developer-build INSTALLER PAYLOAD_DIR DIR`: on macOS, build an ad-hoc developer installer that trusts a throwaway test key and installs the local payload.
 

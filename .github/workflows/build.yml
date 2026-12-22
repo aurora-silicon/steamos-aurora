@@ -56,6 +56,14 @@ jobs:
           df -h "$WORK"; free -h; nproc
       - name: Build the builder container
         run: .github/scripts/builder builder
+      # On a loop disk, in the container: Ubuntu's sfdisk is too old, and the
+      # first-boot image has the container's. The runner's udevd makes the links.
+      - name: Change the partition table, with power cuts
+        timeout-minutes: 15
+        run: |
+          docker run --rm --privileged --security-opt apparmor=unconfined --network host \
+            -v /dev:/dev -v /run/udev:/run/udev:ro -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
+            tools/test-partitions /work
       - name: Fetch SteamOS from Valve and check its signature
         run: |
           docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
