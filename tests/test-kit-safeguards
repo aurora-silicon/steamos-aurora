@@ -156,8 +156,9 @@ slot_cut() {    # without the other slot's partitions
   mkdir -p dev/disk/by-partsets/other
   stand_in findmnt <<< 'exit 1'
   stand_in dd <<< 'echo "dd $*" >> /tmp/written'
-  inside bash /kit/slot-cut /report/cut https://example.invalid/bundle writing true
-  if [[ -e tmp/written ]]; then echo "RESULT it wrote: $(< tmp/written)"; else echo "RESULT nothing was written"; fi
+  local said
+  said=$(inside bash /kit/slot-cut /report/cut https://example.invalid/bundle writing true)
+  echo "$said, $(if [[ -e tmp/written ]]; then echo "but it wrote: $(< tmp/written)"; else echo 'nothing was written'; fi)"
 }
 lay_out_disk() {    # A file for the disk, and nothing that would write to it.
   sed -i 's/\[\[ -b \$disk \]\]/[[ -f $disk ]]/' kit/lay-out-disk
@@ -204,7 +205,7 @@ stop() { rm report/2-checks/goes-on; }
 nothing_seen() {
   local step
   for step in 1-install 2-checks; do echo 'PASS, not tried: Game Mode (no screen);Wi-Fi (no firmware in the kit)' > report/$step/result; done
-  echo 'no screen: Game Mode was not tried' | tee report/{1-install,2-checks}/screen.txt
+  echo 'no screen: Game Mode was not tried' | tee report/{1-install,2-checks}/screen.txt > /dev/null
 }
 broke_off() { rm report/2-checks/*; }
 watchdog_taken() { rm dev/watchdog; mkdir dev/watchdog; }
@@ -241,7 +242,14 @@ modules() { # WHAT IS BROKEN
   ( cd tmp; eval "$1" )
   inside bash /kit/check-modules /tmp/modules /tmp/files && echo RESULT PASS
 }
-inside() { chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux "$@" < /dev/null; }
+# Says that the program began: a case in which none did has shown nothing.
+inside() { # PROGRAM ARGUMENT...
+  local status=0
+  # shellcheck disable=SC2016
+  chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux /realbin/bash -c 'echo "BEGAN $*"; exec "$@"' _ "$@" < /dev/null || status=$?
+  (( status < 125 || status > 127 )) || echo "DID NOT BEGIN $*"
+  return "$status"
+}
 
 # Lines of a Mac on which all is well, with the words of one that is not.
 # shellcheck disable=SC2034                   # (a case uses them)
@@ -315,7 +323,7 @@ cases=(
   'an update that must be refused, all is well|^RESULT PASS$||slot_refused'
   '  what was written cannot be read|^not .mounted: the other slot is as it was||slot_refused no_stat'
   '  no word from RAUC|^not .mounted: refused||slot_refused no_rauc'
-  'an update to cut off, without another slot|^RESULT nothing was written||slot_cut'
+  'an update to cut off, without another slot|^there is no other slot to update, nothing was written$||slot_cut'
   'an empty disk|^RESULT the disk is written to||lay_out_disk true "echo sda"'
   '  its signatures cannot be read|is on /dev/sda could not be read||lay_out_disk "exit 1" "echo sda"'
   '  its partitions cannot be read|is on /dev/sda could not be read||lay_out_disk true "exit 1"'
@@ -381,7 +389,7 @@ if [[ ${1:-} == --inside ]]; then
   prepare() { mount -t overlay -o "lowerdir=$lower" overlay usr/bin; }
   inside_ready=''
   eval "$(declare -f inside | sed 's/^inside/really_inside/')"
-  inside() { if [[ -z $inside_ready ]]; then prepare; inside_ready=1; fi; PATH=/usr/bin really_inside "$@" || return; }
+  inside() { if [[ -z $inside_ready ]]; then prepare; inside_ready=1; fi; PATH=/usr/sbin:/usr/bin really_inside "$@" || return; }
   set +e
   eval "$runs"
   exit
@@ -401,6 +409,9 @@ wait
 failed=0 good=''
 for number in "${!cases[@]}"; do
   IFS='|' read -r name wanted _ <<< "${cases[$number]}"
+  if ! grep -q '^BEGAN ' "$work/$number.log" || grep -E '^DID NOT BEGIN |line [0-9]+: .*: command not found$' "$work/$number.log"; then
+    echo "FAIL  $name: a program is not there"; tail -n 25 "$work/$number.log" | awk '{print "        " $0}'; failed=$(( failed + 1 )); continue
+  fi
   # With something broken, the log must not have what it has when all is well.
   if [[ $name != ' '* ]]; then good=$wanted unwanted=''; else unwanted=$good; fi
   if grep -qE -- "$wanted" "$work/$number.log" && { [[ -z $unwanted ]] || ! grep -qE -- "$unwanted" "$work/$number.log"; }; then echo "ok    $name"
