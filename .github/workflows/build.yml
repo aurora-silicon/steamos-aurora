@@ -38,6 +38,8 @@ jobs:
           done
       - name: Steam's default compatibility tool
         run: tools/test-steam-compat-default
+      - name: The Mac's own kernel arguments in each slot
+        run: tools/test-slot-arguments
       - name: The partitions' names in the initramfs
         # As root: Ubuntu lets no other user mount in a namespace of its own.
         run: sudo tools/test-partsets

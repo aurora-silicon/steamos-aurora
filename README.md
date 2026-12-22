@@ -9,6 +9,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/check-layer ROOTFS CACHE PACKAGE...`: which `[aurora]` packages run on a SteamOS release as built.
 - `tools/build-layer ROOTFS MESA GAMESCOPE FEX DIR`: rebuild the packages that don't (Mesa for arm64 and for x86 games, FEX, alsa-lib, lsp-plugins) and the patched gamescope inside the release, with its toolchain.
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
+- `tools/test-slot-arguments`: check that every slot gets the Mac's own kernel arguments (`aurora/steamos-cmdline` on the ESP), or is not set up at all.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
 - `tools/test-speaker-guard [UNITS]`: check that the built-in speakers go away whenever speakerguardd does not protect them, also when systemd or speakerguardd fail; with speakerguardd's units, in containers under systemd.
 - `tools/test-speaker-rule`: check that no built-in speaker gets an output of its own, whatever its card is called and in every audio profile.

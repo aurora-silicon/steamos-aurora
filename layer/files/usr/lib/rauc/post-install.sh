@@ -94,7 +94,7 @@ if [[ $(jq -r .steamos_build_id "$layer/layer.json" 2> /dev/null) != "$build" ]]
   curl -sSfL --proto '=https' -o "$layer/$archive" "$url/$archive" \
     || fail "no Aurora layer for SteamOS $build at $url; the update stays unfinished"
 fi
-"$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi"
+"$here/slot-setup" "$layer" /mnt /mnt/var "$work/efi" /esp
 umount /mnt/var /mnt "$work/efi"
 
 # SteamOS's migrations in the new slot, without its bootloader step.

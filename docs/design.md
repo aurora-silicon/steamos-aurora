@@ -33,6 +33,8 @@ m1n1, U-Boot and the ESP are Aurora's, as for every Aurora system. From there it
 
 The slot's initramfs is Aurora's systemd initramfs (vendor firmware, early KMS, the Apple storage and display chain), built by the slot's own mkinitcpio, with SteamOS's boot steps as systemd units in place of SteamOS's busybox hooks: name the partitions by partition set from `steamos.efi=PARTUUID=` (as `partsets` does), mount the slot's `var` and the `/etc` overlay on it (as `etc_overlay` does), and merge the Aurora layer into `/usr` (below). The kernel command line is SteamOS's root and partition set plus Aurora's own arguments, from the same GRUB snippets Aurora's other systems use.
 
+A Mac's own kernel arguments go into `aurora/steamos-cmdline` on the ESP, which macOS can write before the first boot, like `aurora/steamos-mirror`: one line of letters, digits, spaces and `. _ = : , / @ -`. `slot-setup` puts them after Aurora's in every slot it sets up, at the first boot and at each update. If the file cannot be read or is not such a line, the installation or the update stops and says why: a Mac may need these arguments to stay silent. A slot that is set up keeps its arguments. To take them out, remove the file, and delete them from the `linux` line in `/efi/EFI/steamos/grub.cfg` as well.
+
 The Frame build's boot pieces stay unused: its `steamos-bootconf` keeps A/B state in the Frame's boot firmware, and its `/boot/kernelsetup.sh` writes the Frame's U-Boot. The layer selects SteamOS's EFI `steamos-bootconf`, which the same image ships, and the update hook does not run `kernelsetup.sh`.
 
 ## Updates
