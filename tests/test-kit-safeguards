@@ -236,6 +236,7 @@ modules() { # WHAT IS BROKEN
   mkdir -p tmp/{modules,files}
   echo 'alias of:N*T*Capple,t8103-nvme-ans2 nvme_apple' > tmp/modules/modules.alias
   echo 'kernel/fs/ext4/ext4.ko' > tmp/modules/modules.builtin
+  printf '%s\0' 'ext4.license=GPL' 'nvme.alias=pci:v*d*sv*sd*bc01sc08i02*' 'apple_nvmem.alias=of:N*T*Capple,spmi-nvmemC*' > tmp/modules/modules.builtin.modinfo
   : > tmp/files/loop.ko
   ( cd tmp; eval "$1" )
   inside bash /kit/check-modules /tmp/modules /tmp/files && echo RESULT PASS
@@ -356,7 +357,11 @@ cases=(
   '  a driver built in|a driver built in||modules "echo kernel/drivers/mtd/spi-nor/spi-nor.ko >> modules/modules.builtin"'
   '  no list of aliases|modules.alias||modules "rm modules/modules.alias"'
   '  another driver for storage|other drivers for internal storage||modules "echo alias of:N*T*Capple,t9-nvme nvme_new >> modules/modules.alias"'
+  '  another one, built in|other drivers for internal storage||modules "echo nvme_new.alias=of:N*T*Capple,t9-nvme >> modules/modules.builtin.modinfo"'
   '  another driver for PCI NVMe|other drivers for PCI NVMe||modules "echo alias pci:v*d*sv*sd*bc01sc08i02* nvme_new >> modules/modules.alias"'
+  '  another one, built in|other drivers for PCI NVMe||modules "echo nvme_new.alias=pci:v*d*sv*sd*bc01sc08i02* >> modules/modules.builtin.modinfo"'
+  '  no list of what those are for|modules.builtin.modinfo||modules "rm modules/modules.builtin.modinfo"'
+  '  an empty one|what the built-in drivers are for||modules ": > modules/modules.builtin.modinfo"'
   '  an initramfs that is not there|files||modules "rm -r files"'
   '  one without a module|has no modules||modules "rm files/loop.ko"'
   '  one with a driver|must not have||modules ": > files/nvme-apple.ko"'
