@@ -11,7 +11,7 @@ The network, the keyboard and Valve's bundle are stand-ins, and the install
 ends where it would write SteamOS.
 
 usage: sudo tools/test-partitions [WORK]
-Needs util-linux with sfdisk --sector-size, jq, dosfstools and e2fsprogs.
+Needs util-linux 2.41 or later, a running udevd, jq, dosfstools and e2fsprogs.
 WORK is a directory for the disk images, about 1 GB; best on btrfs."""
 import hashlib
 import json
@@ -383,11 +383,22 @@ def test(sector):
         if not (others_kept(before, table) and has(before, table) == 'Root'):
             check(False, f'{sectors} sectors of the backup written: Root is there')
     finished(before, base, image, sector, 'a cut inside the write of the backup')
-    good = True
+    good, damaged = True, []
     for sectors, image in torn(writes[1], writes[2], 1, entries + 1):
         table, backup = Table(image, sector), Table(image, sector, backup=True)
         good &= others_kept(before, backup) and has(before, backup) == 'SteamOS'
-    check(good, 'a cut inside the write of the table that is read: the backup is whole, and new')
+        good &= not table.valid or (others_kept(before, table) and has(before, table) == 'SteamOS')
+        if not table.valid:
+            damaged.append(sectors)
+            image.rename(work / 'damaged.img')
+    check(good and damaged, f'a cut inside the write of the table that is read, after {damaged} of its {entries + 1} sectors, '
+          'damages it: the backup is whole, and new')
+    # Nothing repairs that by itself. A partition tool that reads the backup
+    # writes both again.
+    image = work / 'damaged.img'
+    run('fdisk', '--sector-size', sector, image, input='w\n')
+    check(others_kept(before, Table(image, sector)), '  fdisk restores it from the backup')
+    finished(before, base, image, sector, '  then')
 
     def without_root(name):
         image = copy(planned, name)
