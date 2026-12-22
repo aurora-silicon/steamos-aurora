@@ -1,0 +1,22 @@
+name: race
+on:
+  push:
+    branches: [ci-dev/race]
+permissions:
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Partitions while udev loses reloads or probes the disk
+        run: |
+          units=(systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service)
+          sudo systemctl stop "${units[@]}"
+          mkdir -p "$RUNNER_TEMP/race"
+          docker run --rm --privileged --security-opt apparmor=unconfined --network host \
+            -v /dev:/dev -v "$PWD:/src:ro" -v "$RUNNER_TEMP/race:/work" -e TMPDIR=/work -w /src docker.io/library/archlinux:latest \
+            bash -euc 'pacman -Syu --noconfirm --needed systemd util-linux jq e2fsprogs dosfstools > /dev/null
+              tools/test-partsets; tests/partition-race 3; tests/partition-race 5 slow-disk; tests/partition-race 10 slow-disk without-lock'
+          sudo systemctl start "${units[@]}"
