@@ -4,13 +4,32 @@
 # the disk password, or the recovery key, until it opens the booted slot's var,
 # then open home and the other slot's var (for SteamOS's updater) with it.
 #
+# The slot's GRUB counted this start as failed before Linux started, and after
+# three such starts it gives the slot up (grub-config). Switching the Mac off
+# instead of typing the password is no failed start: this one is taken back
+# while the prompt waits. Whatever fails after the prompt counts.
+#
 # usage: steamos-aurora-unlock PARTSETS DISK_LINKS
 #   PARTSETS    the partition sets steamos-partsets read (/run/steamos-aurora/partsets)
 #   DISK_LINKS  /dev/disk
 set -uo pipefail
-source "$(dirname "$0")/../luks.sh"
+here=${0%/*}
+source "$here/../luks.sh"
 partsets=$1 links=$2
 say() { echo "steamos-aurora-unlock: $*" >&2; }
+
+# The number of starts in the slot's grubenv, which sets it to NUMBER if given.
+# Nothing here stops the unlock: without a count GRUB starts the slot anyway.
+starts() {  # [NUMBER]
+  local efi=${partsets%/*}/efi line
+  mkdir -p "$efi" && mount -t vfat "$links/by-partsets/self/efi" "$efi" || return 0
+  if (( $# )); then
+    "$here/../grubenv" "$efi/EFI/steamos/grubenv" "tries=$1" || say "could not write the count of starts"
+  elif [[ -e $efi/EFI/steamos/grubenv ]]; then
+    while read -r line; do [[ $line == tries=[1-9] ]] && echo "${line#tries=}"; done < "$efi/EFI/steamos/grubenv"
+  fi
+  umount "$efi"
+}
 
 partuuid() {  # SET NAME
   local name uuid
@@ -22,18 +41,22 @@ cryptsetup isLuks "$links/by-partuuid/$self" || exit 0
 
 # The keys as they were when the password was chosen: the first boot's keymap.
 loadkeys -q -C /dev/tty0 /usr/lib/steamos-aurora/unlock.keymap || say "could not load the Mac's keyboard layout"
+counted=$(starts)
+[[ -z $counted ]] || starts $(( counted - 1 ))
+fail() { [[ -z $counted ]] || starts "$counted"; say "$*"; exit 1; }
 prompt="Disk password for SteamOS:"
 while :; do
-  typed=$(systemd-ask-password --no-tty --timeout=0 --id=steamos-aurora "$prompt") || exit 1
+  typed=$(systemd-ask-password --no-tty --timeout=0 --id=steamos-aurora "$prompt") || fail "could not ask for the password"
   [[ -n $typed ]] || continue
   luks_unlock "$links/by-partuuid/$self" "$typed" "luks-$self"
   status=$?
   (( status == 0 )) && break
   # Anything but a wrong password won't change by typing it again.
-  (( status == 2 )) || { say "cryptsetup could not open the slot's var (status $status)"; exit 1; }
+  (( status == 2 )) || fail "cryptsetup could not open the slot's var (status $status)"
   prompt="That didn't unlock it. Disk password or recovery key:"
 done
 unset typed
+[[ -z $counted ]] || starts "$counted"
 
 # SteamOS starts without these two if it must, and says so.
 for name in "shared home" "other var"; do
