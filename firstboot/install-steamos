@@ -204,5 +204,8 @@ if [[ $(sha256sum < "$steamcl") != "$(sha256sum < "$esp/EFI/BOOT/BOOTAA64.EFI")"
   sync -f "$esp/EFI/BOOT/BOOTAA64.EFI.new"
   mv -- "$esp/EFI/BOOT/BOOTAA64.EFI.new" "$esp/EFI/BOOT/BOOTAA64.EFI"
 fi
+# SteamOS's boot menu offers aurora/firstboot.efi as recovery only with this
+# file beside it: firstboot asks (recovery) before it changes an installation.
+: > "$esp/aurora/recovery"
 sync
 say "SteamOS $BUILD_ID is installed in slot A"
