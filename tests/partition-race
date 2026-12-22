@@ -57,7 +57,8 @@ for option in "$@"; do
       printf '#!/bin/sh\nsleep 0.2\nexec %s "$@"\n' "$(command -v partx)" > "$work/bin/partx"
       chmod +x "$work/bin/partx"
       mkdir -p "${rule%/*}"
-      echo 'ACTION!="remove", SUBSYSTEM=="block", KERNEL=="loop*p*", IMPORT{program}="/bin/sh -c '"'exec 3< /dev/%k; sleep 0.5'"'"' > "$rule"
+      printf '%s\n' 'SUBSYSTEM=="block", KERNEL=="loop*", ENV{PARTITION_RACE}="1"' \
+        'ACTION!="remove", SUBSYSTEM=="block", KERNEL=="loop*p*", IMPORT{program}="/bin/sh -c '"'exec 3< /dev/%k; sleep 0.5'"'"' > "$rule"
       udevadm control --reload ;;
     without-lock)
       lock=0
