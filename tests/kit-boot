@@ -169,5 +169,8 @@ cat > "$work/expected.txt" <<'STEPS'
 RESULT: PASS
 STEPS
 tr -d '\r' < "$log" | sed -n '/^1\. firstboot: /,/^RESULT: /p' > "$work/steps.txt"
+# The drive is there from the start here. On a Mac, udev has to load the drivers
+# for it, which udevadm leaves out where it takes the kit for a chroot.
+if grep -a 'Running in chroot, ignoring' "$log"; then echo "kit-boot: FAIL: udevadm did nothing" >&2; exit 1; fi
 diff "$work/expected.txt" "$work/steps.txt" || { echo "kit-boot: FAIL" >&2; exit 1; }
 echo "kit-boot: the kit ran all of its steps"

@@ -31,14 +31,19 @@ case ${1:-} in
     wanted=$(argument disk)
     if [[ -n $wanted ]]; then
       [[ $wanted == usb:?* ]] || fail "kit.disk=$wanted: only usb:SERIAL"
-      # USB comes up through udev, as in any start.
+      # USB comes up through udev, as in any start. In a chroot, which this is
+      # (kit/init), udevadm does nothing and says so, unless told otherwise.
+      export SYSTEMD_IN_CHROOT=0
       mkdir -p /run/udev
       /usr/lib/systemd/systemd-udevd --daemon
       udevadm trigger --type=subsystems; udevadm trigger --type=devices; udevadm settle --timeout=60 || :
       /kit/storage-guard /sys /proc
       for _ in $(seq 30); do disk=$(usb_disk "${wanted#usb:}" 2> /dev/null) && break; sleep 1; done
       disk=$(usb_disk "${wanted#usb:}")
+      # The system that starts from the disk has its own.
       udevadm control --exit
+      for _ in $(seq 100); do pgrep -x systemd-udevd > /dev/null || break; sleep 0.1; done
+      ! pgrep -x systemd-udevd > /dev/null || fail "udev does not end"
       echo "usb ${wanted#usb:}" > "$state"
     else
       # In RAM, compressed, and never more than 60% of it: a full disk fails
