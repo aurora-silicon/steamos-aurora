@@ -43,11 +43,16 @@ udevadm wait --timeout=60 "$links/by-partuuid/$self" || { say "the slot's var pa
 cryptsetup isLuks "$links/by-partuuid/$self" || { say "the slot's var ($self) is damaged: it has no LUKS header"; exit 1; }
 
 # The keys as they were when the password was chosen: the first boot's keymap.
-loadkeys -q -C /dev/tty0 /usr/lib/steamos-aurora/unlock.keymap || say "could not load the Mac's keyboard layout"
+# Without them the console has the kernel's, and whoever types has to know.
+keys=
+if ! loadkeys -q -C /dev/tty0 /usr/lib/steamos-aurora/unlock.keymap; then
+  say "could not load the Mac's keyboard layout"
+  keys="The Mac's keyboard layout did not load: the keys are those of a US keyboard. "
+fi
 counted=$(starts)
 [[ -z $counted ]] || starts $(( counted - 1 ))
 fail() { [[ -z $counted ]] || starts "$counted"; say "$*"; exit 1; }
-prompt="Disk password for SteamOS:"
+prompt="${keys}Disk password for SteamOS:"
 while :; do
   typed=$(systemd-ask-password --no-tty --timeout=0 --id=steamos-aurora "$prompt") || fail "could not ask for the password"
   [[ -n $typed ]] || continue
@@ -56,7 +61,7 @@ while :; do
   (( status == 0 )) && break
   # Anything but a wrong password won't change by typing it again.
   (( status == 2 )) || fail "cryptsetup could not open the slot's var (status $status)"
-  prompt="That didn't unlock it. Disk password or recovery key:"
+  prompt="${keys}That didn't unlock it. Disk password or recovery key:"
 done
 typed=$LUKS_SECRET
 unset LUKS_SECRET
@@ -81,11 +86,11 @@ open_others() {  # SECRET: each that is not open yet, at once: a key derivation 
 open_others "$typed"
 if [[ ${result[home]:-} == 2 ]]; then
   [[ -z $counted ]] || starts $(( counted - 1 ))
-  prompt="That opened SteamOS, but not your games and files. Type the other password or the recovery key, or only Enter to start without them (Game Mode won't start then):"
+  prompt="${keys}That opened SteamOS, but not your games and files. Type the other password or the recovery key, or only Enter to start without them (Game Mode won't start then):"
   while typed=$(systemd-ask-password --no-tty --timeout=0 --id=steamos-aurora "$prompt") && [[ -n $typed ]]; do
     open_others "$typed"
     [[ ${result[home]} == 2 ]] || break
-    prompt="That didn't unlock your games and files. The other password or the recovery key, or only Enter to start without them:"
+    prompt="${keys}That didn't unlock your games and files. The other password or the recovery key, or only Enter to start without them:"
   done
   [[ -z $counted ]] || starts "$counted"
 fi

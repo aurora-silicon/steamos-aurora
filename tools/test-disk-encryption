@@ -62,13 +62,14 @@ answer=\$(head -n 1 "$work/answers"); sed -i 1d "$work/answers"
 printf '%s' "\$answer" >&3
 STUB
 # A console whose keymap loads back as it was saved, unless KEYMAP_BROKEN. Kbd
-# 2.10.0 names Shift+Tab as here; SteamOS's kbd does not know the name.
+# 2.10.0 names Shift+Tab as here; SteamOS's kbd does not know the name. In the
+# initramfs the keymap loads, unless KEYMAP_REFUSED.
 cat > "$work/bin/dumpkeys" <<STUB
 #!/bin/bash
 printf 'keycode 15 = Tab Backtab\nkeycode 16 = +a\nstring Backtab = "\\\\033[Z"\n'; [[ -z \${KEYMAP_BROKEN:-} ]] || echo \$RANDOM\$RANDOM
 STUB
 printf '#!/bin/bash\n' > "$work/bin/udevadm"
-cp "$work/bin/udevadm" "$work/bin/loadkeys"
+printf '#!/bin/bash\n[[ -z ${KEYMAP_REFUSED:-} ]]\n' > "$work/bin/loadkeys"
 cp "$work/bin/udevadm" "$work/bin/clear"
 chmod 755 "$work"/bin/*
 export PATH=$work/bin:$PATH
@@ -306,6 +307,12 @@ for tries in 1 2 3; do
     esac
   done
 done
+# Without the Mac's keyboard layout each prompt says so; with it, none did.
+if grep -q "US keyboard" "$work/prompts"; then fail "the prompt names a US keyboard"; fi
+printf '%s\n' wrong "var only" wrong "$password" > "$work/answers"
+KEYMAP_REFUSED=1 unlock 2> "$work/said" || fail "a keyboard layout that does not load stops the start"
+[[ $(grep -c "the keys are those of a US keyboard" "$work/prompts") == 4 && $(wc -l < "$work/prompts") == 4 ]] \
+  && grep -q "could not load the Mac's keyboard layout" "$work/said" || fail "without the keyboard layout it asks: $(cat "$work/prompts")"
 # The other var opens with whichever of the two opens it.
 printf 'var only' | cryptsetup luksAddKey --batch-mode --key-file "$work/first/password" --key-slot 3 "$work/links/by-partuuid/0b" -
 printf '%s\n' "var only" "" > "$work/answers"
