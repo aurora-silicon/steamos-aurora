@@ -24,7 +24,7 @@ swapoff -a 2> /dev/null
 # (kit/checks). With too little memory for a second slot, the test ends after
 # the first two, unless kit.stages=all; a USB drive has room for both slots.
 step=$(cat /kit/step 2> /dev/null || echo 0)
-plan=('firstboot install' 'A checks' 'A update' 'B checks-and-back' 'A checks-and-cut')
+plan=('firstboot install' 'A checks' 'A update' 'B checks-and-back' 'A checks-and-cut' 'A cut-before-starts' 'A update' 'B checks-after-cuts')
 if [[ ! -e /kit/starts ]]; then
   stages=$(argument stages)
   if [[ -z $stages && $(< /kit/disk) != usb* ]] && (( $(< /kit/memory) < 22 * 1024 ** 3 )); then stages=install; fi
@@ -94,7 +94,7 @@ if (( step > 0 )); then
   mkdir -p "$out"
   [[ -s $out/result ]] || echo "FAIL: $(cat "$report/deadline" 2> /dev/null || echo 'the system ended before its checks did')" > "$out/result"
   [[ $(< "$out/result") == PASS* ]] || finish "FAIL (${plan[step - 1]})"
-  if [[ $task == checks-and-cut ]]; then
+  if [[ $task == checks-and-cut || $task == cut-before-starts ]]; then
     rm -rf /next
     disk=$(/kit/test-disk attach) && found=$(/kit/boot-disk unpack "$disk" /next | tail -n 1)
     [[ ${found:-} == A ]] || { echo "FAIL: after an update that was cut off, the disk starts '${found:-}', not A" > "$out/result"; finish "FAIL (${plan[step - 1]})"; }

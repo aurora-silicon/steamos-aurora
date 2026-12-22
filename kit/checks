@@ -26,6 +26,19 @@ hardware() {
   session
   graphics
   sound ''
+  results peripherals check "$out/peripherals" "$kit/firmware.cpio"
+}
+
+# A script of the kit that prints "ok ...", "FAIL ..." and "note ..." lines.
+results() { # SCRIPT ARGUMENT...
+  local word rest
+  while read -r word rest; do
+    case $word in
+      ok) pass "$rest" ;;
+      FAIL) fail "$rest" ;;
+      *) note "$rest" ;;
+    esac
+  done < <(bash "$kit/$1" "${@:2}" 2>> "$1-errors.txt")
 }
 
 session() {
@@ -68,7 +81,7 @@ sound() {
 slot_checks() {
   bash /run/initramfs/kit/slot-checks "$out"
   local checks=$out/$slot/checks.txt line
-  local lines=("slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed"
+  local lines=("slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" "keyboard: the Mac's keys" "frame mounts: masked" "start: confirmed" "esp: writable"
     "steam client: loads")
   # A layer without its compiled packages, which only a test without a Mac may
   # have, has no FEX.
@@ -109,14 +122,17 @@ refused_updates() {
   (( ${#failures[@]} > before )) || pass "refused updates left the other slot as it was"
 }
 
-# An update that is stopped while it writes slot B, as by a power cut, for
-# which there is no time to clean up. Slot B can't start any more, and the next
-# start is slot A's (kit/start looks at the disk for that).
-cut_update() {
+# An update that is stopped while it writes slot B (MOMENT writing), or when all
+# of slot B is written but its starts are not given back yet (starts). SteamOS's
+# updater is killed, which leaves it no time to clean up. A loss of power is
+# more than that: what the disk had not written yet would be gone too. Slot B
+# can't start any more, and the next start is slot A's (kit/start looks at the
+# disk for that).
+cut_update() { # MOMENT
   local line
-  while read -r line; do fail "a cut-off update: $line"; done < <(bash "$kit/slot-cut" "$out/cut" "$(rauc_url)" systemctl kill --signal=KILL rauc.service 2>&1)
+  while read -r line; do fail "a cut-off update: $line"; done < <(bash "$kit/slot-cut" "$out/cut" "$(rauc_url)" "$1" systemctl kill --signal=KILL rauc.service 2>&1)
   ! grep -qx 'rauc exit 0' cut/rauc.txt || fail "the update that was cut off says it is done"
-  if [[ $(cat cut/starts.txt) == tries=3 ]]; then pass "the cut-off update left slot B no starts"
+  if [[ $(cat cut/starts.txt) == tries=3 ]]; then pass "the update that was cut off ($1) left slot B no starts"
   else fail "after a cut-off update, slot B's count of starts says '$(cat cut/starts.txt)'"; fi
 }
 
@@ -129,21 +145,32 @@ rauc_url() {
 }
 
 case $task in
-  checks|checks-and-cut)
+  checks|checks-and-cut|checks-after-cuts)
     slot_checks
     hardware
     # Time for a person at the Mac: Steam's sign-in and the games in the runbook.
     hold=$(( $(argument hold) + 0 ))
     if [[ $task == checks ]] && (( hold )); then
       echo "kit: holding for $hold minutes, or until /run/kit-continue exists"
+      bash "$kit/peripherals" count "$out/peripherals"
       for (( i = 0; i < hold * 6; i++ )); do [[ -e /run/kit-continue ]] && break; sleep 10; done
+      results peripherals used "$out/peripherals"
       bash /run/initramfs/kit/games > games.txt 2>&1 || fail "$(tail -n 1 games.txt)"
       [[ -e $kit/other-kernel ]] || sound -after-games
     fi
     failed_units
-    [[ $task != checks-and-cut ]] || cut_update ;;
+    [[ $task != checks-and-cut ]] || cut_update writing ;;
+  # Slot A started by itself after the first cut. Slot B's GRUB is whole this time.
+  cut-before-starts)
+    slot_checks
+    failed_units
+    cut_update starts ;;
   update)
+    # pre-install.sh stops the active timers, and this one is gone once it has
+    # stopped. The update must go on without it.
+    systemd-run --on-active=1d --unit=kit-gone /usr/bin/true
     bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
+    grep -qF 'warning: kit-gone.timer does not start again' rauc-journal.txt || fail "the update does not say that a timer is gone"
     grep -qx 'rauc exit 0' rauc.txt || fail "the update failed (rauc.txt, rauc-journal.txt)"
     [[ $(tail -n 1 bootconf.txt) != "$slot" ]] || fail "after the update, SteamOS still starts slot $slot"
     [[ $(cat starts.txt) == all ]] || fail "after the update, slot B's count of starts says '$(cat starts.txt)'"

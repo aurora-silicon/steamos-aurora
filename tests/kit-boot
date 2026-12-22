@@ -154,6 +154,9 @@ cat > "$work/expected.txt" <<'STEPS'
 3. A: update                 PASS
 4. B: checks-and-back        PASS
 5. A: checks-and-cut         PASS
+6. A: cut-before-starts      PASS
+7. A: update                 PASS
+8. B: checks-after-cuts      PASS
 RESULT: PASS
 STEPS
 tr -d '\r' < "$log" | sed -n '/^1\. firstboot: /,/^RESULT: /p' > "$work/steps.txt"

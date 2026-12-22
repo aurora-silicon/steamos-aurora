@@ -1,0 +1,106 @@
+#!/bin/bash
+# The Mac's own Wi-Fi, Bluetooth, keyboard and trackpad in SteamOS: what its
+# device tree has must be there and answer. Whether the keys and the trackpad
+# do anything takes a person, who uses them while "count" runs.
+#
+# usage: peripherals check DIR FIRMWARE   FIRMWARE: the Mac's firmware.cpio as
+#                              the kit got it. Without one, only the keyboard
+#                              can work
+#        peripherals count DIR  from now on, count what the keyboard and the
+#                              trackpad send; what it is, is not kept
+#        peripherals used DIR   stop that, and say how much it was
+#
+# Prints a line for each result: "ok ...", "FAIL ...", or "note ..." for what
+# could not be tried here. Runs as root.
+out=$2
+mkdir -p "$out"
+sys=${KIT_SYS:-/sys} dev=${KIT_DEV:-/dev}
+tree=$sys/firmware/devicetree/base
+
+# The device of a keyboard or trackpad that is not on USB or Bluetooth, and not
+# made by a program.
+# (udev calls a trackpad a touchpad.)
+built_in() { # keyboard or trackpad
+  local node path kind=KEYBOARD
+  [[ $1 == keyboard ]] || kind=TOUCHPAD
+  for node in "$sys"/class/input/event*; do
+    path=$(realpath "$node")
+    [[ $path != */usb[0-9]*/* && $path != */virtual/* ]] || continue
+    if udevadm info --query=property --path="$path" | grep -qx "ID_INPUT_$kind=1"; then echo "$dev/input/${node##*/}"; return; fi
+  done
+  return 1
+}
+
+check() {
+  local firmware=$1 node path net='' count what
+  { cat /proc/bus/input/devices; ip -brief link; lsmod; bluetoothctl show; } > "$out/devices.txt" 2>&1
+  # A MacBook has a node for its keyboard and trackpad; other Macs of the same
+  # chip have it switched off.
+  while read -r node; do
+    node=${node%/compatible}
+    [[ ! -e $node/status || $(tr -d '\0' < "$node/status") == okay ]] || continue
+    for what in keyboard trackpad; do
+      if path=$(built_in "$what"); then echo "ok the built-in $what is there (${path##*/})"
+      elif [[ $what == trackpad && ! -s $firmware ]]; then echo "note no built-in trackpad, which may need the Mac's firmware; the kit has none"
+      else echo "FAIL the Mac has a built-in $what, but SteamOS does not"; fi
+    done
+  done < <(grep -rlzxE --include=compatible 'apple,(dockchannel-hid|spi-hid-transport)' "$tree")
+
+  if [[ ! -s $firmware ]]; then echo "note Wi-Fi and Bluetooth not tried: the kit has no firmware"; return; fi
+  if [[ -e $tree/aliases/wifi0 ]]; then
+    for node in "$sys"/class/net/*/phy80211; do if [[ -e $node ]]; then node=${node%/*}; net=${node##*/}; fi; done
+    count=0
+    if [[ -n $net ]]; then
+      # Only the signals: the networks' names are nobody's business.
+      for _ in $(seq 6); do
+        count=$(nmcli -g SIGNAL device wifi list ifname "$net" --rescan yes 2>> "$out/devices.txt" | grep -c .)
+        (( ! count )) || break
+        sleep "${KIT_WAIT:-10}"
+      done
+    fi
+    if [[ -z $net ]]; then echo "FAIL the Mac has Wi-Fi, but SteamOS has no such interface"
+    elif (( count )); then echo "ok Wi-Fi finds networks ($net: $count)"
+    else echo "FAIL Wi-Fi finds no network ($net)"; fi
+  fi
+  if [[ -e $tree/aliases/bluetooth0 ]]; then
+    for _ in $(seq 6); do
+      if [[ $(busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>> "$out/devices.txt") == 'b true' ]]; then
+        count=$(timeout 40 bluetoothctl --timeout 20 scan on 2>&1 | grep -c 'NEW.*Device ')
+        # There may be no Bluetooth device in reach.
+        echo "ok Bluetooth is on (devices found: $count)"
+        return
+      fi
+      sleep "${KIT_WAIT:-10}"
+    done
+    echo "FAIL the Mac has Bluetooth, but SteamOS has it not turned on"
+  fi
+}
+
+count() {
+  local what node
+  for what in keyboard trackpad; do
+    node=$(built_in "$what") || continue
+    # An event is 24 bytes.
+    dd if="$node" of=/dev/null bs=24 2> "$out/$what.count" &
+    echo "$what $!" >> "$out/counting"
+  done
+}
+used() {
+  local what pid events
+  while read -r what pid; do
+    kill -USR1 "$pid"
+    sleep 1
+    kill "$pid"
+    events=$(sed -n 's/+.* records in$//p' "$out/$what.count" | tail -n 1)
+    if (( ${events:-0} )); then echo "ok the built-in $what was used ($events events)"
+    else echo "note nobody used the built-in $what, or it does nothing"; fi
+  done < "$out/counting"
+  rm -f "$out"/{counting,*.count}
+}
+
+case ${1:-} in
+  check) check "$3" ;;
+  count) count ;;
+  used) [[ ! -e $out/counting ]] || used ;;
+  *) echo "usage: peripherals check DIR FIRMWARE | count DIR | used DIR" >&2; exit 2 ;;
+esac

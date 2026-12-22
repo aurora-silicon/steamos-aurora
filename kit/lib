@@ -6,8 +6,10 @@ report=/run/initramfs/report
 read -r slot task < /run/kit-task
 out=$report/$(< "$kit/step")-$task
 failures=()
-fail() { failures+=("$*"); echo "kit: FAIL $*"; }
-pass() { echo "kit: ok $*"; }
+fail() { failures+=("$*"); echo "kit: FAIL $*"; echo "FAIL $*" >> "$out/results.txt"; }
+pass() { echo "kit: ok $*"; echo "ok $*" >> "$out/results.txt"; }
+# What could not be tried here.
+note() { echo "kit: note $*"; echo "note $*" >> "$out/results.txt"; }
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" "$kit/arguments"; }
 
 # The session's user, and PipeWire's outputs: all of them, or (sinks device) the
