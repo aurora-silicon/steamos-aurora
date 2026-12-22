@@ -34,6 +34,7 @@ repo = Path(__file__).resolve().parent.parent
 PASSWORD = 'Correct horse 42'
 SECOND = 'battery Staple 43'
 MARKER = 'home-marker-5f0c'
+WHICH = 'usr/share/steamos-aurora/which-layer'
 passed, failed = [], []
 
 
@@ -363,21 +364,30 @@ class Slot:
 
     def start(self):
         """SteamOS on the unlocked slot, as its initramfs and units mount it."""
-        root = work / 'slot'
-        root.mkdir(exist_ok=True)
-        links = self.links
-        run('mount', '-o', 'ro', links / 'self/rootfs', root)
+        root, sysroot, links = work / 'slot', self.initrd.root / 'sysroot', self.links
+        for directory in (root, sysroot):
+            directory.mkdir(exist_ok=True)
+        # As systemd has it: sysext merges in a mount namespace of its own.
+        run('mount', '--make-shared', self.initrd.root)
+        run('mount', '-o', 'ro', links / 'self/rootfs', sysroot)
+        run('mount', '-t', 'ext4', links / 'self/var', sysroot / 'var')
+        run('mkdir', '-p', sysroot / 'var/lib/overlays/etc/upper', sysroot / 'var/lib/overlays/etc/work')
+        run('mount', '-t', 'overlay', 'overlay', '-o',
+            f'index=off,metacopy=off,lowerdir={sysroot}/etc,upperdir={sysroot}/var/lib/overlays/etc/upper,'
+            f'workdir={sysroot}/var/lib/overlays/etc/work', sysroot / 'etc')
+        # The layer, as the unit in this initramfs merges it, with its programs.
+        unit = (self.initrd.root / 'usr/lib/systemd/system/steamos-aurora-sysext.service').read_text()
+        for line in re.findall(r'^ExecStart=(.*)$', unit, re.M):
+            self.initrd(*line.split())
+        run('mount', '--rbind', '--make-rprivate', sysroot, root)
+        run('umount', '-R', '-l', sysroot)
         self.mounts = [root]
-        run('mount', '-t', 'ext4', links / 'self/var', root / 'var')
-        run('mkdir', '-p', root / 'var/lib/overlays/etc/upper', root / 'var/lib/overlays/etc/work')
-        run('mount', '-t', 'overlay', 'overlay', '-o',
-            f'index=off,metacopy=off,lowerdir={root}/etc,upperdir={root}/var/lib/overlays/etc/upper,'
-            f'workdir={root}/var/lib/overlays/etc/work', root / 'etc')
-        run('mount', '-t', 'overlay', 'overlay', '-o',
-            f'ro,lowerdir={root}/var/lib/extensions/steamos-aurora/usr:{root}/usr', root / 'usr')
         run('mount', links / 'self/efi', root / 'efi')
         run('mount', links / 'shared/esp', root / 'esp')
         run('mount', '-t', 'ext4', links / 'shared/home', root / 'home')
+        kernel = (root / 'efi/aurora/vmlinuz').read_bytes()
+        check(any(file.read_bytes() == kernel for file in root.glob('usr/lib/modules/*/vmlinuz')),
+              f"slot {self.letter}: the layer is its kernel's")
         self.system = System(root, self.run, Path(work / 'cmdline').read_text().strip())
         return self.system
 
@@ -388,6 +398,35 @@ class Slot:
             del self.system
         self.initrd.stop_udevd()
         self.initrd.close()
+
+
+def which_layer():
+    """The layer the running slot has merged, and the one it keeps for updates."""
+    name, kept = root / WHICH, root / 'var/boot/steamos-aurora/layer/layer.json'
+    return name.read_text() if name.exists() else 'one', json.loads(kept.read_text())['version']
+
+
+def give_second_layer():
+    """The running slot keeps another layer, signed by a key it trusts: its next update gets it."""
+    kept, tree, key = root / 'var/boot/steamos-aurora/layer', work / 'layer-two', work / 'key.pem'
+    manifest = json.loads((kept / 'layer.json').read_text())
+    archive = kept / manifest['archive']
+    tree.mkdir()
+    run('tar', '--zstd', '-xf', archive, '-C', tree)
+    run('openssl', 'genpkey', '-algorithm', 'ed25519', '-out', key)
+    public = tree / 'usr/lib/steamos-aurora/layer-key.pub'
+    run('openssl', 'pkey', '-in', key, '-pubout', '-out', public)
+    shutil.copy(public, work / 'layer-key.pub')
+    (tree / WHICH).write_text('two')
+    kernel, = tree.glob('usr/lib/modules/*/vmlinuz')
+    with kernel.open('ab') as file:
+        file.write(b'two')
+    run('tar', '--zstd', '-cf', archive, '-C', tree, 'usr')
+    manifest |= {'version': 'two', 'bytes': archive.stat().st_size, 'sha256': output('sha256sum', archive).split()[0]}
+    (kept / 'layer.json').write_text(json.dumps(manifest))
+    run('openssl', 'pkeyutl', '-sign', '-inkey', key, '-rawin', '-in', kept / 'layer.json', '-out', kept / 'layer.json.sig')
+    remove_tree(tree)
+    run('mount', '--bind', work / 'layer-key.pub', root / 'usr/lib/steamos-aurora/layer-key.pub')
 
 
 def scan(secrets):
@@ -502,9 +541,14 @@ step("SteamOS's update into slot B, with its own tools and the layer's post-inst
 run('dd', f'if={slot.links}/self/rootfs', f'of={slot.links}/other/rootfs', 'bs=16M', 'conv=sparse', 'status=none')
 (slot.run / 'bundle').mkdir()
 shutil.copy(root / 'var/lib/steamos-atomupd/rootfs.caibx', slot.run / 'bundle/rootfs.img.caibx')
+one = which_layer()
+give_second_layer()
 system('env', 'RAUC_BUNDLE_MOUNT_POINT=/run/bundle', '/usr/lib/rauc/post-install.sh')
 check(output('blkid', '-p', '-o', 'value', '-s', 'TYPE', device('var-B')) == 'crypto_LUKS', 'var-B is still encrypted')
 check((root / 'esp/SteamOS/conf/B.conf').exists(), 'slot B is marked to boot')
+(root / 'var/lib/steamos-aurora/late').write_text(MARKER)
+check((slot.run / 'steamos-atomupd/holo-booted-slot-sync-trigger').exists(), 'SteamOS syncs var again when it shuts down')
+system('/usr/lib/steamos/holo-post-update-shutdown')
 slot.stop()
 
 step('Slot B starts with the password')
@@ -512,6 +556,8 @@ slot = Slot('B', password(PASSWORD))
 system = slot.start()
 check((root / 'home/marker').read_text() == MARKER, 'slot B has the same home')
 check((root / 'var/lib/steamos-aurora/marker').read_text() == MARKER, "slot B's var came from slot A")
+check((root / 'var/lib/steamos-aurora/late').read_text() == MARKER, 'also what changed after the update')
+check(which_layer() == ('two', 'two'), f'slot B has the layer of its update: {which_layer()}')
 check(system('cat', '/etc/hostname', capture_output=True).stdout == 'aurora-test\n', "slot B has the Mac's name")
 check(system('steamos-bootconf', 'this-image', capture_output=True).stdout.strip() == 'B', 'SteamOS names slot B')
 
@@ -530,6 +576,7 @@ step('Back to slot A with the new password')
 slot = Slot('A', password(SECOND))
 slot.start()
 check((root / 'home/marker').read_text() == MARKER, 'slot A has the same home')
+check(which_layer()[0] == 'one', f'slot A still has its own layer: {one}, {which_layer()}')
 slot.stop()
 
 
