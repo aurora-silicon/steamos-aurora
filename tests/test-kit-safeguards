@@ -24,6 +24,8 @@ world() { # KIT_SOURCE
   for name in bin sbin lib lib64; do if [[ -L /$name ]]; then cp -P "/$name" .; fi; done
   mount --rbind /usr usr
   mount --rbind /usr/bin realbin
+  # On Ubuntu, awk is a link that leads there.
+  if [[ -d /etc/alternatives ]]; then mkdir etc/alternatives; mount --rbind /etc/alternatives etc/alternatives; fi
   mount -t proc proc real
   rmdir proc/self; ln -s /real/self proc/self; ln -s /real/self/fd dev/fd
   for name in null zero random urandom; do : > "dev/$name"; mount --bind "/dev/$name" "dev/$name"; done
