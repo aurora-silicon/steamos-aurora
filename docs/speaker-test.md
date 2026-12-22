@@ -51,7 +51,7 @@ PCM 1 is the speakers' own, and 2 records what they report. PCM 0 is the headpho
 
 - `pgrep -a pipewire` prints nothing.
 - `ls /run/speakerguardd-graph/pipewire` finds nothing.
-- **The rule holds:** `stat -c '%a %U %n' /dev/snd/pcm*` says `600 root` for `D1p` of the speakers' card, and for its `D0p` and `D2c` where it has them. `ls -l /proc/asound | grep Apple` shows its number. As `steamos`, `test -r /dev/snd/pcmC0D1p || echo closed` says `closed`, with that number after the `C`. Look again after every restart. If it does not hold, udev may have missed the file: `udevadm control --reload`, then `udevadm trigger --settle --action=add --subsystem-match=sound`.
+- **The rule holds:** `stat -c '%a %U %n' /dev/snd/pcm*` says `600 root` for `D1p` of the speakers' card, and for its `D0p` and `D2c` where it has them. `ls -l /proc/asound | grep Apple` shows its number. As `steamos`, `test -e /dev/snd/pcmC0D1p && ! test -r /dev/snd/pcmC0D1p && echo closed` says `closed`, with that number after the `C` in both places. Look again after every restart. If it does not hold, udev may have missed the file: `udevadm control --reload`, then `udevadm trigger --settle --action=add --subsystem-match=sound`.
 
 ## 2. speakerguardd, without PipeWire
 
@@ -90,7 +90,7 @@ systemctl start aurora-speaker-upgrade.service
 systemctl --global unmask pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service
 ```
 
-Restart, and see once more that the rule holds. As the user `steamos`:
+Restart, and see once more that the rule holds, before any of the commands below: `wpctl`, `pw-cli` and `pw-cat` start PipeWire if it is not running yet. As the user `steamos`:
 
 - `journalctl --user -b -u pipewire.service | grep 'playback open failed'` says `Permission denied`: PipeWire tried the speakers and could not open them.
 - `wpctl status` lists `sgv2.voicing.<model>`. This is the speakers' output, and programs can choose it. It must lead nowhere yet:
