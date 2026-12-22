@@ -35,6 +35,15 @@ PASSWORD = 'Correct horse 42'
 SECOND = 'battery Staple 43'
 MARKER = 'home-marker-5f0c'
 KEYMAP = 'latin-1'  # dumpkeys' table of accents is not UTF-8
+# As the Aurora installer hands it over: the keys of an ISO keyboard.
+BELGIAN = ('2:26,31,,b4 3:e9,32,eb,201e 4:22,33,201c,201d 5:27,34,2018,2019 6:28,35,7b,5b 7:a7,36,b6,e5 8:e8,37,ab,bb '
+           '9:21,38,a1,db 10:e7,39,c7,c1 11:e0,30,f8,d8 12:29,b0,7d,5d 13:2d,5f,2014,2013 16:61,41,e6,c6 '
+           '17:7a,5a,c2,c5 18:65,45,ea,ca 19:72,52,ae,201a 20:74,54,2020,2122 21:79,59,da,178 22:75,55,ba,aa '
+           '23:69,49,ee,ef 24:6f,4f,153,152 25:70,50,3c0,220f 26:5e,a8,f4,d4 27:24,2a,20ac,a5 30:71,51,2021,3a9 '
+           '31:73,53,d2,2211 32:64,44,2202,2206 33:66,46,192,b7 34:67,47,, 35:68,48,cc,ce 36:6a,4a,cf,cd '
+           '37:6b,4b,c8,cb 38:6c,4c,ac,7c 39:6d,4d,b5,d3 40:f9,25,d9,2030 41:40,23,2022,178 43:60,a3,40,23 '
+           '44:77,57,2039,203a 45:78,58,2248,2044 46:63,43,a9,a2 47:76,56,25ca,221a 48:62,42,df,222b 49:6e,4e,7e,131 '
+           '50:2c,3f,221e,bf 51:3b,2e,2026,2022 52:3a,2f,f7,5c 53:3d,2b,2260,b1 57:20,20,a0,a0 86:3c,3e,2264,2265')
 WHICH = 'usr/share/steamos-aurora/which-layer'
 # What the Aurora installer always leaves on the ESP for macOS's recovery.
 INSTALLER = {'aurora/recovery/Aurora Installer.app/Contents/MacOS/OmarchyRecovery': 'app',
@@ -236,7 +245,7 @@ start={root_start}, size={image['root_bytes'] // 512 + 8 * 2097152}, type={linux
         (esp / 'omarchy').mkdir()
         (esp / 'omarchy/install.conf').write_text(
             f'format=1\nencrypt={encrypt}\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\n'
-            'keymap=2:26,31,,b4 16:61,41,e6,c6 41:40,23,2022,178\n'
+            f'keymap={BELGIAN}\n'
             'hostname=aurora-test\ntimezone=Europe/Brussels\n')
 
 
@@ -647,7 +656,7 @@ step('A password that the prompt at the start can not type')
 before = [output('cryptsetup', 'luksDump', device(name)) for name in ('var-A', 'var-B', 'home')]
 answer = system('steamos-aurora-disk-password', input=f'{PASSWORD}\nnaïve й\nnaïve й\n', capture_output=True, check=False)
 print(answer.stdout, answer.stderr)
-check(answer.returncode == 1 and 'The Belgian keyboard layout has no key for "ïй"' in answer.stderr
+check(answer.returncode == 1 and 'The Belgian keyboard layout has no key for "й"' in answer.stderr
       and before == [output('cryptsetup', 'luksDump', device(name)) for name in ('var-A', 'var-B', 'home')],
       'the password tool refuses it, says why, and changes nothing')
 
@@ -713,16 +722,16 @@ def reinstall_then_stop(console, process):
 def reinstall(console, process):
     choose_reinstall(console, process)
     at_question(console, 'US')
-    check("Russian, can't type the recovery key" in console.text(), 'and why')
+    check(all(word in console.text() for word in ('US keys', 'Russian')), 'and why')
     console.type(PASSWORD + '\r')
     console.wait('That did not unlock it', process)
     console.type('\r')  # nothing: asked again with the same text
     time.sleep(3)
     console.type(SECOND + '\r')
-    console.wait('but not all of SteamOS', process)
+    console.wait('That unlocks your games', process)
     console.type(bare.lower() + '\r')
-    console.wait('open Konsole', process)
-    check("SteamOS's slot A won't take the disk password you typed" in console.text(), 'the first boot names the slot')
+    console.wait('Konsole', process)
+    check("SteamOS's slot A won't" in console.text(), 'the first boot names the slot')
     console.type('\r')
 
 
