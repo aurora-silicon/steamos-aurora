@@ -162,7 +162,8 @@ Description=steamos-aurora VM test
 Wants=network-online.target systemd-time-wait-sync.service
 After=network-online.target time-sync.target rauc.service
 [Service]
-Type=oneshot
+# Started at once: SteamOS confirms a start after graphical.target.
+Type=exec
 ExecStartPre=/usr/bin/mkdir -p /run/vmtest
 ExecStartPre=/usr/bin/mount /dev/disk/by-label/vmtest /run/vmtest
 ExecStart=/bin/bash /run/vmtest/run
@@ -188,73 +189,12 @@ for path in /lib/overlays /lib/overlays/etc $upper $upper/systemd $upper/systemd
   printf 'sif %s uid 0\nsif %s gid 0\n' "$path" "$path"
 done | debugfs -w -f - "$disk?offset=$var_a" > /dev/null
 mkdir -p "$work/vmtest"
+cp "$root/kit/slot-checks" "$root/kit/slot-update" "$work/vmtest/"
 cat > "$work/vmtest/run" <<EOF
 #!/bin/bash
-# Checks of the booted slot; on slot A, then a SteamOS update into slot B.
-out=/run/vmtest/\$(steamos-bootconf this-image)
-mkdir -p "\$out"
-{
-  echo "slot: \$(steamos-bootconf this-image), kernel \$(uname -r)"
-  echo "hostname: \$(hostname)"
-  cat /etc/os-release | grep -E '^(BUILD_ID|VERSION_ID)='
-  systemd-sysext status
-  ls /usr/lib/modules
-  ls -l /dev/disk/by-partsets/self/
-  findmnt / /var /etc /usr /efi /esp /home
-  echo "failed units:"; systemctl --failed --no-legend
-  echo "errors:"; journalctl -b -p err --no-pager | tail -n 40
-  # The VM has no screen for Game Mode, so Steam's client from SteamOS's
-  # bootstrap is only loaded (mapped, libraries resolved), with the 4K pages
-  # the layer's launcher (usr/lib/steamos-aurora/steam) runs it with.
-  mkdir -p /tmp/steam && tar -C /tmp/steam -xf /usr/lib/steam/steam.tar.zst ./steamrtarm64
-  LD_LIBRARY_PATH=/tmp/steam/steamrtarm64 LD_TRACE_LOADED_OBJECTS=1 userpages 4k /tmp/steam/steamrtarm64/steam \
-    > /dev/null && echo "steam client: loads"
-  # Game Mode's keyboard: the Mac's keys from install.conf, as gamescope
-  # compiles them (Belgian: Q's place types a).
-  ( set -a; source /run/steamos-aurora/keyboard/keyboard.env
-    xkbcli compile-keymap --layout "\$XKB_DEFAULT_LAYOUT" | grep -qE 'key <AD01>[[:space:]]*\{[[:space:]]*\[[[:space:]]*a,[[:space:]]*A,[[:space:]]*ae,[[:space:]]*AE[[:space:]]*\][[:space:]]*\};' ) && echo "keyboard: the Mac's keys"
-  # x86 Linux programs through the layer's FEX, the Steam compatibility tool
-  # "FEX (Aurora)", with SteamOS's x86 guest image as its root.
-  g=/usr/share/guestos/fex-mesa t=/usr/share/steam/compatibilitytools.d/fex-aurora
-  [[ \$(FEX_ROOTFS=\$g userpages 4k \$t/usr/bin/FEX \$g/usr/bin/uname -m 2> /dev/null) == x86_64 ]] && echo "fex: runs x86_64"
-  # The layer's Steam launcher up to the client, as steam.service starts it:
-  # a stand-in client, and a stand-in 32-bit runtime whose run.sh FEX runs.
-  h=/tmp/launcher-home; c=\$h/.local/share/Steam
-  mkdir -p \$c/steamrtarm64 \$c/ubuntu12_32/steam-runtime
-  printf '#!/bin/sh\necho /vm-test/lib\n' > \$c/ubuntu12_32/steam-runtime/run.sh
-  printf '#!/bin/sh\necho "runtime \$STEAM_RUNTIME_LIBRARY_PATH pages \$(getconf PAGESIZE)"\n' > \$c/steamrtarm64/steam
-  # Steam's FEX app as Steam installs it, with Valve's launcher.
-  mkdir -p \$c/steamapps/common/FEX-Emu
-  printf '#!/usr/bin/env python3\n' > \$c/steamapps/common/FEX-Emu/fex-compat-tool
-  # And Proton ARM64 with Valve's FEX DLLs.
-  w="\$c/steamapps/common/Proton 11.0 (ARM64)/files/lib/wine/aarch64-windows"; mkdir -p "\$w"
-  echo valve > "\$w/libarm64ecfex.dll"; echo valve > "\$w/libwow64fex.dll"
-  chmod +x \$c/ubuntu12_32/steam-runtime/run.sh \$c/steamrtarm64/steam \$c/steamapps/common/FEX-Emu/fex-compat-tool
-  HOME=\$h /usr/lib/steamos-aurora/steam && cat \$c/logs/steam_output.log \
-    && grep -qx 'runtime /vm-test/lib pages 4096' \$c/logs/steam_output.log && echo "steam launcher: x86 runtime through FEX"
-  # Steam's FEX app now runs Aurora's FEX, as Steam calls it for an x86 game.
-  [[ \$(HOME=\$h userpages 4k \$c/steamapps/common/FEX-Emu/fex-compat-tool run -- \$g/usr/bin/uname -m 2> /dev/null) == x86_64 ]] \
-    && echo "steam fex app: aurora fex"
-  # Windows games' default tool, in the config.vdf the launcher wrote for Steam.
-  grep -A2 -x \$'\\t\\t\\t\\t\\t"0"' \$c/config/config.vdf | grep -qxF \$'\\t\\t\\t\\t\\t\\t"name"\\t\\t"proton-experimental-arm64"' \
-    && echo "steam default tool: proton experimental arm64"
-  cmp -s \$t/usr/lib/wine/aarch64-windows/libarm64ecfex.dll "\$w/libarm64ecfex.dll" \
-    && cmp -s \$t/usr/lib/wine/aarch64-windows/libwow64fex.dll "\$w/libwow64fex.dll" && echo "steam proton: aurora fex dlls"
-  # The Steam Frame's factory partition mount, which a Mac has no device for.
-  [[ \$(systemctl show -P LoadState persist.mount) == masked ]] && echo "frame mounts: masked"
-  # The USB drive's ext4 file system, mounted for Steam.
-  for _ in \$(seq 30); do findmnt -n -S LABEL=usbdrive > /dev/null && break; sleep 1; done
-  [[ -f "\$(findmnt -n -o TARGET -S LABEL=usbdrive)/vm-test" ]] && echo "usb drive: mounted"
-} > "\$out/checks.txt" 2>&1
-if [[ \$(steamos-bootconf this-image) == A ]]; then
-  # As SteamOS's updater does before RAUC: the seed index's rootfs link.
-  ln -sfn /dev/disk/by-partsets/self/rootfs /var/lib/steamos-atomupd/rootfs
-  rauc install "$update_url" > "\$out/rauc.txt" 2>&1
-  echo "rauc exit \$?" >> "\$out/rauc.txt"
-  journalctl -b -u rauc --no-pager > "\$out/rauc-journal.txt"
-  steamos-bootconf list-images > "\$out/bootconf.txt" 2>&1
-  steamos-bootconf selected-image >> "\$out/bootconf.txt" 2>&1
-fi
+# The slot's checks; on slot A, then a SteamOS update into slot B.
+bash /run/vmtest/slot-checks /run/vmtest
+[[ \$(steamos-bootconf this-image) == A ]] && bash /run/vmtest/slot-update /run/vmtest/A $update_url
 sync
 systemctl poweroff
 EOF
@@ -290,6 +230,7 @@ grep -qx "fex: runs x86_64" "$work/results/B/checks.txt"
 grep -qx "steam launcher: x86 runtime through FEX" "$work/results/B/checks.txt"
 grep -qx "hostname: aurora-vm" "$work/results/B/checks.txt"
 grep -qx "frame mounts: masked" "$work/results/B/checks.txt"
+grep -qx "start: confirmed" "$work/results/B/checks.txt"
 grep -qx "steam fex app: aurora fex" "$work/results/B/checks.txt"
 grep -qx "steam default tool: proton experimental arm64" "$work/results/B/checks.txt"
 grep -qx "steam proton: aurora fex dlls" "$work/results/B/checks.txt"
