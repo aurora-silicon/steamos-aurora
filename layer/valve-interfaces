@@ -15,6 +15,8 @@ c00c9172fb38a5eb607662201b04e009a49810693c83ed67a8e54b868f70154e  /usr/lib/steam
 805cac2cfac298f8a1bb8aeb18d73dd742b25494cdc7b6449c22724d49a12c27  /etc/rauc/system.conf
 # The EFI boot configuration tool the layer selects as steamos-bootconf.
 6cda675f394681493c377686fc703a30ed7ca6e09715d2c1c96e079111be53fc  /usr/lib/steamos-efi/steamos-bootconf
+# Marks the slot booted; the layer clears the slot's failed starts there.
+6fd9ff9e6e5f434c171f2f0fe127b70e387ae165cbf0b328b35e0d0bcfc1aa69  /usr/lib/systemd/system/steamos-boot.service
 # The initramfs units do what these hooks do.
 cae013fec812212ad815d933bfb07e895941b5db3c64e8949802d6a135770db0  /usr/lib/initcpio/hooks/partsets
 f2f6d05d782795d64da19a58211669d6f87b27fa00dc4129bddecea03ee7d7fc  /usr/lib/initcpio/hooks/etc_overlay

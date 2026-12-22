@@ -1,0 +1,195 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Print the configuration of a SteamOS slot's GRUB: it starts the slot's
+# kernel, counts starts that fail, and offers the other slot and recovery.
+#
+# usage: grub-config EFI SLOT_NAME CMDLINE
+#   EFI        the slot's efi partition, mounted: SteamOS/partsets names the
+#              partitions of this slot (self), the other one and the ESP
+#   SLOT_NAME  what the slot holds, for the file's header
+#   CMDLINE    the kernel's command line
+#
+# slot-setup runs it; tools/test-boot-menu runs its output in GRUB.
+set -euo pipefail
+
+fail() { echo "grub-config: $*" >&2; exit 1; }
+(( $# == 3 )) || fail "usage: grub-config EFI SLOT_NAME CMDLINE"
+sets=$1/SteamOS/partsets holds=$2 cmdline=$3
+partition() { # PARTITION_SET NAME: its partition UUID
+  local uuid
+  uuid=$(awk -v name="$2" '$1 == name {print tolower($2); exit}' "$sets/$1")
+  [[ $uuid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail "$sets/$1 names no $2 partition"
+  echo "$uuid"
+}
+self=$(partition self efi)
+other=$(partition other efi)
+esp=$(partition shared esp)
+[[ $self != "$other" ]] || fail "$sets has the same efi partition for both slots"
+case $self in
+  "$(partition A efi)") slot=A other_slot=B ;;
+  "$(partition B efi)") slot=B other_slot=A ;;
+  *) fail "$sets/self is neither slot A nor B" ;;
+esac
+
+config=$(cat <<'GRUB'
+# SteamOS's second boot stage on a Mac: @HOLDS@.
+# Written by steamos-aurora slot-setup. The ESP's steamcl starts this slot's
+# GRUB, which starts the slot's kernel.
+#
+# Valve's GRUB on the Steam Deck counts boot attempts with its steamenv
+# module, which SteamOS for ARM doesn't have. This does the same with GRUB's
+# own environment block: grubenv, beside this file, holds the number of starts
+# SteamOS has not confirmed. SteamOS clears it where it marks the slot booted
+# (steamos-boot.service). After three such starts the other slot starts
+# instead, until an update writes this slot again. Chosen in the menu, a slot
+# always gets one more start. A kernel that GRUB cannot start, or that has no
+# initramfs, starts the other slot at once. By itself this starts only a slot
+# with starts left, and counts before it goes on, so two slots that fail end in
+# the menu.
+#
+# Only the disk GRUB started from is searched: U-Boot shows every NVMe
+# namespace as a disk, and probing the others can wedge its NVMe queue.
+#
+# chainloader tells the program it starts that it came from $root, wherever the
+# file is. The other GRUBs read their configuration from there, so root must be
+# the file's partition first.
+
+terminal_output console
+set own_root="$root"
+
+function find_partition { # PARTITION_UUID FILE: sets found
+  set found=
+  regexp --set=1:disk '^([^,]+),' "$own_root"
+  for number in @NUMBERS@; do
+    if test -f "($disk,gpt$number)$2"; then
+      probe --set=uuid --part-uuid "($disk,gpt$number)"
+      if [ "$uuid" = "$1" ]; then
+        set found="$disk,gpt$number"
+        break
+      fi
+    fi
+  done
+}
+
+function look_at_other { # sets found, and other_tries: 3 when it cannot start
+  find_partition @OTHER_EFI@ /EFI/steamos/grubaa64.efi
+  set other_tries=3
+  if [ -n "$found" ]; then
+    set tries=
+    if test -f "($found)/EFI/steamos/grubenv"; then
+      load_env --file "($found)/EFI/steamos/grubenv" tries
+    fi
+    set other_tries="$tries"
+  fi
+}
+
+set tries=
+set recovery=
+load_env tries recovery
+set own_tries="$tries"
+
+# default takes an entry's name; fallback only its number: 0 is this slot, 1
+# the other.
+set timeout_style=hidden
+set timeout=1
+set default=this
+if [ "$own_tries" = 3 ]; then
+  look_at_other
+  echo "SteamOS in slot @SLOT@ did not finish starting three times."
+  if [ "$other_tries" = 3 ]; then
+    set timeout_style=menu
+    set timeout=60
+  else
+    echo "Starting slot @OTHER_SLOT@ instead."
+    set timeout=5
+    set default=other
+    set fallback=0
+  fi
+fi
+
+# steamos-aurora-recovery asks for recovery once. Not if the request cannot
+# be cleared, or every start would end there.
+if [ "$recovery" = 1 ]; then
+  unset recovery
+  save_env recovery
+  load_env recovery
+  if [ "$recovery" != 1 ]; then
+    set timeout=0
+    set timeout_style=hidden
+    set default=recovery
+    set fallback=0
+  fi
+fi
+
+menuentry "SteamOS (slot @SLOT@)" --id this {
+  # Another entry may have failed before this one.
+  set root="$own_root"
+  set tries=1
+  if [ "$own_tries" = 1 ]; then set tries=2; fi
+  if [ "$own_tries" = 2 ]; then set tries=3; fi
+  if [ "$own_tries" = 3 ]; then set tries=3; fi
+  set counted="$tries"
+  save_env tries
+  # The initramfs first: at the end of an entry GRUB starts a kernel that is
+  # loaded, also without one.
+  if test -s /aurora/initramfs.img; then
+    if linux /aurora/vmlinuz @CMDLINE@; then
+      if initrd /aurora/initramfs.img; then
+        # The firmware may refuse the kernel only now. Then boot comes back.
+        boot
+      fi
+    fi
+  fi
+  echo "The kernel of slot @SLOT@ does not start."
+  unset fallback
+  set tries=
+  load_env tries
+  if [ "$tries" = "$counted" ]; then
+    look_at_other
+    if [ "$other_tries" != 3 ]; then set fallback=1; fi
+  fi
+}
+
+menuentry "SteamOS (slot @OTHER_SLOT@)" --id other {
+  look_at_other
+  if [ -n "$found" ]; then
+    # Without a start left only a person chooses it: its own GRUB must not come
+    # straight back here.
+    if [ "$other_tries" = 3 ]; then
+      set tries=2
+      save_env --file "($found)/EFI/steamos/grubenv" tries
+    fi
+    set root="$found"
+    chainloader "($found)/EFI/steamos/grubaa64.efi"
+  else
+    echo "Slot @OTHER_SLOT@ is empty until SteamOS's first update."
+    sleep 5
+  fi
+}
+
+# aurora/recovery is there when the first-boot system asks before it changes
+# anything; an older one would install SteamOS again without a question.
+menuentry "Recovery" --id recovery {
+  find_partition @ESP@ /aurora/recovery
+  if [ -n "$found" ]; then
+    set root="$found"
+    chainloader "($found)/aurora/firstboot.efi"
+  else
+    echo "This installation has no recovery system."
+    sleep 5
+  fi
+}
+
+if [ "$default" != recovery ]; then
+  echo "Press Esc for the other SteamOS slot and recovery."
+fi
+GRUB
+)
+config=${config//@HOLDS@/"$holds"}
+config=${config//@NUMBERS@/"$(seq -s ' ' 128)"}
+config=${config//@SLOT@/"$slot"}
+config=${config//@OTHER_SLOT@/"$other_slot"}
+config=${config//@OTHER_EFI@/"$other"}
+config=${config//@ESP@/"$esp"}
+config=${config//@CMDLINE@/"$cmdline"}
+printf '%s\n' "$config"
