@@ -15,6 +15,14 @@ mute() { local id; for id in $(sinks); do as_user wpctl set-volume "$id" 0; as_u
 for _ in $(seq 60); do as_user wpctl status > /dev/null 2>&1 && break; sleep 1; done
 mute
 
+# What needs a Mac: Game Mode on its screen, its GPU and its sound.
+hardware() {
+  [[ ! -e $kit/other-kernel ]] || return 0
+  session
+  graphics
+  sound
+}
+
 session() {
   # Game Mode: gamescope on the screen and Steam's client in it.
   for _ in $(seq 180); do
@@ -66,9 +74,11 @@ sound() {
 slot_checks() {
   bash /run/initramfs/kit/slot-checks "$out"
   local checks=$out/$slot/checks.txt line
-  for line in "slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "keyboard: the Mac's keys" "frame mounts: masked" \
-    "steam client: loads" "fex: runs x86_64" "steam launcher: x86 runtime through FEX" "steam fex app: aurora fex" \
-    "steam default tool: proton experimental arm64" "steam proton: aurora fex dlls"; do
+  local lines=("slot: $slot, kernel $(uname -r)" "hostname: aurora-test" "keyboard: the Mac's keys" "frame mounts: masked")
+  # These need Aurora's kernel, for its 4K pages in one process.
+  [[ -e $kit/other-kernel ]] || lines+=("steam client: loads" "fex: runs x86_64" "steam launcher: x86 runtime through FEX"
+    "steam fex app: aurora fex" "steam default tool: proton experimental arm64" "steam proton: aurora fex dlls")
+  for line in "${lines[@]}"; do
     grep -qxF -- "$line" "$checks" && pass "$line" || fail "slot $slot lacks '$line'"
   done
 }
@@ -84,9 +94,7 @@ rauc_url() {
 case $task in
   checks)
     slot_checks
-    session
-    graphics
-    sound
+    hardware
     # Time for a person at the Mac: Steam's sign-in and the games in the runbook.
     hold=$(( $(argument hold) + 0 ))
     if (( hold )); then
@@ -101,9 +109,7 @@ case $task in
     [[ $(tail -n 1 bootconf.txt) != "$slot" ]] || fail "after the update, SteamOS still starts slot $slot" ;;
   checks-and-back)
     slot_checks
-    session
-    graphics
-    sound
+    hardware
     other=A
     [[ $slot == A ]] && other=B
     steamos-bootconf --image "$other" set-mode reboot || fail "slot $other could not be asked for" ;;

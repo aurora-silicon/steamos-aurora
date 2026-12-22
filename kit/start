@@ -92,7 +92,8 @@ if [[ $found != "$expected" ]]; then
   echo "FAIL: the disk starts '$found', not $expected" > "$out/result"
   finish "FAIL (${plan[step]})"
 fi
-if [[ $(< /next/kernel) != "$(uname -r)" ]]; then
+# (tests/kit-boot, without a Mac, says that its kernel is another.)
+if [[ ! -e /kit/other-kernel && $(< /next/kernel) != "$(uname -r)" ]]; then
   echo "FAIL: $found has the kernel $(< /next/kernel), but the kit runs $(uname -r)" > "$out/result"
   finish "FAIL (${plan[step]})"
 fi

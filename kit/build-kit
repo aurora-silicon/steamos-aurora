@@ -62,8 +62,8 @@ echo >> "$out/cmdline"
 (( $(wc -c < "$out/cmdline") < 1500 )) || { echo "build-kit: the kernel arguments are too long to add to" >&2; exit 1; }
 
 # The initramfs: the kit's first program with the few modules and tools it
-# needs, made by the first-boot system's own mkinitcpio; then the kit and the
-# image as a second archive, which the kernel unpacks after it.
+# needs, gathered by the first-boot system's own mkinitcpio, and the kit and
+# the image beside them.
 system=$work/system
 install -Dm755 "$root/kit/init" "$system/usr/lib/aurora-kit/init"
 cat > "$system/usr/lib/initcpio/install/aurora-kit" <<'HOOK'
@@ -85,9 +85,10 @@ mount --rbind /sys "$system/sys"
 mount -t tmpfs tmpfs "$system/run"
 mount -t tmpfs tmpfs "$system/tmp"
 chroot "$system" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 mkinitcpio -k "$kernel" -c /etc/aurora-kit.conf -g /tmp/kit.img
-cp "$system/tmp/kit.img" "$out/initramfs.img"
+( cd "$work/files" && lsinitcpio -x "$system/tmp/kit.img" )
 umount -R -l "$system"/{tmp,run,sys,proc,dev}
-! lsinitcpio "$out/initramfs.img" | grep -E 'nvme|mmc_block|spi-nor|/snd' || { echo "build-kit: a driver the kit must not have is in it" >&2; exit 1; }
+! find "$work/files" | grep -E 'nvme|mmc_block|spi-nor|/snd' || { echo "build-kit: a driver the kit must not have is in it" >&2; exit 1; }
+[[ -x $work/files/init && -x $work/files/usr/bin/switch_root ]] || { echo "build-kit: mkinitcpio left out what the kit starts with" >&2; exit 1; }
 
 kit=$work/files/kit
 mkdir -p "$kit/bundle"
@@ -96,8 +97,10 @@ cp "$root/tests/check-removal" "$kit/"
 cp "$root/releases/$(jq -r .steamos_release "$bundle/image.json")" "$kit/release"
 echo "$(git -C "$root" rev-parse --short=12 HEAD 2> /dev/null || echo unknown) with image $(jq -r .image_version "$bundle/image.json")" > "$kit/version"
 cp -r --sparse=always "$bundle"/{image.json,boot.img,root.img,esp} "$kit/bundle/"
-( cd "$work/files" && find kit -print0 | sort -z | bsdtar --null --uid 0 --gid 0 --no-recursion --format newc -cf - -T - ) \
-  | zstd -q -T0 -6 >> "$out/initramfs.img"
+( cd "$work/files" && find . -mindepth 1 -print0 | sort -z | bsdtar --null --uid 0 --gid 0 --no-recursion --format newc -cf - -T - ) \
+  | zstd -q -T0 -6 > "$out/initramfs.img"
+# An archive with the Mac's Wi-Fi firmware may follow, on a 4-byte boundary.
+truncate -s %4 "$out/initramfs.img"
 chmod -R u+w "$work"
 rm -rf --one-file-system -- "${work:?}"
 ( cd "$out" && sha256sum vmlinuz initramfs.img cmdline > SHA256SUMS )

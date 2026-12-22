@@ -64,7 +64,7 @@ good; rm "$proc/partitions"; check "no $proc/partitions" "no list of partitions"
 if [[ -n ${1:-} ]]; then
   kit=$(realpath "$1")
   mkdir "$work/initrd"
-  ( cd "$work/initrd" && lsinitcpio -x "$kit/initramfs.img" 2> /dev/null || bsdtar -xf "$kit/initramfs.img" )
+  zstd -dc "$kit/initramfs.img" | bsdtar -C "$work/initrd" -xf -
   timeout 60 unshare --user --map-root-user --mount --pid --net --fork --kill-child bash -c '
     cd "$1"; mkdir -p dev proc sys
     mount --rbind /dev dev; mount -t proc proc proc; mount --rbind /sys sys
