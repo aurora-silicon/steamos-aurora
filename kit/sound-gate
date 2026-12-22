@@ -9,8 +9,7 @@
 # and the checks look again once Steam runs (checks).
 export PATH=/usr/bin
 # shellcheck source=lib
-source /run/initramfs/kit/lib
-mkdir -p "$out"
+source /run/initramfs/kit/lib && mkdir -p "$out" || exit 1
 
 rule=/run/udev/rules.d/72-aurora-kit-silent.rules
 [[ -s $rule && $(< "$rule") == "$(< "$kit/${rule#/}")" ]] || fail "the rule that closes the sound devices is not in place"
@@ -18,8 +17,9 @@ rule=/run/udev/rules.d/72-aurora-kit-silent.rules
 for _ in $(seq 10); do compgen -G '/proc/asound/card[0-9]*' > /dev/null && break; sleep 1; done
 udevadm settle --timeout=60 || fail "udev did not come to rest"
 closed_to_user
-for card in /sys/class/sound/card[0-9]*; do
+for card in /proc/asound/card[0-9]* /sys/class/sound/card[0-9]*; do
   [[ -e $card ]] || continue
+  card=/sys/class/sound/${card##*/}
   [[ $(udevadm info --query=property --property=ACP_IGNORE --value "$card") == 1 ]] || fail "PipeWire may use ${card##*/}"
 done
 # For the report, what the layer's WirePlumber rule for a Mac's speakers looks

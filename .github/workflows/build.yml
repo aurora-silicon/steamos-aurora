@@ -313,7 +313,7 @@ jobs:
       - name: Every step of a reinstall, and the slots' GRUB
         if: always()
         run: |
-          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio > /dev/null
+          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio inotify-tools > /dev/null
           python3 -B -m unittest discover -s tests
           sudo tests/test-kit-safeguards
           tests/test-panel

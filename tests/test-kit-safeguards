@@ -9,7 +9,7 @@
 # usage: test-kit-safeguards [ROOT]
 #   ROOT  another checkout of this repository, whose kit is tested instead
 #
-# Needs root or unprivileged user namespaces, and jq. Touches nothing outside of
+# Needs root or unprivileged user namespaces, jq and inotifywait. Touches nothing outside of
 # a temporary directory.
 set -uo pipefail
 self=$(realpath "$0")
@@ -171,6 +171,122 @@ modules() { # WHAT IS BROKEN
   ( cd tmp; eval "$1" )
   inside bash /kit/check-modules /tmp/modules /tmp/files && echo RESULT PASS
 }
+sound_gate() { # WHAT IS BROKEN
+  echo "A checks" > run/kit-task
+  cp kit/run/udev/rules.d/72-aurora-kit-silent.rules run/udev/rules.d/
+  mkdir -p sys/class/sound/card0
+  stand_in udevadm <<< '[[ $1 != info || ! -e ${!#} ]] || echo 1'
+  "${1:-:}"
+  inside bash /kit/sound-gate && echo RESULT the gate is open
+}
+no_lib() { rm kit/lib; }
+empty_lib() { : > kit/lib; }
+lib_is_a_folder() { rm kit/lib; mkdir kit/lib; }
+no_report() { umount run/initramfs/report; echo > run/initramfs/report/5-checks; }
+no_kits_rule() { rm run/udev/rules.d/72-aurora-kit-silent.rules; }
+no_udevadm() { stand_in udevadm <<< "$dies"; }
+no_card_in_sys() { rmdir sys/class/sound/card0; }
+no_runuser() { stand_in runuser <<< "$dies"; }
+no_dev_fd() { rm dev/fd; }
+
+# The check of the speakers, whole, with speakerguardd and PipeWire as far as
+# systemctl and the others here tell of them. (tests/test-speakers has the real
+# systemd and PipeWire, and what goes wrong rather than what cannot be seen.)
+speakers() { # WHAT IS BROKEN
+  local name
+  echo "A checks" > run/kit-task
+  echo 'quiet kit.audio=1 kit.speakers=selfcheck' > kit/arguments
+  bash kit/fill-run run A 1
+  mkdir -p tmp/s run/systemd/system var/lib/speakerguardd
+  for name in 0p 0c 1p 2c; do
+    mkdir -p "proc/asound/AppleJ700/pcm$name/sub0"; echo closed > "proc/asound/AppleJ700/pcm$name/sub0/status"
+    : > "dev/snd/pcmC0D$name"; chmod 0 "dev/snd/pcmC0D$name"
+  done
+  echo '{"method": "derived"}' > var/lib/speakerguardd/selfcheck.json
+  echo inactive > tmp/s/active
+  # Not as long as a Mac may take.
+  sed -i -E 's/within [0-9]+ /within 2 /' kit/sound kit/speakers
+  stand_in systemctl <<'SH'
+s=/tmp/s guard=speakerguardd-v2.service graph=/run/speakerguardd-graph/pipewire
+down() { rm -rf "$graph"; echo "${1:-inactive}" > $s/active; }
+up() {
+  if [[ -e /run/systemd/system/$guard.d/90-test.conf ]]; then down failed; return; fi
+  mkdir -p "$graph"; : > "$graph/90-sgv2.conf"; echo active > $s/active; echo "$RANDOM$RANDOM" > $s/id
+}
+masked() { [[ $(readlink "/run/systemd/$1/$2") == /dev/null ]]; }
+echo "$*" >> $s/calls
+case "$*" in
+  "show -P LoadState "*) if masked system "$4"; then echo masked; else echo loaded; fi ;;
+  "show -P ActiveState $guard") cat $s/active ;;
+  "show -P ActiveState "*) echo inactive ;;
+  "show -P InvocationID "*) cat $s/id ;;
+  "show -P Result "*) echo success ;;
+  "show -P ExecMainStatus "*) echo 0 ;;
+  "--global is-enabled "*) if masked user "$3"; then echo masked-runtime; else echo disabled; fi ;;
+  "--user show -P LoadState "*) if masked user "$5"; then echo masked; else echo loaded; fi ;;
+  "--user start "*) ! masked user pipewire.service && : > $s/pipewire ;;
+  "stop user@1000.service") rm -f $s/pipewire ;;
+  "start aurora-speaker-upgrade.service") : < /dev/snd/pcmC0D1p; up ;;
+  "start $guard" | "restart $guard" | "kill "*"$guard") up ;;
+  "stop "*"$guard"*) down ;;
+  is-system-running) echo running ;;
+esac
+SH
+  stand_in pgrep <<'SH'
+case "$*" in
+  *speakerguardd-session) exit 1 ;;
+  *speakerguardd) [[ $(< /tmp/s/active) == active ]] || exit 1 ;;
+  *) [[ -e /tmp/s/pipewire ]] || exit 1 ;;
+esac
+SH
+  stand_in aurora-speaker-upgrade <<< 'echo "{\"switched\": true}"'
+  stand_in journalctl <<< 'echo "no tuning for this Mac"'
+  stand_in pw-dump <<'SH'
+[[ -e /tmp/s/pipewire ]] || exit 1
+[[ ! -d /run/speakerguardd-graph/pipewire ]] || output=', {"type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "sgv2.voicing.j700"}}}'
+echo "[{\"type\": \"PipeWire:Interface:Core\", \"info\": {\"props\": {}}}${output:-}]"
+SH
+  stand_in pw-link <<< 'printf "sgv2.voicing.j700:playback_FL\n  <-- pw-cat:output_FL\n"'
+  stand_in pw-cat <<< 'cat > /dev/null'
+  "${1:-:}"
+  local result=success
+  inside bash /kit/sound || result=exit-code
+  "${2:-:}"
+  # To systemd kit-sound.service succeeded only if both did.
+  if inside env SERVICE_RESULT=$result bash /kit/sound afterwards && [[ $result == success ]]; then echo RESULT Game Mode may start; fi
+  echo "after it: PipeWire is $(readlink run/systemd/user/pipewire.service || echo free)"
+  grep -c '^stop .*speakerguardd-v2.service' tmp/s/calls | sed 's/^/after it: stopped, times: /'
+}
+# A stand-in that fails when it is asked for this, or says this.
+without() { { echo '#!/realbin/bash'; echo "[[ \"\$*\" != $2 ]] || $3"; sed 1d "bin.d/$1"; } > bin.d/new; chmod 755 bin.d/new; mv bin.d/new "bin.d/$1"; }
+no_speakers() { rm kit/speakers; }
+no_arguments() { rm kit/arguments; }
+no_pgrep() { stand_in pgrep <<< "$dies"; }
+no_pgrep_session() { without pgrep '*speakerguardd-session' "$dies"; }
+no_status() { rm proc/asound/AppleJ700/pcm1p/sub0/status; }
+no_card() { rm -r proc/asound/AppleJ700; }
+no_guard() { without systemctl '*"ActiveState steamos-aurora-speakers-off.service"' 'exit 1'; }
+no_loadstate() { without systemctl '*"LoadState speakerguardd-v2.service"' 'exit 1'; }
+no_masks() { without systemctl '"--global is-enabled "*' 'exit 1'; }
+no_user_masks() { without systemctl '"--user show "*' 'exit 1'; }
+no_id() { without systemctl '*InvocationID*' 'exit 1'; }
+no_id_later() { without systemctl '*InvocationID*' '{ if [[ -e /tmp/asked ]]; then exit 1; fi; : > /tmp/asked; }'; }
+no_kill() { without systemctl '"kill "*' 'exit 1'; }
+no_upgrade_status() { stand_in aurora-speaker-upgrade <<< "$dies"; }
+no_exit_status() { without systemctl '*ExecMainStatus*' 'exit 1'; }
+refused() {
+  stand_in aurora-speaker-upgrade <<< 'echo "{\"switched\": false}"'
+  without systemctl '"start aurora-speaker-upgrade.service"' 'exit 0'
+}
+no_reason() { refused; stand_in journalctl <<< "$dies"; }
+no_result() { refused; without systemctl '*"Result speakerguardd-v2.service"' 'exit 1'; }
+no_inotifywait() { stand_in inotifywait <<< "$dies"; }
+no_record() { stand_in inotifywait <<< 'echo established >&2; exec /realbin/sleep 60'; }
+no_method() { rm var/lib/speakerguardd/selfcheck.json; }
+no_amplifiers_said() { without jq '*sgv2.speaker*' "$dies"; }
+real_jq() { stand_in jq <<< 'exec /realbin/jq "$@"'; no_amplifiers_said; }
+no_pw_dump() { without pw-dump '*' 'exit 1'; }
+no_nothing_left() { stand_in pgrep <<< "$dies"; umount usr/bin; inside_ready=''; }
 inside() { chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux "$@" < /dev/null; }
 
 # NAME, what the log must have, how the system differs, what runs in it.
@@ -220,6 +336,50 @@ cases=(
   '  no kernel arguments|^RESULT STOPPED: the kernel arguments could not||init no_cmdline'
   "  a file of the kit is not copied|^RESULT STOPPED: the kit's own files||init no_copy"
   "  its system has no /sys|^RESULT STOPPED: the kit's system has no /sys||init no_sys"
+  'the gate before Game Mode, all is well|^RESULT the gate is open$||sound_gate'
+  '  lib is not there|lib: No such file||sound_gate no_lib'
+  '  lib is empty|cannot create directory||sound_gate empty_lib'
+  '  lib cannot be read|lib: [Ii]s a directory||sound_gate lib_is_a_folder'
+  '  it cannot write its result|cannot create directory||sound_gate no_report'
+  "  the kit's rule is not there|rule that closes the sound devices is not||sound_gate no_kits_rule"
+  '  udevadm dies|udev did not come to rest||sound_gate no_udevadm'
+  '  the card is not in /sys|PipeWire may use card0||sound_gate no_card_in_sys'
+  '  nothing runs as the user|open could not be looked at||sound_gate no_runuser'
+  '  the user can open a sound device|user can open /dev/snd/pcmC0D0p|chmod 600 dev/snd/pcmC0D0p|sound_gate'
+  'the gate without /dev/fd, which it does not need|^RESULT the gate is open$||sound_gate no_dev_fd'
+  'the check of the speakers, all is well|^RESULT Game Mode may start$||speakers'
+  '  lib is not there|own functions or its report are not there||speakers no_lib'
+  '  the same, and PipeWire stays away|^after it: PipeWire is /dev/null$||speakers no_lib'
+  '  lib is gone at the end|^after it: PipeWire is /dev/null$||speakers : no_lib'
+  '  the same, and speakerguardd is stopped|^after it: stopped, times: [4-9]$||speakers : no_lib'
+  '  lib is empty|own functions or its report are not there||speakers empty_lib'
+  '  it cannot write its result|own functions or its report are not there||speakers no_report'
+  '  the steps with speakerguardd are not there|check of the speakers is not there||speakers no_speakers'
+  '  no arguments|arguments could not be read||speakers no_arguments'
+  '  nothing runs as the user|open could not be looked at||speakers no_runuser'
+  '  pgrep dies|PipeWire runs before the check||speakers no_pgrep'
+  "  only for speakerguardd's helper|connects the amplifiers runs||speakers no_pgrep_session"
+  '  pgrep dies at the end|something is left of speakerguardd||speakers : no_nothing_left'
+  '  no card|has no sound card with speakers||speakers no_card'
+  "  the speakers' PCM says nothing|PCMs are not closed||speakers no_status"
+  '  no word on what is masked|speakerguardd-v2.service is not masked||speakers no_loadstate'
+  '  nor for every user|is not masked for every user||speakers no_masks'
+  '  nor for the user|speakerguardd-v2-session.service is not masked$||speakers no_user_masks'
+  "  no word on the layer's speakers-off|speakers-off.service does not end||speakers no_guard"
+  '  how the upgrade ended is not known|could not run||speakers no_exit_status'
+  '  nor whether speakerguardd has the speakers|does not say how it ended||speakers no_upgrade_status'
+  '  which run of speakerguardd it is is not known|could not be killed||speakers no_id'
+  '  nor after it was killed|killed: it does not come back||speakers no_id_later'
+  '  it cannot be killed|could not be killed||speakers no_kill'
+  '  inotifywait dies|record of opened sound devices has ended||speakers no_inotifywait'
+  '  it writes nothing|record of opened sound devices has ended||speakers no_record'
+  "  the self-check's record is not there|something opened pcmC0D1p||speakers no_method"
+  "  PipeWire's nodes cannot be listed|has the amplifiers. node, or does not say||speakers real_jq"
+  '  PipeWire does not answer|does not list the speakers. output||speakers no_pw_dump'
+  "speakers that speakerguardd refuses|^RESULT Game Mode may start$||speakers refused"
+  '  no journal, so no reason|there is no reason||speakers no_reason'
+  '  how speakerguardd ended is not known|does not get ready||speakers no_result'
+  'the check of the speakers without /dev/fd, which it does not need|^RESULT Game Mode may start$||speakers no_dev_fd'
   "the kernel's modules, all is well|^RESULT PASS$||modules :"
   '  no list of what is built in|modules.builtin||modules "rm modules/modules.builtin"'
   '  an empty one|does not say what is built in||modules ": > modules/modules.builtin"'

@@ -4,47 +4,56 @@
 # here for step 4, in which the amplifiers are connected.
 guard=steamos-aurora-speakers-off.service
 opens=$out/sound-opened.txt    # the sound devices that were opened, in this order
-allowed=0 marks=0 step=2 refused=
+marks=0 seen=0 step=2 refused=
 
 protected() { [[ $(state "$speakerguardd" ActiveState) == active ]] && ! no_graph; }
-said() { journalctl -b "_SYSTEMD_UNIT=$1" -o cat | tail -n 3 | paste -sd' '; }
+said() { journalctl -q -b "_SYSTEMD_UNIT=$1" -o cat | tail -n 3 | paste -sd' '; }
 # The layer's speakers-off has decided, and lets speakerguardd start again.
-settled() { [[ ! -e /run/steamos-aurora-speakers-off && $(state "$guard" ActiveState) != *activating ]]; }
+settled() { decided=$(state "$guard" ActiveState); [[ ! -e /run/steamos-aurora-speakers-off && $decided == @(inactive|failed) ]]; }
 
 # Who opens a PCM closes it within milliseconds, so /proc/asound does not show
 # it. inotifywait does, but a record that was never written looks like one
 # without an open. So it has to show an open made here, each time it is read,
 # and with that it is complete up to now.
-recorded() {
+recorded() { # sets opened: the PCMs that were opened since the last time
   local mark=kit-$(( ++marks )) status=0
   : > "/dev/snd/$mark"
-  within 10 grep -qx "$mark" "$opens" || status=1
+  within 10 up_to "$mark" || status=1
   rm -f -- "/dev/snd/$mark"
   return "$status"
 }
+up_to() { # MARK
+  local i lines=()
+  opened=()
+  mapfile -t lines < "$opens"
+  for (( i = seen; i < ${#lines[@]}; i++ )); do
+    case ${lines[i]} in
+      "$1") seen=$(( i + 1 )); return 0 ;;
+      pcm*) opened+=("${lines[i]}") ;;
+    esac
+  done
+  return 1
+}
 look() { # WHAT: the speakers' PCMs are closed, and nobody opened one since the last look
-  local new
   within 60 settled || stop "$1: $guard does not end"
-  [[ $(state "$guard" ActiveState) != failed ]] || stop "$1: $guard failed ($(said "$guard"))"
+  [[ $decided == inactive ]] || stop "$1: $guard failed ($(said "$guard"))"
   closed || stop "$1: the speakers' PCMs are not closed"
   # Before PipeWire starts: it opens what it can.
   closed_to_user
   (( ${#failures[@]} == 0 )) || exit 1
   recorded || stop "$1: the record of opened sound devices has ended"
-  new=$(grep '^pcm' "$opens" | tail -n +$(( allowed + 1 )))
-  if [[ -n $new ]]; then
+  if (( ${#opened[@]} )); then
     # Only speakerguardd's self-check may, and only where it reads the speakers'
     # voltage and current. Its own record says so: "derived".
-    [[ $step == 2 && $(jq -r .method /var/lib/speakerguardd/selfcheck.json 2> /dev/null) == derived ]] \
-      && ! grep -qvE '^pcmC[0-9]+D(1p|2c)$' <<< "$new" || stop "$1: something opened $(sort -u <<< "$new" | paste -sd' ')"
-    allowed=$(grep -c '^pcm' "$opens")
-    note "$1: the self-check opened the speakers' PCM or its sense PCM, $(wc -l <<< "$new") times"
+    [[ $step == 2 && $(jq -r .method /var/lib/speakerguardd/selfcheck.json 2> /dev/null) == derived && " ${opened[*]}" =~ ^(\ pcmC[0-9]+D(1p|2c))+$ ]] \
+      || stop "$1: something opened $(printf '%s\n' "${opened[@]}" | sort -u | paste -sd' ')"
+    note "$1: the self-check opened the speakers' PCM or its sense PCM, ${#opened[@]} times"
   fi
   pass "$1: the speakers' PCMs are closed"
 }
 
 step_2() {
-  local before
+  local before switched
   inotifywait -m -e open --format %f /dev/snd > "$opens" 2> "$out/sound-watch.txt" &
   within 10 grep -qs established "$out/sound-watch.txt"
   look "before speakerguardd"
@@ -58,7 +67,9 @@ step_2() {
   (( $(state "$upgrade" ExecMainStatus) < 2 )) || stop "$upgrade could not run: $(said "$upgrade")"
   # Where it had nothing to do because an earlier start did it, it leaves this to
   # the unit's own start.
-  if [[ $(aurora-speaker-upgrade status | jq -r .switched) == true ]]; then
+  switched=$(aurora-speaker-upgrade status | jq -r .switched)
+  [[ $switched == @(true|false) ]] || stop "$upgrade does not say how it ended"
+  if [[ $switched == true ]]; then
     systemctl start "$speakerguardd"
     within 60 protected || stop "speakerguardd does not get ready: $(said "$speakerguardd")"
   elif [[ $(state "$speakerguardd" Result) != @(success|exec-condition) ]]; then
@@ -73,8 +84,8 @@ step_2() {
   look "speakerguardd runs"
 
   before=$(state "$speakerguardd" InvocationID)
-  systemctl kill --kill-whom=main --signal=KILL "$speakerguardd"
-  again() { protected && [[ $(state "$speakerguardd" InvocationID) != "$before" ]]; }
+  [[ -n $before ]] && systemctl kill --kill-whom=main --signal=KILL "$speakerguardd" || stop "speakerguardd could not be killed"
+  again() { local now; now=$(state "$speakerguardd" InvocationID); protected && [[ -n $now && $now != "$before" ]]; }
   within 30 again || stop "speakerguardd killed: it does not come back"
   look "speakerguardd killed, and back"
 
@@ -100,15 +111,20 @@ step_2() {
   look "speakerguardd repaired"
 }
 
-# The speakers' output, which programs can choose, and anything of speakerguardd's.
-output() { as_user pw-dump 2> /dev/null | jq -er 'first(.[] | .info.props // {} | select(."media.class" == "Audio/Sink") | ."node.name" // "" | select(startswith("sgv2.voicing.")))'; }
-no_output() { as_user pw-dump 2> /dev/null | jq -e 'any(.[]; .type == "PipeWire:Interface:Core") and all(.[]; .info.props // {} | (."media.class" // "" | startswith("Audio/Sink") | not) or (."node.name" // "" | startswith("sgv2.") | not))' > /dev/null; }
+# The speakers' output, which programs can choose.
+output() { name=$(as_user pw-dump 2> /dev/null | jq -er 'first(.[] | .info.props // {} | select(."media.class" == "Audio/Sink") | ."node.name" // "" | select(startswith("sgv2.voicing.")))'); }
+no_node() { # CONDITION, in jq's language: PipeWire answers, and has no such node
+  as_user pw-dump 2> /dev/null | jq -e "any(.[]; .type == \"PipeWire:Interface:Core\") and all(.[]; .info.props // {} | $1 | not)" > /dev/null
+}
+no_output() { no_node '(."media.class" // "" | startswith("Audio/Sink")) and (."node.name" // "" | startswith("sgv2."))'; }
+# Without their node nothing can lead to the amplifiers either.
+no_amplifiers() { no_node '."node.name" // "" | startswith("sgv2.speaker")'; }
 zeros_arrive() { as_user pw-link -l | grep -A 1 "^$name:" | grep -q 'pw-cat:'; }
 leads_nowhere() { # WHAT
   silent
   (( ${#failures[@]} == 0 )) || exit 1
-  ! as_user pw-link -l | grep -q 'sgv2\.speaker' || stop "$1: something is connected with the amplifiers"
-  ! pgrep -f speakerguardd-session > /dev/null || stop "$1: what connects the amplifiers runs"
+  no_amplifiers || stop "$1: PipeWire has the amplifiers' node, or does not say"
+  none_runs -f speakerguardd-session || stop "$1: what connects the amplifiers runs"
 }
 
 step_3() {
@@ -120,8 +136,7 @@ step_3() {
   for unit in "${pipewire[@]}"; do rm "/run/systemd/user/$unit"; done
   as_user systemctl --user daemon-reload
   as_user systemctl --user start pipewire.service wireplumber.service || stop "PipeWire does not start"
-  within 60 output > /dev/null || stop "PipeWire does not list the speakers' output"
-  name=$(output)
+  within 60 output || stop "PipeWire does not list the speakers' output"
   # The volumes in it are only for the reader.
   { as_user wpctl status; as_user pw-link -l; as_user pw-dump; } > "$out/speakers.txt" 2>&1
   leads_nowhere "PipeWire lists $name"

@@ -22,9 +22,11 @@
 # usage: sound             step 1, and steps 2 and 3 if they are asked for
 #        sound afterwards  kit-sound.service's ExecStopPost=
 export PATH=/usr/bin
+# Without lib nothing is checked. What cleans up goes on and stops what runs.
+failures=()
+fail() { failures+=("$*"); echo "kit: FAIL $*"; }
 # shellcheck source=lib
-source /run/initramfs/kit/lib
-mkdir -p "$out"
+source /run/initramfs/kit/lib && mkdir -p "$out" || { fail "the kit's own functions or its report are not there"; [[ ${1:-} == afterwards ]] || exit 1; }
 speakerguardd=speakerguardd-v2.service upgrade=aurora-speaker-upgrade.service
 session="speakerguardd-v2-session.service"
 pipewire=(pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service)
@@ -36,15 +38,18 @@ within() { # SECONDS COMMAND...
   until "${@:2}"; do (( SECONDS < end )) || return 1; sleep 0.2; done
 }
 state() { systemctl show -P "$2" "$1"; }
+# None, and pgrep could look: it ends with 1 then, and with something else if not.
+none_runs() { pgrep "$@" > /dev/null; (( $? == 1 )); }
 no_graph() { ! compgen -G '/run/speakerguardd-graph/pipewire/*' > /dev/null; }
-no_pipewire() { ! pgrep -x 'pipewire.*|wireplumber' > /dev/null; }
+no_pipewire() { none_runs -x 'pipewire.*|wireplumber'; }
 # The Mac's own speakers are PCM 1 of the card that has the Mac's name. Its PCM 0,
 # the headphone jack's, goes to them as well until "Speaker Playback Mux" is
 # switched. So none that plays may be open there.
 card() { compgen -G '/proc/asound/Apple[JK][0-9]*/pcm1p' > /dev/null; }
 closed() {
   local status
-  for status in /proc/asound/Apple[JK][0-9]*/pcm*p/sub*/status; do
+  # Without a match, the pattern itself is no file that says "closed".
+  for status in /proc/asound/Apple[JK][0-9]*/pcm1p/sub*/status /proc/asound/Apple[JK][0-9]*/pcm*p/sub*/status; do
     [[ -r $status && $(< "$status") == closed ]] || return 1
   done
 }
@@ -69,7 +74,7 @@ step_1() {
 }
 
 nothing_left() {
-  no_pipewire && no_graph && ! pgrep -f speakerguardd > /dev/null \
+  no_pipewire && no_graph && none_runs -f speakerguardd \
     && [[ $(state "$speakerguardd" ActiveState) == inactive ]] && closed
 }
 afterwards() {
@@ -100,7 +105,7 @@ afterwards() {
     for unit in "${pipewire[@]}"; do rm "/run/systemd/user/$unit"; done
   fi
   # For checks, which has no result of this unless it got here.
-  sed -n 's/^FAIL //p' "$out/results.txt" > "$out/sound-card-failures.txt"
+  sed -n 's/^FAIL //p' "$out/results.txt" > "$out/sound-card-failures.txt" || fail "the results could not be read"
   (( ${#failures[@]} == 0 ))
 }
 
@@ -108,9 +113,12 @@ if [[ ${1:-} == afterwards ]]; then
   afterwards
   exit
 fi
+# Only a kit with --audio has this service.
+[[ $(argument audio) == 1 ]] || stop "the kit's arguments could not be read"
 step_1
 [[ $(argument speakers) == selfcheck ]] || exit 0
 # shellcheck source=speakers
-source "$kit/speakers"
+source "$kit/speakers" || stop "the kit's check of the speakers is not there"
 step_2
 [[ -n $refused ]] || step_3
+(( ${#failures[@]} == 0 ))

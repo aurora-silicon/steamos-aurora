@@ -4,8 +4,7 @@
 # else that helps to read a failure is only kept.
 export PATH=/usr/bin
 # shellcheck source=lib
-source /run/initramfs/kit/lib
-cd "$out" || exit 1
+source /run/initramfs/kit/lib && cd "$out" || exit 1
 other=B
 [[ $slot == A ]] || other=A
 # First, so that the report has it whatever else fails.
@@ -19,8 +18,8 @@ gates=(sound-gate)
 for gate in "${gates[@]}"; do
   # sound-gate does not even start when the check before it failed.
   (( ${#failures[@]} == before )) || break
-  if [[ ! -e $out/$gate-failures.txt ]]; then fail "there is no result of the $gate check"; continue; fi
-  while read -r line; do [[ -z $line ]] || fail "$line"; done < "$out/$gate-failures.txt"
+  lines=$(< "$out/$gate-failures.txt") || fail "there is no result of the $gate check"
+  while read -r line; do [[ -z $line ]] || fail "$line"; done <<< "$lines"
 done
 if (( ${#failures[@]} > before )); then finish_step; exit; fi
 [[ $(argument audio) != 1 || $(argument speakers) == selfcheck ]] || skip "the speakers' protection (kit.speakers=selfcheck)"
