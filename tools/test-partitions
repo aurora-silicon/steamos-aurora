@@ -1,0 +1,426 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Run the first-boot installer's change of the partition table on a loop disk
+with a table like a Mac's, and cut the power at every command and inside each
+write of the table. At every moment the table that is read must hold Root or
+all of SteamOS's partitions, the next start must finish the change, and every
+other partition must stay as it was, byte for byte.
+
+firstboot, install-steamos, sfdisk, partx, blkid and udev are the real ones.
+The network, the keyboard and Valve's bundle are stand-ins, and the install
+ends where it would write SteamOS.
+
+usage: sudo tools/test-partitions [WORK]
+Needs util-linux with sfdisk --sector-size, jq, dosfstools and e2fsprogs.
+WORK is a directory for the disk images, about 1 GB; best on btrfs."""
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zlib
+from pathlib import Path
+
+repo = Path(__file__).resolve().parent.parent
+if os.geteuid():
+    raise SystemExit('test-partitions: needs root, for a loop disk')
+# Its mounts stay its own.
+if os.readlink('/proc/self/ns/mnt') == os.environ.get('OUTSIDE', os.readlink('/proc/self/ns/mnt')):
+    os.environ['OUTSIDE'] = os.readlink('/proc/self/ns/mnt')
+    os.execvp('unshare', ['unshare', '--mount', '--propagation', 'private', sys.executable, __file__, *sys.argv[1:]])
+work = Path(tempfile.mkdtemp(prefix='test-partitions-', dir=sys.argv[1] if len(sys.argv) > 1 else None))
+MIB = 1 << 20
+APFS, ISC, RECOVERY = (f'{x}-11AA-AA11-00306543ECAC' for x in
+                       ('7C3457EF-0000', '69646961-6700', '52637672-7900'))
+LINUX = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
+EFI = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
+NAMES = ['efi-A', 'rootfs-A', 'var-A', 'efi-B', 'rootfs-B', 'var-B', 'home']
+ROOTFS_BYTES = 96 * MIB + 4096
+ROOT_FS, BOOT_FS = str(uuid.uuid4()), str(uuid.uuid4())
+passed = 0
+
+
+def run(*command, **options):
+    result = subprocess.run([str(c) for c in command], text=True, capture_output=True, **options)
+    if result.returncode:
+        raise SystemExit(f'test-partitions: {" ".join(map(str, command))}: {result.stderr or result.stdout}')
+    return result.stdout.strip()
+
+
+def check(good, what):
+    global passed
+    if not good:
+        raise SystemExit(f'FAIL  {what}')
+    passed += 1
+    print(f'ok    {what}', flush=True)
+
+
+# The scripts, with each path of the running system inside one Mac's directory.
+code, tools = work / 'code', work / 'bin'
+code.mkdir()
+tools.mkdir()
+for script in ('firstboot', 'install-steamos'):
+    text = (repo / 'firstboot' / script).read_text()
+    for path, inside in (('/usr/lib/steamos-aurora', '$MAC/lib'), ('/run/steamos-firstboot', '$MAC/run'),
+                         ('/sys/firmware/devicetree/base', '$MAC/dt')):
+        text = text.replace(path, inside)
+    (code / script).write_text(text)
+shutil.copy(repo / 'firstboot/partitions.conf', code)
+# The first-boot image also has these of the layer's.
+for shared in (repo / 'layer/files/usr/lib/steamos-aurora').glob('*.sh'):
+    shutil.copy(shared, code)
+(code / 'layout').write_text(f'IMAGE_VERSION=test\nBOOT_UUID={BOOT_FS}\nROOT_UUID={ROOT_FS}\n')
+(code / 'valve-bundle.sh').write_text('''
+valve_url() { echo "$1"; }
+valve_split() { :; }
+valve_verify() { :; }
+valve_unpack() { mkdir "$1/bundle"; }
+valve_manifest() { [[ $2 == update.version ]] && echo "$BUILD_ID" || echo "$ROOTFS_BYTES"; }
+valve_extract() { # the end of this test's install
+  for name in "${names[@]}"; do echo "$name $(blkid -p -o value -s PART_ENTRY_UUID "${dev[$name]}")"; done > "$MAC/reached"
+  ls "$esp/aurora" > "$MAC/esp-files"
+  exit 1
+}
+''')
+
+
+def stand_in(path, text):
+    path.write_text(f'#!/bin/sh\n{text}\n')
+
+
+for name in ('keyboard', 'network'):
+    stand_in(code / name, 'exit 0')
+for name in ('dmesg', 'iw'):
+    stand_in(tools / name, 'exit 0')
+stand_in(tools / 'curl', 'while [ "$1" != -o ]; do shift; done; echo bundle > "$2"')
+stand_in(tools / 'systemctl', 'echo "systemctl $*" >> "$MAC/systemctl"')
+# Nothing but the test's own disk is ever changed.
+for name in ('dd', 'sfdisk', 'partx', 'flock', 'mount', 'umount'):
+    stand_in(tools / name, f'''for word; do case $word in
+  "$LOOP" | "$LOOP"p[0-9]* | [io]f="$LOOP") ;;
+  /dev/* | [io]f=/dev/*) echo "{name}: not the test's disk: $word" >&2; exit 97 ;;
+esac; done
+exec {shutil.which(name)} "$@"''')
+# What a power cut would leave: what has reached the disk before each command,
+# once for each change.
+stand_in(tools / 'snapshot', '''now=$(stat -c '%y %b' "$DISK")
+[ "$now" != "$(cat "$CUTS/last")" ] || exit 0
+echo "$now" > "$CUTS/last"
+n=$(ls "$CUTS" | grep -c img)
+cp --reflink=auto --sparse=always "$DISK" "$CUTS/$(printf %03d "$n").img"
+echo "$1" > "$CUTS/$(printf %03d "$n").before"''')
+(work / 'cuts.sh').write_text(
+    '[[ $0 == */install-steamos ]] && { set -T; trap \'snapshot "$BASH_COMMAND"\' DEBUG; }\n:\n')
+for path in [*code.iterdir(), *tools.iterdir()]:
+    path.chmod(0o755)
+
+
+class Table:
+    """A disk image's GPT: the copy at its start, or the backup at its end."""
+
+    def __init__(self, image, sector, backup=False):
+        with open(image, 'rb') as file:
+            self.end = file.seek(0, 2) // sector
+
+            def read(first, size):
+                file.seek(first * sector)
+                return file.read(size)
+            self.protective = read(0, sector)
+            header = bytearray(read(self.end - 1 if backup else 1, sector)[:92])
+            crc, = struct.unpack_from('<I', header, 16)
+            struct.pack_into('<I', header, 16, 0)
+            self.first, self.last = struct.unpack_from('<QQ', header, 40)
+            self.guid = bytes(header[56:72])
+            at, count, size, entries_crc = struct.unpack_from('<QIII', header, 72)
+            self.valid = header[:8] == b'EFI PART' and crc == zlib.crc32(header)
+            self.entries = {}
+            if self.valid:
+                raw = read(at, count * size)
+                self.valid = zlib.crc32(raw) == entries_crc
+                self.entries = {i // size + 1: raw[i:i + size] for i in range(0, len(raw), size) if any(raw[i:i + 16])}
+
+    def named(self):
+        return {str(uuid.UUID(bytes_le=e[16:32])).upper(): slot for slot, e in self.entries.items()}
+
+    def extent(self, slot):
+        first, last = struct.unpack_from('<QQ', self.entries[slot], 32)
+        return first, last + 1
+
+
+def new_mac(image, sector):
+    """macOS, its startup container for SteamOS, the ESP, Boot and Root, another
+    system after them and Apple's Recovery, numbered as on a Mac."""
+    mib = MIB // sector
+    end = 40 * 1024 * mib
+    first = 2 + 16384 // sector + (6 if sector == 512 else 0)
+    last = end - 2 - 16384 // sector
+    sizes = [(1, 500 * mib, ISC, 'iBootSystemContainer', 'RequiredPartition'),
+             (2, 4096 * mib, APFS, 'Container', 'RequiredPartition NoBlockIOProtocol GUID:48,60,63'),
+             (4, 2384 * mib, APFS, 'Stub \\x22\\xc3\\xa4\\x22', ''),
+             (5, 64 * mib, EFI, 'EFI - STEAM', ''), (6, 64 * mib, LINUX, 'Boot', ''),
+             (9, 16 * 1024 * mib + 8 * 4096 // sector, LINUX, 'Root', ''),
+             (7, 1024 * mib, LINUX, 'other system', 'LegacyBIOSBootable')]
+    script = ['label: gpt', f'first-lba: {first}', f'last-lba: {last}', '']
+    at = first
+    for number, size, kind, name, attributes in sizes:
+        script.append(f'{number} : start={at}, size={size}, type={kind}, name="{name}", attrs="{attributes}"')
+        at += size
+    script.append(f'3 : start={last + 1 - 1024 * mib}, size={1024 * mib}, type={RECOVERY}, name="RecoveryOSContainer"')
+    with image.open('wb') as file:
+        file.truncate(end * sector)
+    run('sfdisk', '-q', '--sector-size', sector, image, input='\n'.join(script))
+    # An attribute no tool names, in both copies of the table.
+    with image.open('r+b') as file:
+        for header_at, entries_at in ((1, 2), (end - 1, end - 1 - 16384 // sector)):
+            file.seek(entries_at * sector)
+            entries = bytearray(file.read(16384))
+            entries[128 + 48 + 2] |= 0x10
+            file.seek(entries_at * sector)
+            file.write(entries)
+            file.seek(header_at * sector)
+            header = bytearray(file.read(92))
+            struct.pack_into('<I', header, 88, zlib.crc32(entries))
+            struct.pack_into('<I', header, 16, 0)
+            struct.pack_into('<I', header, 16, zlib.crc32(header))
+            file.seek(header_at * sector)
+            file.write(header)
+        table = Table(image, sector)
+        for slot in table.entries:
+            for edge in (table.extent(slot)[0] * sector, table.extent(slot)[1] * sector - MIB):
+                file.seek(edge)
+                file.write(os.urandom(MIB))
+    with Loop(image, sector) as loop:
+        run('mkfs.vfat', '-n', 'EFI - STEAM', f'{loop}p5')
+        run('mkfs.ext4', '-q', '-F', '-U', BOOT_FS, f'{loop}p6')
+        run('mkfs.ext4', '-q', '-F', '-U', ROOT_FS, f'{loop}p9', 16 * MIB // 1024)
+        with Mounted(f'{loop}p5') as esp:
+            (esp / 'omarchy').mkdir()
+            (esp / 'omarchy/install.conf').write_text('encrypt=0\n')
+        with Mounted(f'{loop}p6') as boot:
+            (boot / 'steamos').mkdir()
+            (boot / 'steamos/release').write_text(
+                f'BUILD_ID=1\nROOTFS_BYTES={ROOTFS_BYTES}\nBUNDLE_URL=bundle\nSTORE_URL=store\n')
+    return image
+
+
+class Loop:
+    def __init__(self, image, sector):
+        self.image, self.sector = image, sector
+
+    def __enter__(self):
+        self.loop = run('losetup', '--find', '--show', '--partscan', '--sector-size', self.sector, self.image)
+        try:
+            for slot in Table(self.image, self.sector).entries:
+                run('udevadm', 'wait', '--timeout=30', f'{self.loop}p{slot}')
+        except SystemExit:
+            self.__exit__()
+            raise
+        return self.loop
+
+    def __exit__(self, *_):
+        run('losetup', '--detach', self.loop)
+        # A program that still looks at it delays that, and the next disk has
+        # the same UUIDs.
+        for _ in range(200):
+            if not Path('/sys/block', Path(self.loop).name, 'loop').exists():
+                return
+            time.sleep(0.05)
+        raise SystemExit(f'test-partitions: {self.loop} is still in use')
+
+
+class Mounted:
+    def __init__(self, device):
+        self.device, self.target = device, work / 'mnt'
+
+    def __enter__(self):
+        self.target.mkdir(exist_ok=True)
+        run('mount', self.device, self.target)
+        return self.target
+
+    def __exit__(self, *_):
+        run('umount', self.target)
+
+
+def start(image, sector, cuts=None):
+    """Start the first-boot system once. True if the install got to SteamOS."""
+    mac = work / 'mac'
+    shutil.rmtree(mac, ignore_errors=True)
+    (mac / 'dt/chosen').mkdir(parents=True)
+    shutil.copytree(code, mac / 'lib')
+    table = Table(image, sector)
+    esp = next(name for name, slot in table.named().items() if slot == 5)
+    (mac / 'dt/chosen/asahi,efi-system-partition').write_text(esp.lower())
+    with Loop(image, sector) as loop:
+        environment = os.environ | {'MAC': str(mac), 'LOOP': loop, 'DISK': str(image), 'BLKID_FILE': str(mac / 'blkid'),
+                                    'PATH': f'{tools}:{os.environ["PATH"]}'}
+        if cuts:
+            cuts.mkdir()
+            (cuts / 'last').touch()
+            environment |= {'CUTS': str(cuts), 'BASH_ENV': str(work / 'cuts.sh')}
+        output = subprocess.run(['unshare', '--mount', '--propagation', 'private', mac / 'lib/firstboot'],
+                                env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, timeout=120).stdout
+    if (mac / 'systemctl').exists():
+        raise SystemExit(f'FAIL  the first boot restarts the Mac:\n{output}')
+    return (mac / 'reached').exists(), output
+
+
+def contents(image, sector, table, slots):
+    result = {}
+    with image.open('rb') as file:
+        for slot in slots:
+            digest = hashlib.sha256()
+            for edge in (table.extent(slot)[0] * sector, table.extent(slot)[1] * sector - MIB):
+                file.seek(edge)
+                digest.update(file.read(MIB))
+            result[slot] = digest.hexdigest()
+    return result
+
+
+def others_kept(before, table):
+    """All but Root's entry, raw, in the slots they had, and the table's own fields."""
+    kept = {slot: entry for slot, entry in before.entries.items() if slot != 9}
+    return (table.valid and all(table.entries.get(slot) == entry for slot, entry in kept.items())
+            and (table.guid, table.first, table.last, table.protective)
+            == (before.guid, before.first, before.last, before.protective))
+
+
+def has(before, table):
+    """Which partitions are in Root's space: 'Root', 'SteamOS' or something else."""
+    extra = {slot: entry for slot, entry in table.entries.items() if before.entries.get(slot) != entry or slot == 9}
+    if extra == {9: before.entries[9]}:
+        return 'Root'
+    names = [entry[56:].decode('utf-16le').rstrip('\0') for entry in
+             sorted(extra.values(), key=lambda e: struct.unpack_from('<Q', e, 32))]
+    return 'SteamOS' if names == NAMES else f'{names or "nothing"}'
+
+
+def finished(before, base, image, sector, what):
+    """The install got to SteamOS, on a disk where only Root was replaced."""
+    good, output = start(image, sector)
+    if not good:
+        print(output)
+    check(good, f'{what}: the start finishes the change')
+    table, backup = Table(image, sector), Table(image, sector, backup=True)
+    same = [slot for slot in before.entries if slot not in (5, 6, 9)]
+    extents = sorted(table.extent(slot) for slot, entry in table.entries.items() if before.entries.get(slot) != entry)
+    root, mib = before.extent(9), MIB // sector
+    reached = dict(line.split() for line in (work / 'mac/reached').read_text().splitlines())
+    wrong = [name for name, right in {
+        'another partition': others_kept(before, table), 'the backup table': backup.valid and table.entries == backup.entries,
+        'data of another partition': contents(image, sector, table, same) == contents(base, sector, before, same),
+        'the names': has(before, table) == 'SteamOS' and list(reached) == NAMES,
+        'the UUIDs': {u.upper() for u in reached.values()} <= set(table.named()),
+        'the space': extents[0][0] == -(-root[0] // mib) * mib and extents[-1][1] == root[1]
+        and all(a[1] == b[0] for a, b in zip(extents, extents[1:])),
+        'the ESP': set((work / 'mac/esp-files').read_text().split()) - {'steamos-firstboot-report.txt'} == {'replaced-root.json'}}.items() if not right]
+    check(not wrong, '  Root alone is replaced, in its space; every other partition, both tables and the ESP are right'
+          + (f': not {", ".join(wrong)}' if wrong else ''))
+
+
+def refused(image, sector, message, what):
+    table = Table(image, sector)
+    good, output = start(image, sector)
+    after = Table(image, sector)
+    if good or not re.search(message, output):
+        print(output)
+    check(not good and re.search(message, output) and after.entries == table.entries, f'{what}: refused, nothing changed')
+
+
+def copy(source, name):
+    run('cp', '--reflink=auto', '--sparse=always', source, work / name)
+    return work / name
+
+
+def test(sector):
+    print(f'== {sector}-byte sectors')
+    base = new_mac(work / f'base-{sector}.img', sector)
+    before = Table(base, sector)
+    cuts = work / f'cuts-{sector}'
+    good, output = start(copy(base, 'first.img'), sector, cuts)
+    if not good:
+        print(output)
+    check(good, 'a first install changes the table')
+    finished(before, base, copy(work / 'first.img', 'again.img'), sector, 'started again')
+
+    snapshots = sorted(cuts.glob('*.img'))
+    writes, planned = [], None
+    previous = before
+    for snapshot in snapshots:
+        what = f'power cut {snapshot.stem}, before "{snapshot.with_suffix(".before").read_text().strip()[:60]}"'
+        table = Table(snapshot, sector)
+        state = has(before, table)
+        check(others_kept(before, table) and state in ('Root', 'SteamOS'), f'{what}: the table has {state}')
+        backup = Table(snapshot, sector, backup=True)
+        if (table.entries, backup.entries) != previous:
+            writes.append(snapshot)
+        previous = (table.entries, backup.entries)
+        finished(before, base, copy(snapshot, 'cut.img'), sector, '  then')
+        with Loop(copy(snapshot, 'look.img'), sector) as loop, Mounted(f'{loop}p5') as esp:
+            if state == 'Root' and (esp / 'aurora/planned-partitions.json').exists():
+                planned = planned or snapshot
+    # The first is the table as it was.
+    check(len(writes) == 3 and planned, 'the table changed in two writes, after its plan was on the ESP')
+
+    # A cut inside a write: some of its sectors are new.
+    def torn(old, new, first, count):
+        for sectors in range(1, count):
+            image = copy(old, 'torn.img')
+            with new.open('rb') as source, image.open('r+b') as target:
+                source.seek(first * sector)
+                target.seek(first * sector)
+                target.write(source.read(sectors * sector))
+            yield sectors, image
+    end, entries = before.end, 16384 // sector
+    for sectors, image in torn(writes[0], writes[1], end - entries - 1, entries + 1):
+        table = Table(image, sector)
+        if not (others_kept(before, table) and has(before, table) == 'Root'):
+            check(False, f'{sectors} sectors of the backup written: Root is there')
+    finished(before, base, image, sector, 'a cut inside the write of the backup')
+    good = True
+    for sectors, image in torn(writes[1], writes[2], 1, entries + 1):
+        table, backup = Table(image, sector), Table(image, sector, backup=True)
+        good &= others_kept(before, backup) and has(before, backup) == 'SteamOS'
+    check(good, 'a cut inside the write of the table that is read: the backup is whole, and new')
+
+    def without_root(name):
+        image = copy(planned, name)
+        run('sfdisk', '-q', '--sector-size', sector, '--delete', image, 9)
+        return image
+    finished(before, base, without_root('gone.img'), sector, 'Root gone, nothing in its place, the plan on the ESP')
+    image = without_root('foreign.img')
+    run('sfdisk', '-q', '--sector-size', sector, '--append', image,
+        input=f'start={before.extent(9)[0] + 5000 * MIB // sector}, size={100 * MIB // sector}, name=foreign')
+    refused(image, sector, 'space holds other partitions', 'the same with another partition in the space')
+    image = without_root('used.img')
+    with image.open('r+b') as file:
+        file.seek(before.extent(9)[0] * sector)
+        file.write(bytes(MIB))
+    refused(image, sector, 'does not start with the placeholder', 'the same with the space used in between')
+    other = before.extent(7)[1]
+    for name, message, change in (
+            ('another Root', 'not for the recorded Root', lambda plan: {'root': str(uuid.uuid4())}),
+            ('one partition less', 'change more than Root', lambda plan: {'layout': plan['layout'][:-1]}),
+            ('a partition outside the space', 'change more than Root', lambda plan: {'layout': [
+                *plan['layout'][:-1], re.sub('start=[0-9]+, size=[0-9]+', f'start={other}, size={MIB // sector}',
+                                             plan['layout'][-1])]})):
+        image = without_root('plan.img')
+        with Loop(image, sector) as loop, Mounted(f'{loop}p5') as esp:
+            file = esp / 'aurora/planned-partitions.json'
+            plan = json.loads(file.read_text())
+            file.write_text(json.dumps(plan | change(plan)))
+        refused(image, sector, message, f'the same with a plan with {name}')
+
+
+try:
+    for size in (4096, 512):
+        test(size)
+finally:
+    shutil.rmtree(work)
+print(f'test-partitions: all {passed} checks passed')

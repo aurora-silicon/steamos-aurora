@@ -75,12 +75,21 @@ if [[ -b $boot ]]; then
     && ok "SteamOS $(. "$work/boot/steamos/release" && echo "$BUILD_ID") and the Aurora layer on Boot" \
     || bad "Boot has no steamos/release"
 fi
-# Root's space comes next: the placeholder, or what replaced it.
+# Root's space comes next: the placeholder, or what replaced it. If neither
+# is there, install-steamos checks that the space is free and unchanged.
+unmade=
 if [[ -n $record ]]; then
   next_uuid=$(jq -r '.partitions[0]' "$record")
   next=$(blkid -t "PARTUUID=${next_uuid,,}" -o device | head -n 1)
   [[ -b $next ]] || next=$(blkid -t "PARTUUID=$(jq -r .root "$record" | tr A-F a-f)" -o device | head -n 1)
-  [[ -b $next ]] && ok "Root's space starts at $next" || bad "neither Root nor its replacement is on this Mac"
+  if [[ -b $next ]]; then
+    ok "Root's space starts at $next"
+  elif [[ -s $espdir/aurora/planned-partitions.json ]]; then
+    unmade=1
+    ok "Root is gone, and aurora/planned-partitions.json says what replaces it"
+  else
+    bad "neither Root nor its replacement is on this Mac"
+  fi
 else
   next=$(blkid -t "UUID=$ROOT_UUID" -o device | head -n 1)
   [[ -b $next ]] && ok "Root placeholder $next (filesystem $ROOT_UUID)" || bad "Root placeholder $ROOT_UUID not found"
@@ -89,12 +98,12 @@ fi
 # ESP, Boot and Root must be consecutive partitions of one disk, with nothing
 # between them: Root's space is what the install repartitions.
 disk=
-if [[ -b $esp && -b $boot && -b $next ]]; then
+if [[ -b $esp && -b $boot ]] && [[ -b $next || -n $unmade ]]; then
   disk=/dev/$(lsblk -no PKNAME "$esp")
-  if [[ /dev/$(lsblk -no PKNAME "$boot") == "$disk" && /dev/$(lsblk -no PKNAME "$next") == "$disk" ]]; then
+  if [[ /dev/$(lsblk -no PKNAME "$boot") == "$disk" && ( -n $unmade || /dev/$(lsblk -no PKNAME "$next") == "$disk" ) ]]; then
     ok "all on $disk"
     order=$(sfdisk -J "$disk" | jq -r '.partitiontable.partitions | sort_by(.start)[] | .node' | tr '\n' ' ')
-    if [[ " $order" == *" $esp $boot $next "* ]]; then
+    if [[ " $order" == *" $esp $boot ${next:+$next }"* ]]; then
       ok "ESP, Boot and Root are consecutive"
     else
       bad "ESP, Boot and Root are not consecutive: $order"
