@@ -173,6 +173,7 @@ case $task in
       # On a MacBook at the smallest size, with a note of what the brightness
       # keys do. With kit.sleep= it sleeps after two minutes, until someone
       # wakes it.
+      bash "$kit/peripherals" count "$out/peripherals"
       panel save
       bash "$kit/panel" watch "$out/panel" 2>> panel-errors.txt &
       watcher=$!
@@ -181,7 +182,6 @@ case $task in
         send_report "$(< "$kit/step")-$task-before-sleep"
         panel sleep "$(argument sleep)"
       fi
-      bash "$kit/peripherals" count "$out/peripherals"
       for (( i = 0; i < hold * 6; i++ )); do [[ -e /run/kit-continue ]] && break; sleep 10; done
       kill "$watcher"
       panel person
