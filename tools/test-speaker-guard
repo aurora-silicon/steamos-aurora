@@ -330,6 +330,7 @@ until_true() { for _ in {1..150}; do ! "$@" || return 0; sleep 0.2; done; }
 removing() { [[ $(show $off ActiveState) == activating ]]; }
 self_check() { (( $(grep -c '^self-check$' /out/calls) == $1 )) && [[ $(show speakerguardd-v2-selfcheck.service ActiveState) == activating ]]; }
 is_cut_short() { [[ $(show $off Result) != success ]]; }
+restarted() { [[ $(show speakerguardd-v2.service NRestarts) == 1 ]]; }
 protected() { [[ $(show speakerguardd-v2.service ActiveState) == active ]]; }
 # As speakerguardd does when another user gets the seat.
 handover() { systemctl reset-failed speakerguardd-v2.service; systemctl restart --job-mode=ignore-dependencies speakerguardd-v2.service; }
@@ -364,7 +365,11 @@ case $CASE in
   restart) systemctl restart speakerguardd-v2.service ;;
   restart-*) systemctl restart "speakerguardd-v2-${CASE#restart-}.service" ;;
   kill-main) systemctl kill --kill-whom=main --signal=KILL speakerguardd-v2.service ;;
-  kill-all) systemctl kill --signal=KILL speakerguardd-v2.service ;;
+  # Linux before commit 8e3599202166 (6.14 to 7.2) also kills what systemd starts
+  # in that group next, the test's own note of this end among it.
+  kill-all)
+    systemctl kill --signal=KILL speakerguardd-v2.service
+    until_true restarted; ! restarted || echo "ended: signal" >> /out/calls ;;
   kill-term) systemctl kill speakerguardd-v2.service ;;
   mask) systemctl mask speakerguardd-v2.service ;;
   mask-now) systemctl mask --now speakerguardd-v2.service ;;
