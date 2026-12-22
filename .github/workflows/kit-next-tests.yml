@@ -1,0 +1,53 @@
+name: kit-next-tests
+# The next kit's changed tests, with the image and the kit of run 51067770227.
+on:
+  push:
+    branches: [ci-dev/kit-next-tests]
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+env:
+  RELEASE: 0.4.5
+  WORK: /home/runner/steamos-aurora
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image
+          path: /home/runner/steamos-aurora
+          run-id: 51067770227
+          github-token: ${{ github.token }}
+      - name: Free the runner's disk
+        run: .github/scripts/free-disk
+      - name: Install, update, go back and remove
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q squashfs-tools > /dev/null
+          tar -C "$WORK" --sparse -xf "$WORK/image.tar.zst"
+          rm "$WORK/image.tar.zst"
+          sudo tests/lifecycle "$WORK/bundle" "$WORK/lifecycle" "$WORK/valve"
+      # Logs only: the disk image and Valve's files stay on the runner.
+      - name: Collect the logs
+        if: always()
+        run: |
+          mkdir -p "$WORK/logs"
+          sudo cp -r "$WORK"/lifecycle/{*.log,*.txt,*.json,test} "$WORK/logs/" 2> /dev/null || :
+          sudo chown -R "$(id -u)" "$WORK/logs"
+          df -h "$WORK"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: lifecycle-logs
+          path: /home/runner/steamos-aurora/logs
+          if-no-files-found: ignore
+          retention-days: 14

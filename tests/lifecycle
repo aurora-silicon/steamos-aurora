@@ -199,6 +199,8 @@ bash partsets "$name/partsets.txt" > "$name/links.txt"
 RUN
 printf '[Resolve]\nDNS=%s\n' "$(awk '$1 == "nameserver" {printf "%s ", $2}' /run/systemd/resolve/resolv.conf)" \
   > "$work/run/systemd/resolved.conf.d/lifecycle.conf"
+mkdir -p "$work/test/next/lib"
+cp -a "$root"/layer/files/usr/lib/{rauc,steamos-aurora} "$work/test/next/lib/"
 cp "$root"/kit/{partsets,slot-checks,slot-update,slot-starts,slot-refused,slot-cut} "$work/test/"
 
 # start_slot SLOT NAME: one start of the Mac into the slot its boot
@@ -210,6 +212,8 @@ start_slot() {
   mkdir -p "$kept"
   echo "$name" > "$work/test/name"
   { echo 'cd /run/test'
+    # (Only here: the image is from before #18.)
+    for file in lib/rauc/pre-install.sh lib/rauc/post-install.sh lib/steamos-aurora/fetch-layer; do echo "mount --bind /run/test/next/$file /usr/$file"; done
     echo "bash partsets $name/partsets.txt > $name/links.txt"
     cat
     echo "journalctl -b -o short-monotonic --no-pager > $name/journal.txt"
@@ -335,6 +339,29 @@ selected=$(first_boot /repo/kit/boot-disk unpack "$loop" /work/after-cut | tail 
 [[ $selected == A ]] || fail "after an update that was cut off, the boot configuration selects '$selected', not A"
 rm -r -- "${work:?}/after-cut"
 echo "after the cut, slot B has no starts left and slot A is the one that starts"
+
+say "how long a start waits for an ESP that does not come"
+sed 's|/shared/esp|/shared/none|; s|shared-esp|shared-none|g' > "$units_dir/esp.mount" <<'UNIT'
+[Unit]
+Requires=systemd-fsck@dev-disk-by\x2dpartsets-shared-esp.service
+After=systemd-fsck@dev-disk-by\x2dpartsets-shared-esp.service
+After=blockdev@dev-disk-by\x2dpartsets-shared-esp.target
+[Mount]
+What=/dev/disk/by-partsets/shared/esp
+Where=/esp
+Type=vfat
+Options=defaults,nofail,umask=0077
+UNIT
+start_slot A no-esp <<'RUN'
+{ for _ in $(seq 400); do (( $(systemctl show -P ConditionTimestampMonotonic aurora-peripherals.service) )) && break; sleep 1; done
+  for unit in local-fs.target esp.mount esp.automount aurora-peripherals.service bluetooth.service sddm.service multi-user.target graphical.target; do
+    echo "== $unit"; systemctl show -p Id,ActiveState,SubState,Result,After,ConditionTimestampMonotonic,InactiveExitTimestampMonotonic,ActiveEnterTimestampMonotonic,TimeoutUSec "$unit" | grep -v '^After=' ; done
+  systemctl show -p DefaultTimeoutStartUSec,DefaultDeviceTimeoutUSec
+  systemctl cat aurora-peripherals.service
+  systemctl list-jobs; } > no-esp/times.txt 2>&1
+RUN
+cat "$work/test/no-esp/times.txt"
+rm "$units_dir/esp.mount"
 
 say "removal"
 mount -t vfat -o ro "$esp" "$work/esp"
