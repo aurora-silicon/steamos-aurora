@@ -89,7 +89,9 @@ class System:
 
     def __init__(self, root, run_directory, cmdline='quiet', sys_firmware=None):
         self.root, self.run_directory = Path(root), run_directory
-        self.mounts = []
+        # A root is a mount point: slot-setup makes its mounts private.
+        run('mount', '--bind', self.root, self.root)
+        self.mounts = [self.root]
         for name in ('dev', 'sys', 'proc', 'run', 'tmp'):
             if not (self.root / name).is_dir():
                 (self.root / name).mkdir()
