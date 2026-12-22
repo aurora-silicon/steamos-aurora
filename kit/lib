@@ -35,7 +35,14 @@ silent() {
   done
 }
 closed_to_user() {
-  local nodes node
+  local nodes node pcm
+  # A device that is not there is not closed: nobody knows how it will come.
+  for pcm in /proc/asound/card[0-9]*/pcm[0-9]*[pc]; do
+    [[ -e $pcm ]] || continue
+    node=${pcm#/proc/asound/card}
+    node=/dev/snd/pcmC${node/\/pcm/D}
+    [[ -e $node ]] || fail "there is no $node to look at"
+  done
   # shellcheck disable=SC2016
   nodes=$(as_user bash -c 'for node in /dev/snd/*C[0-9]*; do if [[ -r $node || -w $node ]]; then echo "$node"; fi; done; echo looked')
   # Without its last word, nobody looked.

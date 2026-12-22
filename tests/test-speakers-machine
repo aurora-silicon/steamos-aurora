@@ -346,6 +346,7 @@ case $1 in
     if [[ -e /tmp/session ]]; then
       # Game Mode's own PipeWire, and nothing of the check again with sddm.
       as_user systemctl --user start pipewire.service wireplumber.service
+      for _ in $(seq 60); do as_user pw-cli info 0 > /dev/null 2>&1 && break; sleep 1; done
       sleep 5
       failures=() out=/tmp
       silent > /dev/null

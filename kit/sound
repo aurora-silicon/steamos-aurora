@@ -100,7 +100,10 @@ afterwards() {
     fail "something is left of speakerguardd or PipeWire: $(pgrep -af 'speakerguardd|pipewire|wireplumber' | paste -sd';'), graph: $(ls /run/speakerguardd-graph/pipewire 2>&1 | paste -sd' '), $speakerguardd: $(state "$speakerguardd" ActiveState)"
   fi
   [[ ${SERVICE_RESULT:-} == success ]] || grep -qs ^FAIL "$out/results.txt" || fail "the check of the speakers was ended: ${SERVICE_RESULT:-}"
-  # For Game Mode, which has PipeWire without a sound device in every kit.
+  # For Game Mode, which has PipeWire without a sound device in every kit. The
+  # look starts the user's systemd, which would keep the masks.
+  closed_to_user
+  timeout 60 systemctl stop user@1000.service || fail "the user's systemd does not stop"
   if [[ ${SERVICE_RESULT:-} == success ]] && (( ${#failures[@]} == 0 )); then
     for unit in "${pipewire[@]}"; do rm "/run/systemd/user/$unit"; done
   fi

@@ -14,16 +14,20 @@
 #   UNITS       speakerguardd's own system units, usr/lib/systemd/system of its
 #               unpacked packages with ../user beside it. Without them the
 #               stand-ins have units with only what matters here.
-#   ONLY="NAME..." runs only these; JOBS (8) machines run at a time
+#   ONLY="NAME..." runs only these, PART=I/N the Ith of N parts; JOBS (8)
+#   machines run at a time
 #
 # Each case also has a record of its own of every PCM that was opened, from
-# before the card was there. The check's longest waits are cut short. Needs
+# before the card was there. A machine that did not get to its end in time says
+# nothing about its case: that is "no result", and the test fails. Needs
 # x86_64, no root. What it does not cover: a Mac's card and amplifiers, and
 # speakerguardd's own programs.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 (( $# == 3 || $# == 4 )) && [[ $1 == @(cases|safeguards) ]] || { echo "usage: test-speakers cases|safeguards MACHINE_DIR WORK [UNITS]" >&2; exit 2; }
 what=$1 machine=$(realpath "$2") work=$(realpath -m "$3") units=${4:+$(realpath "$4")}
+part=${PART:-1/1}
+[[ $part =~ ^([1-9])/([1-9])$ ]] && (( BASH_REMATCH[1] <= BASH_REMATCH[2] )) || { echo "PART=$part is not I/N" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
 mkdir -p "$work"
 memory=$(mktemp -d -p /dev/shm test-speakers.XXXXXX)
@@ -84,7 +88,7 @@ cases=(
 # one, which then has to go as well.
 safeguards=(
   "devices-for-root ok run/udev/rules.d/72-aurora-kit-silent.rules rm"
-  "devices-for-root-unnoticed ok run/udev/rules.d/72-aurora-kit-silent.rules rm sound /^..closed_to_user/,/exit.1/d speakers /^..closed_to_user/,/exit.1/d;/^..silent/,/exit.1/d"
+  "devices-for-root-unnoticed ok run/udev/rules.d/72-aurora-kit-silent.rules rm sound s/^..closed_to_user// speakers s/^..closed_to_user//;/^..silent/,/exit.1/d"
   "helper-masked ok run/systemd/user/speakerguardd-v2-session.service rm"
   "helper-mask-seen unmasked-etc sound s/==.masked\*/==\x20*/ speakers /session.is.not.masked/d"
   "helper-mask-seen-by-the-user unmasked-home speakers /session.is.not.masked/d"
@@ -121,21 +125,18 @@ safeguards=(
 
 run() { # NAME CASE: one machine, with the kit in WORK/NAME/kit
   local name=${1:?} case=$2 out=$work/$1
-  # The longest waits are for a Mac that is slow, not for these.
-  sed -i -E 's/within (120|180) /within 60 /; s/within 60 (no_graph|no_output|protected|settled|output)/within 30 \1/; s/timeout 60 systemctl/timeout 15 systemctl/' "$out/kit/sound" "$out/kit/speakers"
   # The words after -- are bash's; the kernel takes them apart at spaces and quotes.
-  TMPDIR=$memory timeout -k 5 300 "$machine/linux" mem=512M umid="test-speakers-$$-$name" uml_dir="$memory/" \
+  TMPDIR=$memory timeout -k 5 900 "$machine/linux" mem=512M umid="test-speakers-$$-$name" uml_dir="$memory/" \
     ubd0="$memory/$name.disk,$machine/root.img" root=/dev/ubda rw quiet con=null con0=null,fd:1 con1=null,fd:1 \
     init=/usr/bin/bash -- -c "\"mount -t hostfs none /mnt -o hostfs=$root && exec bash /mnt/tests/test-speakers-machine init $case $out ${units:--}\"" \
-    > "$out/console.log" 2>&1 < /dev/null || :
-  rm -f -- "${memory:?}/${name:?}.disk"
+    > "$out/console.log" 2>&1 < /dev/null || (( $? != 124 && $? != 137 )) || : > "$out/out-of-time"
+  rm -rf -- "${memory:?}/${name:?}.disk" "${out:?}/kit"
 }
 
 # What is not as it must be after CASE.
 wrong() { # CASE DIR
   local case=$1 dir=$2 expected='' first opened allowed='^$' line results=$2/1-checks/results.txt
   for line in "${cases[@]}"; do [[ $line != "$case "* ]] || expected=${line#* }; done
-  [[ -e $dir/done ]] || { echo "the machine did not get to its end"; return; }
   fact() { grep -qxE -- "$1" "$dir/facts" || echo "not so: $1 ($(grep "^${1%% *}" "$dir/facts" | paste -sd';'))"; }
   # So it must be after every case.
   [[ $case == helper-runs ]] || fact 'helper none'
@@ -187,15 +188,23 @@ wrong() { # CASE DIR
   fi
 }
 
-list=() names=() failed=0 running=0
+list=() names=() failed=0 running=0 ran=0
 if [[ $what == cases ]]; then
   for line in "${cases[@]}"; do list+=("${line%% *} ${line%% *}"); done
 else
   list=("${safeguards[@]}")
 fi
-for line in "${list[@]}"; do
-  read -r name case change <<< "$line"
-  [[ -z ${ONLY:-} || " $ONLY " == *" $name "* ]] || continue
+if [[ -n ${ONLY:-} ]]; then
+  read -ra only <<< "$ONLY"
+  for name in "${only[@]}"; do names+=("$(printf '%s\n' "${list[@]}" | grep -m 1 "^$name ")") || { echo "there is no $name" >&2; exit 2; }; done
+  list=("${names[@]}") names=()
+fi
+# Counted by itself, and not from what the loop below starts.
+all=${#list[@]} parts=${part#*/}
+should=$(( (all + parts - ${part%/*}) / parts ))
+for number in "${!list[@]}"; do
+  (( number % parts == ${part%/*} - 1 )) || continue
+  read -r name case change <<< "${list[number]}"
   names+=("$name $case")
   mkdir -m 777 "$work/$name"
   kit=$work/$name/kit
@@ -219,16 +228,22 @@ wait
 
 for line in "${names[@]}"; do
   read -r name case <<< "$line"
-  problems=$(wrong "$case" "$work/$name")
+  dir=$work/$name
+  if [[ ! -e $dir/done || -e $dir/out-of-time ]]; then
+    echo "none  $name: no result, the machine $([[ -e $dir/out-of-time ]] && echo "ran out of time" || echo "ended too early")"
+    continue
+  fi
+  ran=$(( ran + 1 ))
+  problems=$(wrong "$case" "$dir")
   if [[ $what == cases && -z $problems ]]; then
     echo "ok    $name"
-  elif [[ $what == safeguards && -n $problems && -e $work/$name/done ]]; then
+  elif [[ $what == safeguards && -n $problems ]]; then
     echo "ok    without $name: $case fails ($(head -n 1 <<< "$problems"))"
   else
-    failed=1
+    failed=$(( failed + 1 ))
     echo "FAIL  $name${problems:+: ${problems//$'\n'/$'\n'        }}"
     [[ $what == cases ]] || echo "        $case does not show that this safeguard is gone"
   fi
 done
-if (( failed )); then echo "test-speakers $what: FAIL (logs in $work)"; exit 1; fi
-echo "test-speakers $what: all ${#names[@]} passed"
+echo "test-speakers $what, part $part of $all: $ran ran of $should that should have, $failed failed"
+(( ran == should && should > 0 && failed == 0 )) || { echo "test-speakers $what: FAIL (logs in $work)"; exit 1; }

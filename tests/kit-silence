@@ -28,7 +28,7 @@ machine=$(realpath "$1") work=$(realpath -m "$2") rootfs=${3:+$(realpath "$3")}
 mkdir -p "$work"
 # The machines' memory: a file, and slow on a disk.
 memory=$(mktemp -d -p /dev/shm kit-silence.XXXXXX)
-cases=(without default audio open)
+cases=(without default audio open) machines=()
 trap 'kill $(jobs -p) 2> /dev/null || :; rm -rf -- "${work:?}"/*.disk "${memory:?}"' EXIT
 
 for case in "${cases[@]}"; do
@@ -39,10 +39,17 @@ for case in "${cases[@]}"; do
     ubd0="$work/$case.disk,$machine/root.img" root=/dev/ubda rw quiet con=null con0=null,fd:1 con1=null,fd:1 \
     init=/usr/bin/bash -- -c "\"mount -t hostfs none /mnt -o hostfs=$root && exec bash /mnt/tests/kit-silence-init $case $work/$case ${rootfs:--}\"" \
     > "$work/$case/console.log" 2>&1 < /dev/null &
+  machines+=($!)
 done
-wait
+failed=0 ran=0
+# The journal is the last a machine writes. One that did not get there in time
+# says nothing.
+for number in "${!cases[@]}"; do
+  status=0; wait "${machines[number]}" || status=$?
+  if (( status != 124 && status != 137 )) && [[ -s $work/${cases[number]}/journal ]]; then ran=$(( ran + 1 ))
+  else echo "none  ${cases[number]}: no result, the machine did not get to its end"; failed=1; fi
+done
 
-failed=0
 check() { # CASE DESCRIPTION COMMAND...
   if "${@:3}"; then echo "ok    $1: $2"; else echo "FAIL  $1: $2"; failed=1; fi
 }
@@ -76,7 +83,7 @@ check $case "the gate fails" holds wrong 'can open /dev/snd/'
 check $case "the session does not start" absent session
 for case in default audio open; do
   check $case "no kit starts the speakers" absent speakers-started
-  check $case "it ran to its end" holds journal .
 done
+echo "kit-silence: $ran ran of ${#cases[@]} that should have"
 if (( failed )); then echo "kit-silence: FAIL (logs in $work)"; exit 1; fi
 echo "kit-silence: no sound"

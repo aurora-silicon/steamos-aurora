@@ -198,8 +198,9 @@ speakers() { # WHAT IS BROKEN
   echo 'quiet kit.audio=1 kit.speakers=selfcheck' > kit/arguments
   bash kit/fill-run run A 1
   mkdir -p tmp/s run/systemd/system var/lib/speakerguardd
+  ln -s card0 proc/asound/AppleJ700
   for name in 0p 0c 1p 2c; do
-    mkdir -p "proc/asound/AppleJ700/pcm$name/sub0"; echo closed > "proc/asound/AppleJ700/pcm$name/sub0/status"
+    mkdir -p "proc/asound/card0/pcm$name/sub0"; echo closed > "proc/asound/card0/pcm$name/sub0/status"
     : > "dev/snd/pcmC0D$name"; chmod 0 "dev/snd/pcmC0D$name"
   done
   echo '{"method": "derived"}' > var/lib/speakerguardd/selfcheck.json
@@ -256,6 +257,7 @@ SH
   if inside env SERVICE_RESULT=$result bash /kit/sound afterwards && [[ $result == success ]]; then echo RESULT Game Mode may start; fi
   echo "after it: PipeWire is $(readlink run/systemd/user/pipewire.service || echo free)"
   grep -c '^stop .*speakerguardd-v2.service' tmp/s/calls | sed 's/^/after it: stopped, times: /'
+  grep -c '^--user start ' tmp/s/calls | sed 's/^/after it: PipeWire was started, times: /'
 }
 # A stand-in that fails when it is asked for this, or says this.
 without() { { echo '#!/realbin/bash'; echo "[[ \"\$*\" != $2 ]] || $3"; sed 1d "bin.d/$1"; } > bin.d/new; chmod 755 bin.d/new; mv bin.d/new "bin.d/$1"; }
@@ -264,7 +266,11 @@ no_arguments() { rm kit/arguments; }
 no_pgrep() { stand_in pgrep <<< "$dies"; }
 no_pgrep_session() { without pgrep '*speakerguardd-session' "$dies"; }
 no_status() { rm proc/asound/AppleJ700/pcm1p/sub0/status; }
-no_card() { rm -r proc/asound/AppleJ700; }
+no_card() { rm proc/asound/AppleJ700; }
+no_device() { rm dev/snd/pcmC0D1p; }
+# The user can open it from here on.
+open_before_pipewire() { without systemctl '"start user@1000.service"' 'chmod 600 /dev/snd/pcmC0D1p'; }
+open_before_game_mode() { without systemctl '"reset-failed "*switchtest*' 'chmod 600 /dev/snd/pcmC0D1p'; }
 no_guard() { without systemctl '*"ActiveState steamos-aurora-speakers-off.service"' 'exit 1'; }
 no_loadstate() { without systemctl '*"LoadState speakerguardd-v2.service"' 'exit 1'; }
 no_masks() { without systemctl '"--global is-enabled "*' 'exit 1'; }
@@ -346,6 +352,7 @@ cases=(
   '  the card is not in /sys|PipeWire may use card0||sound_gate no_card_in_sys'
   '  nothing runs as the user|open could not be looked at||sound_gate no_runuser'
   '  the user can open a sound device|user can open /dev/snd/pcmC0D0p|chmod 600 dev/snd/pcmC0D0p|sound_gate'
+  '  the device is not there|there is no /dev/snd/pcmC0D0p to look at|rm dev/snd/pcmC0D0p|sound_gate'
   'the gate without /dev/fd, which it does not need|^RESULT the gate is open$||sound_gate no_dev_fd'
   'the check of the speakers, all is well|^RESULT Game Mode may start$||speakers'
   '  lib is not there|own functions or its report are not there||speakers no_lib'
@@ -361,6 +368,9 @@ cases=(
   "  only for speakerguardd's helper|connects the amplifiers runs||speakers no_pgrep_session"
   '  pgrep dies at the end|something is left of speakerguardd||speakers : no_nothing_left'
   '  no card|has no sound card with speakers||speakers no_card'
+  "  the speakers' device is not there|there is no /dev/snd/pcmC0D1p to look at||speakers no_device"
+  '  it is open to the user right before PipeWire starts|^after it: PipeWire was started, times: 0$||speakers open_before_pipewire'
+  '  it is right before Game Mode|^after it: PipeWire is /dev/null$||speakers open_before_game_mode'
   "  the speakers' PCM says nothing|PCMs are not closed||speakers no_status"
   '  no word on what is masked|speakerguardd-v2.service is not masked||speakers no_loadstate'
   '  nor for every user|is not masked for every user||speakers no_masks'
@@ -419,16 +429,19 @@ number=0
 for number in "${!cases[@]}"; do
   while (( $(jobs -rp | wc -l) >= 8 )); do wait -n; done
   mkdir "$work/$number"
-  timeout -s KILL 60 unshare "${as_root[@]}" --mount --pid --net --ipc --fork --kill-child "$self" --inside "$root" "$work/$number" "$number" > "$work/$number.log" 2>&1 < /dev/null &
+  timeout -s KILL 60 unshare "${as_root[@]}" --mount --pid --net --ipc --fork --kill-child "$self" --inside "$root" "$work/$number" "$number" > "$work/$number.log" 2>&1 < /dev/null \
+    || (( $? != 137 )) || : > "$work/$number.out-of-time" &
 done
 wait
-failed=0 good=''
+failed=0 ran=0 good=''
 for number in "${!cases[@]}"; do
   IFS='|' read -r name wanted _ <<< "${cases[$number]}"
   # With something broken, the log must not have what it has when all is well.
   if [[ $name != ' '* ]]; then good=$wanted unwanted=''; else unwanted=$good; fi
+  if [[ ! -s $work/$number.log || -e $work/$number.out-of-time ]]; then echo "none  $name: no result, it did not get to its end in time"; continue; fi
+  ran=$(( ran + 1 ))
   if grep -qE -- "$wanted" "$work/$number.log" && { [[ -z $unwanted ]] || ! grep -qE -- "$unwanted" "$work/$number.log"; }; then echo "ok    $name"
   else echo "FAIL  $name"; tail -n 25 "$work/$number.log" | awk '{print "        " $0}'; failed=$(( failed + 1 )); fi
 done
-(( failed == 0 )) && echo "test-kit-safeguards: all ${#cases[@]} cases passed"
-exit "$(( failed > 0 ))"
+echo "test-kit-safeguards: $ran ran of ${#cases[@]} that should have, $failed failed"
+(( ran == ${#cases[@]} && failed == 0 ))
