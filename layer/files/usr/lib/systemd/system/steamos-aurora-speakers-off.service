@@ -1,7 +1,8 @@
 [Unit]
 Description=Remove the speakers when speakerguardd v2 does not protect them
-# At boot once speakerguardd v2 runs or was refused, when it fails
-# (speakerguardd-v2.service.d/50-steamos-aurora.conf), and when the speakers
+# After each start of speakerguardd v2, whether it runs, was refused or never
+# got that far, at each of its ends (speakerguardd-v2.service.d and
+# speakerguardd-v2-sleep.service.d/50-steamos-aurora.conf), and when the speakers
 # are linked or dropped (steamos-aurora-speakers-off.path). It has no condition:
 # only the script can tell whether PipeWire may still have the speakers.
 # As in speakerguardd-v2.service: without the default dependencies

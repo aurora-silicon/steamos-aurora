@@ -8,8 +8,9 @@
 # removes it and leaves PipeWire with it.
 #
 # With UNITS it also runs the real units under systemd in containers, one for
-# each way a start can go: refused, crashing, recovering, cancelled, without a
-# network for this Mac's limits or without speakerguardd's plugin, and
+# each way a start can go: refused, crashing, recovering, cancelled, skipped,
+# without a network for this Mac's limits or without speakerguardd's plugin; one
+# for each way the supervisor can end; a handover to another user, and a sleep;
 # speakers-off itself killed or out of time, also while a self-check that would
 # link the speakers again still runs, or a login starts all of it again; the
 # speakers dropped by speakerguardd alone, and an upgrade started by hand.
@@ -63,7 +64,7 @@ result() { # WHAT GOT EXPECTED DETAILS
 # fewer, and a busy computer looks like one that hangs.
 bin=$work/bin
 mkdir "$bin"
-sed -E -e 's|/run/speakerguardd-graph|$MAC/graph|g; s|/run/steamos-aurora-speakers-off|$MAC/blocked|g; s|/run/steamos-aurora-speakers-linked|$MAC/linked|g' \
+sed -E -e 's|/run/speakerguardd-graph|$MAC/graph|g; s|/run/steamos-aurora-speakers-off|$MAC/blocked|g; s|/run/steamos-aurora-speakers-linked|$MAC/linked|g; s|/run/steamos-aurora-supervisor-ended|$MAC/ended|g' \
   -e 's|/run/aurora-speaker-upgrade.lock|$MAC/lock|g; s|/usr/lib/speakerguardd-v2/||g; s/timeout -k [0-9]+ [0-9]+/timeout -k 1 4/; s/limit=300/limit=4/' \
   "$files/steamos-aurora/speakers-off" > "$bin/speakers-off"
 chmod +x "$bin/speakers-off"
@@ -88,6 +89,8 @@ case $1 in
     (( ${STOP:-0} == 0 )) || exit "$STOP"
     touch "$MAC/stopped" ;;
   is-system-running) echo "${SYSTEM:-running}" ;;
+  list-jobs)
+    case $JOBS in none) ;; nothing) exit 1 ;; hangs) exec /bin/sleep 60 ;; *) echo " 57 speakerguardd-v2.service $JOBS running" ;; esac ;;
 esac
 SH
 stand_in "$bin/speakerguardd-provision" <<'SH'
@@ -127,6 +130,7 @@ script() { # EXPECTED WHAT ARGUMENT [NAME=VALUE]...
   [[ $what != "files dropped"* ]] || { rm "$mac/graph/pipewire/90-speakers.conf"; echo result=fail > "$mac/graph/state"; }
   [[ $what != *"with their folder"* ]] || rm -r "$mac/graph"
   [[ $what != "earlier run"* ]] || touch "$mac/blocked"
+  touch "$mac/ended"
   # What this shell starts would keep the lock too.
   [[ $what != *"upgrade runs"* ]] || flock "$mac/lock" /bin/sleep "${what##* }" &
   [[ $what != *"upgrade runs"* ]] || until ! flock -n "$mac/lock" true; do /bin/sleep 0.1; done
@@ -140,6 +144,8 @@ script() { # EXPECTED WHAT ARGUMENT [NAME=VALUE]...
     [[ $(< "$mac/pipewire") != 100 ]] || got+=", PipeWire still has them"
   fi
   [[ $what != *"no speakers"* ]] || { got=untouched; ! grep -qE 'stop|provision|kill' "$mac/calls" || got=touched; }
+  # Or it is started again and again.
+  [[ ! -e $mac/ended || $what == *"by the shutdown" || $what == "ended by itself" ]] || got+=", the end not seen"
   if (( status == 0 )); then
     [[ ! -e $mac/blocked ]] || got+=", units still blocked"
     [[ $got != removed || ! -e $mac/linked ]] || got+=", still marked"
@@ -149,6 +155,13 @@ script() { # EXPECTED WHAT ARGUMENT [NAME=VALUE]...
   fi
   cat "$mac/calls" >> "$mac/log"
   result "$what" "$got" "$expected" "$mac/log"
+}
+end() { # EXPECTED WHAT JOBS: the supervisor's unit has ended
+  local mac got="not looked at"
+  mac=$(mktemp -d "$work/mac.XXXXXX")
+  env MAC="$mac" PATH="$bin:$PATH" JOBS="$3" timeout 60 "$bin/speakers-off" ended > "$mac/log" 2>&1 || got="failed"
+  [[ ! -e $mac/ended ]] || got="looked at"
+  result "$2" "$got" "$1" "$mac/log"
 }
 gave_up="removed, unit failed"
 start script kept "supervisor active" "" SHOW=active
@@ -190,8 +203,14 @@ start script "$gave_up" "cut short, no answer from systemd" now SERVICE_RESULT=s
 start script kept "cut short, supervisor active" now SERVICE_RESULT=signal SHOW=active
 start script kept "cut short by the shutdown" now SERVICE_RESULT=signal SHOW=activating SYSTEM=stopping
 start script kept "ended by itself" now SERVICE_RESULT=success SHOW=activating
+start end "not looked at" "supervisor stopped on request" stop
+start end "looked at" "supervisor ends for a restart" restart
+start end "looked at" "supervisor's start is refused" start
+start end "looked at" "supervisor ends by itself" none
+start end "looked at" "supervisor ends, no answer from systemd" nothing
+start end "looked at" "supervisor ends, systemd hangs" hangs
 wait
-expected=40
+expected=46
 
 # The units. What each stand-in does depends on the case's name.
 if [[ -n $units ]]; then
@@ -211,12 +230,19 @@ case $CASE in
   endless | killed | timeout) sleep 2.5; exit 1 ;;
   four) (( n > 4 )) || exit 1 ;;
   config | login) exit 78 ;;
+  signal) kill -KILL $$ ;;
+  core-dump) kill -ABRT $$ ;;
+  protocol) exit 0 ;;
+  start-timeout) exec sleep infinity ;;
+  # Only when nothing looks any more.
+  clean) systemd-notify --ready; until [[ -e /run/end ]]; do sleep 0.2; done; exit 0 ;;
   once) (( n > 1 )) || { systemd-notify --ready; sleep 1; exit 1; } ;;
 esac
 systemd-notify --ready
 exec sleep infinity
 SH
   stand_in "$programs/speakerguardd-gate" <<'SH'
+[[ ! -e /run/refused || $1 != v2 ]] || exit 1
 case $CASE:$1 in unsupported:* | no-network:* | upgrade:* | by-hand*:* | refused:v2 | refused-later:v2) [[ -e /run/upgraded ]] || exit 1 ;; esac
 SH
   stand_in "$programs/speakerguardd-provision" <<'SH'
@@ -227,6 +253,7 @@ case $1 in
   run)
     n=$(grep -c '^provision run$' /out/calls)
     [[ $CASE != unmarked ]] || ln -sfn /nowhere/mark /run/steamos-aurora-speakers-linked
+    [[ $CASE != dependency-timeout ]] || (( n < 2 )) || exec sleep infinity
     # Refused, or no user yet, after a start with the speakers: speakerguardd
     # drops its files and its configuration, and does not restart PipeWire.
     [[ $CASE == lost* ]] && (( n > 1 )) || exit 0
@@ -243,6 +270,8 @@ case $1 in
     # It takes the user from there.
     [[ ! -e $conf ]] || systemctl restart pipewire.service
     [[ $CASE != login ]] || systemctl restart --no-block speakerguardd-v2.service ;;
+  sleep) systemctl stop speakerguardd-v2.service ;;
+  wake) [[ $CASE != wake-killed ]] || exec sleep infinity; systemctl start --no-block speakerguardd-v2.service ;;
 esac
 SH
   # In a "slow" case nearly all the time of a restart is the self-check's.
@@ -252,7 +281,7 @@ echo self-check >> /out/calls
 n=$(grep -c '^self-check$' /out/calls)
 # It refuses when speakerguardd's plugin is not installed.
 [[ $CASE != no-plugin ]] && { [[ $CASE != no-plugin-later ]] || (( n < 2 )); } || exit 1
-case $CASE in slow* | cancelled) sleep 4 ;; esac
+case $CASE in slow* | cancelled | start-cancelled) sleep 4 ;; esac
 SH
   stand_in "$programs/aurora-speaker-upgrade" <<'SH'
 case $CASE:${1:-} in upgrade:* | by-hand*:by-hand | again:by-hand) ;; no-network:*) exit 2 ;; *) exit 0 ;; esac
@@ -296,16 +325,31 @@ case $CASE in
   killed | slow-killed) systemctl kill --kill-whom=main --signal=KILL $off; until_true is_cut_short; cut="cut short ($(show $off Result))" ;;
   timeout) until_true is_cut_short; cut="cut short ($(show $off Result))" ;;
   sleep) systemctl stop speakerguardd-v2.service ;;
+  clean) touch /run/end; sleep 1 ;;
   refused-later) systemctl restart speakerguardd-v2.service ;;
+  # speakerguardd does this when another user gets the seat.
+  handover*)
+    [[ $CASE != handover-refused* ]] || touch /run/refused
+    [[ $CASE != handover-refused-unmarked ]] || ln -s /nowhere/mark /run/steamos-aurora-supervisor-ended
+    [[ $CASE != handover-unconfigured ]] || rm /etc/speakerguardd/speakerguardd.conf
+    systemctl restart --job-mode=ignore-dependencies speakerguardd-v2.service ;;
+  unconfigured) systemctl stop speakerguardd-v2.service; rm /etc/speakerguardd/speakerguardd.conf; systemctl start speakerguardd-v2.service ;;
+  start-cancelled)
+    systemctl stop speakerguardd-v2.service; systemctl start --no-block speakerguardd-v2.service; until_true self_check 2
+    systemctl cancel "$(systemctl list-jobs --no-legend speakerguardd-v2.service | awk '{print $1}')" ;;
+  # Nothing needs it, so it stops at once: the Mac wakes up.
+  wake | wake-killed) systemctl start speakerguardd-v2-sleep.service ;;
   cancelled) systemctl restart --no-block speakerguardd-v2.service; until_true self_check 2; systemctl stop speakerguardd-v2.service ;;
   # As when the Mac wakes up.
-  lost | lost-folder | lost-quietly | no-plugin-later) systemctl stop speakerguardd-v2.service; systemctl start speakerguardd-v2.service ;;
+  lost | lost-folder | lost-quietly | no-plugin-later | dependency-timeout) systemctl stop speakerguardd-v2.service; systemctl start speakerguardd-v2.service ;;
   by-hand) aurora-speaker-upgrade by-hand ;;
   by-hand-killed | again) aurora-speaker-upgrade by-hand & until_true grep -q '^upgrade$' /out/calls; sleep 1; kill -KILL $! ;;
   linked-by-hand) systemctl stop speakerguardd-v2.service; /usr/lib/speakerguardd-v2/speakerguardd-provision activate ;;
   upgrade) systemctl kill --kill-whom=main --signal=KILL aurora-speaker-upgrade.service ;;
 esac
 settled
+# Then systemd does not even run ExecStopPost=.
+[[ $CASE != resources ]] || echo "ended: $(show speakerguardd-v2.service Result)" >> /out/calls
 speakers=none
 [[ ! -e /run/speakerguardd-graph/state ]] || speakers=$(sed -n 's/^result=//p' /run/speakerguardd-graph/state)
 [[ ! -e /run/speakerguardd-graph/pipewire/90-speakers.conf ]] || speakers+=+graph
@@ -317,7 +361,11 @@ case $supervisor in inactive | failed) supervisor=down ;; esac
 echo "speakers $speakers, supervisor $supervisor, speakers-off ${cut:-$(show $off ActiveState)/$(show $off Result)}, PipeWire $(show pipewire.service ActiveState) $(< /run/pipewire-has), $removed" > /out/end
 systemctl --no-block exit
 SH
-  under_systemd() { # CASE EXPECTED
+  setting() { # UNIT SETTING, for this case only
+    mkdir -p "$system/$1.service.d"
+    printf '[Service]\n%s\n' "$2" >> "$system/$1.service.d/90-test.conf"
+  }
+  under_systemd() { # CASE EXPECTED [SERVICE_RESULT]: also how the supervisor ended last
     local case=$1 dir=$work/case-$1 system name got
     system=$dir/system
     mkdir -p "$system/multi-user.target.wants" "$dir/out" "$dir/etc"
@@ -348,10 +396,15 @@ SH
       ln -s "../$name.service" "$system/multi-user.target.wants/"
     done
     [[ $case != masked ]] || ln -sf /dev/null "$system/speakerguardd-v2.service"
-    if [[ $case == timeout ]]; then
-      mkdir "$system/steamos-aurora-speakers-off.service.d"
-      printf '[Service]\nTimeoutStartSec=3\n' > "$system/steamos-aurora-speakers-off.service.d/short.conf"
-    fi
+    setting speakerguardd-v2 'ExecStopPost=+/bin/sh -c "echo ended: $SERVICE_RESULT >> /out/calls"'
+    case $case in
+      timeout) setting steamos-aurora-speakers-off TimeoutStartSec=3 ;;
+      watchdog) setting speakerguardd-v2 $'WatchdogSec=1\nRestart=no' ;;
+      start-timeout) setting speakerguardd-v2 TimeoutStartSec=1 ;;
+      resources) setting speakerguardd-v2 $'EnvironmentFile=/nowhere\nRestart=no' ;;
+      dependency-timeout) setting speakerguardd-v2-provision TimeoutStartSec=2 ;;
+      wake-killed) setting speakerguardd-v2-sleep TimeoutSec=2 ;;
+    esac
     # Not --privileged, which wants every device the host has at that moment.
     # The limit is podman's own: killing "podman run" leaves its container behind.
     "$podman" run --rm --timeout 600 --label "$label" --systemd=always --network=none \
@@ -362,7 +415,8 @@ SH
       "$image" /usr/lib/systemd/systemd --unit=multi-user.target > "$dir/log" 2>&1 || :
     got=$(cat "$dir/out/end" 2> /dev/null || echo "no result")
     uniq -c "$dir/out/calls" >> "$dir/log"
-    result "$case" "$got" "$2" "$dir/log"
+    [[ -z ${3:-} ]] || got+=", ended: $(sed -n 's/^ended: //p' "$dir/out/calls" | tail -n 1)"
+    result "$case" "$got" "$2${3:+, ended: $3}" "$dir/log"
   }
   ended() { # SPEAKERS SUPERVISOR SPEAKERS_OFF [PIPEWIRE [REMOVED]]
     local removed=removed
@@ -372,18 +426,34 @@ SH
   start under_systemd good "$(ended pass+graph active inactive/success "with them")"
   start under_systemd once "$(ended pass+graph active inactive/success "with them")"
   start under_systemd four "$(ended pass+graph active inactive/success "with them")"
-  start under_systemd sleep "$(ended pass+graph down inactive/success "with them")"
+  start under_systemd sleep "$(ended pass+graph down inactive/success "with them")" success
   start under_systemd unsupported "$(ended none down inactive/success)"
   start under_systemd no-network "$(ended none down inactive/success)"
   start under_systemd no-plugin "$(ended none down inactive/success)"
   start under_systemd no-plugin-later "$(ended off down inactive/success)"
   start under_systemd masked "$(ended none down inactive/success)"
   start under_systemd refused "$(ended off down inactive/success)"
-  start under_systemd config "$(ended off down inactive/success)"
+  start under_systemd config "$(ended off down inactive/success)" exit-code
   start under_systemd crash "$(ended off down inactive/success)"
   start under_systemd endless "$(ended off down inactive/success)"
-  start under_systemd refused-later "$(ended off down inactive/success)"
+  start under_systemd refused-later "$(ended off down inactive/success)" exec-condition
   start under_systemd cancelled "$(ended off down inactive/success)"
+  start under_systemd start-cancelled "$(ended off down inactive/success)"
+  start under_systemd dependency-timeout "$(ended off down inactive/success)"
+  start under_systemd unconfigured "$(ended off down inactive/success)" success
+  start under_systemd clean "$(ended off down inactive/success)" success
+  start under_systemd signal "$(ended off down inactive/success)" signal
+  start under_systemd core-dump "$(ended off down inactive/success)" core-dump
+  start under_systemd protocol "$(ended off down inactive/success)" protocol
+  start under_systemd start-timeout "$(ended off down inactive/success)" timeout
+  start under_systemd watchdog "$(ended off down inactive/success)" watchdog
+  start under_systemd resources "$(ended off down inactive/success)" resources
+  start under_systemd handover "$(ended pass+graph active inactive/success "with them")"
+  start under_systemd handover-refused "$(ended off down inactive/success)" exec-condition
+  start under_systemd handover-refused-unmarked "$(ended off down inactive/success)" exec-condition
+  start under_systemd handover-unconfigured "$(ended off down inactive/success)"
+  start under_systemd wake "$(ended pass+graph active inactive/success "with them")"
+  start under_systemd wake-killed "$(ended off down inactive/success)"
   start under_systemd upgrade "$(ended off down inactive/success)"
   start under_systemd login "$(ended off down inactive/success)"
   start under_systemd slow "$(ended off down inactive/success)"
@@ -401,7 +471,7 @@ SH
   start under_systemd again "$(ended off down inactive/success)"
   start under_systemd unmarked "$(ended none down inactive/success)"
   wait
-  expected=$(( expected + 31 ))
+  expected=$(( expected + 47 ))
 fi
 
 cat "$work"/result-*

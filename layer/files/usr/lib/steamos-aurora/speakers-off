@@ -11,6 +11,7 @@
 #
 # usage: speakers-off       wait for how the supervisor's start ends, then decide
 #        speakers-off now   decide at once: that run was killed or timed out
+#        speakers-off ended  the supervisor's unit has ended: have it looked at
 set -uo pipefail
 graph=/run/speakerguardd-graph
 unit=speakerguardd-v2.service
@@ -20,6 +21,17 @@ units=("$unit" speakerguardd-v2-switchtest.service speakerguardd-v2-selfcheck.se
 blocked=/run/steamos-aurora-speakers-off
 # Those units set it just before speakerguardd links the speakers.
 linked=/run/steamos-aurora-speakers-linked
+# steamos-aurora-speakers-off.path starts this script while it exists.
+ended=/run/steamos-aurora-supervisor-ended
+
+if [[ ${1:-} == ended ]]; then
+  # Stopped on request, by root or by speakerguardd before the Mac sleeps, it
+  # leaves the speakers listed. systemd then has a job of that kind for it. Every
+  # other end counts, and so does one that systemd says nothing about.
+  [[ $(timeout -k 2 10 systemctl list-jobs --no-legend "$unit") != *" stop "* ]] || exit 0
+  : > "$ended"
+  exit
+fi
 
 # After a crash systemd starts the supervisor again, with provisioning and the
 # self-check before it: wait for how that ends. They have start limits of their
@@ -75,6 +87,8 @@ if [[ ${1:-} == now ]]; then
   [[ ${SERVICE_RESULT:-} != success ]] || exit 0
   [[ $(timeout -k 2 10 systemctl is-system-running) != stopping ]] || exit 0
 fi
+# From here on an end of the supervisor is a new one.
+rm -f -- "$ended"
 # With $blocked there, an earlier run did not get to its end: go through with it.
 if [[ ! -e $blocked ]] && { runs "${1:-}" || ! may_be_linked; }; then exit 0; fi
 

@@ -1,9 +1,12 @@
 [Unit]
-Description=Watch for speakers that are linked or dropped without speakerguardd v2 running
-# For what the units do not tell: an upgrade started by hand, and provisioning
-# that drops the speakers without failing.
+Description=Watch for the end of speakerguardd v2 and for speakers linked or dropped without it
 
 [Path]
+# speakerguardd v2 has ended, unless somebody asked for that (speakers-off ended).
+# It stays until speakers-off looks: an end during its last look is not missed.
+PathExists=/run/steamos-aurora-supervisor-ended
+# For what the units do not tell: an upgrade started by hand, and provisioning
+# that drops the speakers without failing.
 # speakerguardd writes it each time it links or drops the speakers.
 PathChanged=/run/speakerguardd-graph/state
 # An upgrade closes it when it ends, also when it is killed.
