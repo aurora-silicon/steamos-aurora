@@ -28,7 +28,7 @@ fi
 if [[ ${1:-} == cards ]]; then
   # One card from the start; another once PipeWire has the first one's output.
   case $case in audio) id=AppleK123a ;; *) id=AppleJ314 ;; esac
-  modprobe snd-dummy id=$id
+  modprobe snd-dummy id=$id pcm_devs="$([[ $case == speakers ]] && echo 3 || echo 1)"
   if [[ $case == speakers ]]; then
     # Outputs with the paths a Mac's speakers have, as WirePlumber and as
     # speakerguardd writes them, for each kind of name a Mac's card has.
@@ -37,6 +37,19 @@ if [[ ${1:-} == cards ]]; then
       as_user pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=\"$path\" media.class=Audio/Sink
         audio.position=[FL FR] api.alsa.path=\"$path\" object.linger=true }"
     done
+    # And with the card's name and the PCM's number elsewhere, or no number: a
+    # PCM that was busy, and a card without a profile. The last two are not a
+    # Mac's speakers.
+    while read -r name properties; do
+      as_user pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$name media.class=Audio/Sink
+        audio.position=[FL FR] $properties object.linger=true }" < /dev/null
+    done <<'NODES'
+busy api.alsa.path="hw:0,1" alsa.id=AppleJ314
+no-profile api.alsa.path="hw:0,2" api.alsa.card.id=AppleJ314 api.alsa.pcm.device=2
+no-number api.alsa.path="front:0" alsa.id=AppleJ314
+jack api.alsa.path="hw:0,0" alsa.id=AppleJ314 alsa.device=0
+screen api.alsa.path="hw:1,1" alsa.id=AppleDCP alsa.device=1
+NODES
   fi
   while [[ -z $(sinks device) ]]; do sleep 0.2; done
   modprobe snd-aloop
@@ -68,6 +81,7 @@ again() { # the first card goes and comes back, as a screen's may
 case $case in
   audio | not-muted | speakers)
     sed '/^$/d' "$out/sound-card-failures.txt" > "$report/wrong"
+    jq -r '.[] | .info.props // {} | ."node.name" // ."device.name" // empty' "$out/sound-card.json" > "$report/nodes-seen"
     sed -n 's/^kit: ok \([0-9]*\) outputs.*/\1/p' <(journalctl -b -u kit-sound.service -o cat) > "$report/outputs-count"
     if [[ $case == audio ]]; then
       looked after

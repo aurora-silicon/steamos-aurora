@@ -34,13 +34,18 @@ for id in $(sinks); do
   count=$(( count + 1 ))
   state=$(as_user wpctl get-volume "$id")
   [[ $state == "$muted" ]] || fail "sound output $id is not muted ($state)"
-  # A Mac's own speakers may only play behind speakerguardd, which nothing has
-  # started yet (run/systemd/system): PipeWire must have no output for them. The
-  # path is WirePlumber's, or speakerguardd's.
-  path=$(jq -r --argjson id "$id" '.[] | select(.id == $id) | .info.props["api.alsa.path"] // ""' "$out/sound-card.json")
-  [[ ! $path =~ ^hw:(CARD=)?Apple[JK][0-9]+[A-Za-z]?,(DEV=)?[12]$ ]] || fail "PipeWire has an output for the Mac's speakers ($path)"
 done
 pass "$count outputs, all checked"
+# A Mac's own speakers may only play behind speakerguardd, which nothing has
+# started yet (run/systemd/system): PipeWire must have nothing for them. What
+# counts as theirs, only the function in speakers says.
+# shellcheck source=/dev/null
+source <(sed -n '/^speakers() {$/,/^}$/p' "$kit/speakers")
+if as_user pw-cli info 0 > /dev/null 2>&1 && found=$(speakers); then
+  while read -r name; do [[ -z $name ]] || fail "PipeWire has the Mac's speakers ($name)"; done <<< "$found"
+else
+  fail "PipeWire does not tell whether it has the Mac's speakers"
+fi
 
 # In a layer with speakerguardd: the speakers behind it, muted and with nothing
 # playing, and gone again afterwards. Not through a pipe: at the time limit the

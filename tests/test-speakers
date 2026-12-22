@@ -84,7 +84,11 @@ if [[ -e $MAC/speakers ]]; then
   # The amplifiers' own node, never muted, and never to be touched.
   echo ,; sink 41 Audio/Sink/Internal sgv2.amps.j314 ',"api.alsa.path":"hw:CARD=AppleJ314,DEV=1"' false 1 1
 fi
-[[ ! -e $MAC/raw ]] || { echo ,; sink 42 Audio/Sink alsa_output.speakers ",\"api.alsa.path\":\"$(< "$MAC/raw")\"" true 0 0; }
+[[ ! -e $MAC/raw ]] || { echo ,; sink 42 Audio/Sink alsa_output.speakers ",$(< "$MAC/raw")" true 0 0; }
+# Not speakers: the card itself, a jack in its normal profile, and a screen.
+echo ,; sink 50 Audio/Device alsa_card.platform-sound ',"api.alsa.path":"hw:0","alsa.id":"AppleJ314"' true 0 0
+echo ,; sink 51 Audio/Source alsa_input.headset ',"api.alsa.path":"hw:0","alsa.id":"AppleJ314","alsa.device":0' true 0 0
+echo ,; sink 52 Audio/Sink alsa_output.screen ',"api.alsa.path":"hw:1,1","alsa.id":"AppleDCP","alsa.device":1' true 0 0
 echo ']'
 SH
 stand_in "$bin/wpctl" <<'SH'
@@ -146,12 +150,17 @@ check() { # CASE EXIT TEXT [MORE]: how the run ends, what it says, and what must
   limits_file "$case" > "$MAC/params.bin"
   : > "$MAC/calls"; : > "$MAC/journal"; echo inactive > "$MAC/supervisor"; echo 0 > "$MAC/invocation"; touch "$MAC/session"
   [[ $case == not-masked ]] || touch "$MAC/masked"
-  # Every name of a card that the layer's own rule covers.
+  # Every name of a card that the layer's own rule covers, and every way
+  # WirePlumber makes a node.
   case $case in
-    raw-speakers) echo hw:AppleJ314,1 ;;
-    raw-letter) echo hw:AppleJ773g,1 ;;
-    raw-capital) echo hw:AppleJ775D,1 ;;
-    raw-k-board) echo hw:CARD=AppleK123a,DEV=2 ;;
+    raw-speakers) echo '"api.alsa.path":"hw:AppleJ314,1"' ;;
+    raw-letter) echo '"api.alsa.path":"hw:AppleJ773g,1"' ;;
+    raw-capital) echo '"api.alsa.path":"hw:AppleJ775D,1"' ;;
+    raw-k-board) echo '"api.alsa.path":"hw:CARD=AppleK123a,DEV=2"' ;;
+    raw-pro-audio) echo '"api.alsa.path":"hw:0,1","alsa.id":"AppleJ773g","alsa.device":1' ;;
+    raw-pro-busy) echo '"api.alsa.path":"hw:0,1","alsa.id":"AppleJ314"' ;;
+    raw-no-acp) echo '"api.alsa.path":"hw:0,2","api.alsa.card.id":"AppleJ314","api.alsa.pcm.device":"2"' ;;
+    raw-no-number) echo '"api.alsa.path":"front:0","alsa.id":"AppleJ314"' ;;
   esac > "$MAC/raw"
   [[ -s $MAC/raw ]] || rm "$MAC/raw"
   if [[ $case == terminated || $case == killed || $case == self-check-runs-on ]]; then
@@ -192,6 +201,10 @@ check raw-speakers 1 "speakers before their protection was started" &
 check raw-letter 1 "speakers before their protection was started" &
 check raw-capital 1 "speakers before their protection was started" &
 check raw-k-board 1 "speakers before their protection was started" &
+check raw-pro-audio 1 "speakers before their protection was started" &
+check raw-pro-busy 1 "speakers before their protection was started" &
+check raw-no-acp 1 "speakers before their protection was started" &
+check raw-no-number 1 "speakers before their protection was started" &
 check other-default 1 "the null output is not the default" &
 check comes-up-loud 1 "not muted" &
 check loud-later 1 "output sgv2.voicing.j314 was not muted" '[[ -e muted-at-once ]]' &
@@ -212,4 +225,4 @@ wait
 sort "$work/results" | grep -E '^ok'; grep -vE '^ok' "$work/results"
 passed=$(grep -c '^ok' "$work/results")
 [[ -z $(pgrep -f "$bin/speakers") ]] || { echo "FAIL  something of it still runs"; exit 1; }
-(( passed == 31 )) && echo "test-speakers: all 31 cases passed" || { echo "test-speakers: $passed of 31 cases passed"; exit 1; }
+(( passed == 35 )) && echo "test-speakers: all 35 cases passed" || { echo "test-speakers: $passed of 35 cases passed"; exit 1; }

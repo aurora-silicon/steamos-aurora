@@ -45,8 +45,8 @@
 #   by itself, at 50 % and not muted, at the first start with a network.
 # - sound: its check that PipeWire has no output for the speakers stays, before
 #   this runs. With the two units masked it holds, and shows that the layer hides
-#   the speakers. speakerguardd writes the path in another form, so match
-#   ^hw:(CARD=)?Apple[JK][0-9]+[A-Za-z]?,(DEV=)?[12]$
+#   the speakers. It must go by the card's name and the PCM's number, as
+#   speakers() here does, not by the path alone.
 # - sound: after its checks and before it closes the sound devices,
 #     if (( ${#failures[@]} == 0 )) && [[ -e /usr/lib/steamos-aurora/speakers-off ]]; then
 #       bash "$kit/speakers" > "$out/speakers.txt" 2>&1 || fail "speakers: $(grep -m 1 ^FAIL "$out/speakers.txt")"
@@ -129,11 +129,19 @@ show() { systemctl show -P "$1" "$supervisor"; }
 
 # The outputs a program could play on.
 outputs() { as_user pw-dump 2> /dev/null | jq -r '.[] | select(.info.props["media.class"]? == "Audio/Sink") | "\(.id) \(.info.props["node.name"])"'; }
-# Anything of the speakers in PipeWire, the amplifiers' own nodes included.
+# Anything of the speakers in PipeWire: speakerguardd's outputs, the amplifiers'
+# own nodes, and any other node for a PCM of the Mac's own card but the jack's
+# (0). By the card's name and the PCM's number, wherever PipeWire has them: the
+# Pro Audio profile's path is hw:0,1, and a PCM that was busy has no alsa.device.
 speakers() {
   as_user pw-dump 2> /dev/null | jq -r '.[] | .info.props // {}
+    | (."api.alsa.path" // "") as $path
+    | ([$path | capture("hw:(CARD=)?(?<card>[^,]*)(,(DEV=)?(?<pcm>[0-9]+))?")][0] // {}) as $named
+    | [."alsa.id", ."api.alsa.card.id", $named.card | strings] as $cards
+    | (."alsa.device" // ."api.alsa.pcm.device" // $named.pcm // "unknown" | tostring) as $pcm
     | select(((."media.class" // "" | startswith("Audio/Sink")) and (."node.name" // "" | startswith("sgv2.")))
-        or (."api.alsa.path" // "" | test("^hw:(CARD=)?Apple[JK][0-9]+[A-Za-z]?,(DEV=)?[12]$"))) | ."node.name" // "without a name"'
+        or ($path != "" and ."media.class" != "Audio/Device" and $pcm != "0"
+          and any($cards[]; test("^Apple[JK][0-9]+[A-Za-z]?$")))) | ."node.name" // "without a name"'
 }
 no_speakers() { # and PipeWire answers
   local found

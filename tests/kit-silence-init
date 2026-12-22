@@ -41,6 +41,12 @@ else
 fi
 case $case in
   not-muted) rm /run/aurora-kit/wireplumber/wireplumber.conf.d/90-aurora-kit.conf ;;
+  # A layer that does not hide the speakers, and the profile in which PipeWire
+  # has an output for each PCM of a card, under the card's number.
+  speakers)
+    rm -f /usr/share/wireplumber/wireplumber.conf.d/60-steamos-aurora-speakers-off.conf
+    echo 'monitor.alsa.rules = [ { matches = [ { device.name = "~alsa_card.*" } ] actions = { update-props = { device.profile = pro-audio } } } ]' \
+      > /usr/share/wireplumber/wireplumber.conf.d/70-kit-silence.conf ;;
   # A card is there from the start, and a rule before the kit's leaves it open.
   open)
     echo 'SUBSYSTEM=="sound", MODE:="0666"' > /run/udev/rules.d/10-kit-silence.rules

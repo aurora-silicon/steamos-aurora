@@ -10,7 +10,8 @@
 #   audio       the kit with --audio, with a card named as a Mac's
 #   not-muted   the same, but its outputs do not start muted: the program that
 #               plays must never start
-#   speakers    the same, with outputs that have the paths of a Mac's speakers
+#   speakers    the same, with outputs that have the paths of a Mac's speakers,
+#               in a layer that does not hide them
 #   open        the kit without --audio, with a card the user can open from the
 #               start: the program that plays must never start either
 # Each has a layer that would turn the Mac's speakers on by itself.
@@ -84,6 +85,13 @@ check $case "speakerguardd's path of a speaker fails" holds wrong 'speakers \(hw
 check $case "a name with a letter fails" holds wrong 'speakers \(hw:AppleJ773g,1\)'
 check $case "a name with a capital letter fails" holds wrong 'speakers \(hw:AppleJ775D,1\)'
 check $case "a K board's name fails" holds wrong 'speakers \(hw:CARD=AppleK123a,DEV=2\)'
+for pcm in 1 2; do
+  check $case "Pro Audio's output on PCM $pcm fails" holds wrong "speakers \\(alsa_output\\..*pro-output-$pcm\\)"
+  check $case "its input on PCM $pcm too" holds wrong "speakers \\(alsa_input\\..*pro-input-$pcm\\)"
+done
+for node in busy no-profile no-number; do check $case "a speaker with other properties fails: $node" holds wrong "speakers \\($node\\)"; done
+check $case "the headphones' PCM, the card itself and a screen do not" lacks wrong 'speakers \((.*pro-(out|in)put-0|alsa_card.*|jack|screen)\)'
+for node in 'alsa_output\..*pro-output-0' 'alsa_input\..*pro-input-0' 'alsa_card\..*' jack screen; do check $case "but were there: $node" holds nodes-seen "^$node\$"; done
 check $case "the session does not start" absent session
 case=open
 check $case "the gate fails" holds wrong 'can open /dev/snd/'
