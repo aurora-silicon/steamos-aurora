@@ -37,7 +37,9 @@ extra/cpio              usr/bin/cpio
 # alsa-lib 1.2.12 or newer (UCM syntax 7), which tools/build-layer builds;
 # SteamOS has 1.2.11. The speakers
 # stay off (usr/share/wireplumber/wireplumber.conf.d/
-# 60-steamos-aurora-speakers-off.conf) until speakerguardd v2 is here.
+# 60-steamos-aurora-speakers-off.conf) until speakerguardd v2 is here, and
+# layer/files has its own conf.d/macaudio/SpeakerPCM.conf, so that PipeWire
+# doesn't open their PCM either.
 extra/alsa-ucm-conf     usr/share/alsa/ucm2/
 alsa-ucm-conf-aurora    usr/share/alsa/ucm2/
 aurora-audio            usr/share/asahi-audio/
