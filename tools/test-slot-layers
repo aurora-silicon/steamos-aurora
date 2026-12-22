@@ -42,8 +42,9 @@ stand_in steamos-chroot <<'SH'
 SH
 stand_in curl <<'SH'
 while [[ $1 != -o ]]; do shift; done
-[[ $3 != */layers/*/layer.json ]] || echo feed >> /run/feed
-file=/slots/feed/${3##*/layers/} status=0 code=200 reason=
+[[ $3 != */layer.json ]] || echo feed >> /run/feed
+# Another address than this has no layer.
+file=/slots/feed/${3#https://aurorasilicon.org/steamos-aurora/layers/v2/} status=0 code=200 reason=
 if [[ -e /slots/feed/answer ]]; then
   read -r status code reason < /slots/feed/answer
 elif [[ ! -e $file ]]; then
