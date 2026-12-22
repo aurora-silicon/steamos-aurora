@@ -170,17 +170,37 @@ ExecStart=/bin/bash /run/test/run
 StandardOutput=journal+console
 UNIT
 ln -s ../lifecycle.service "$units_dir/multi-user.target.wants/"
+# A start that fails in the slot's initramfs ends there, and keeps its journal.
+cat > "$units_dir/emergency.service" <<'UNIT'
+[Unit]
+Description=steamos-aurora lifecycle test: end a start that failed early
+DefaultDependencies=no
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/bash /run/test/emergency
+ExecStart=/usr/bin/systemctl --force poweroff
+UNIT
+cat > "$work/test/emergency" <<'RUN'
+cd /run/test && read -r name < name
+journalctl -b -o short-monotonic --no-pager > "$name/emergency-journal.txt"
+bash partsets "$name/partsets.txt" > "$name/links.txt"
+RUN
 printf '[Resolve]\nDNS=%s\n' "$(awk '$1 == "nameserver" {printf "%s ", $2}' /run/systemd/resolve/resolv.conf)" \
   > "$work/run/systemd/resolved.conf.d/lifecycle.conf"
-cp "$root/kit/slot-checks" "$root/kit/slot-update" "$work/test/"
+cp "$root"/kit/{partsets,slot-checks,slot-update} "$work/test/"
 
 # start_slot SLOT NAME: one start of the Mac into the slot its boot
 # configuration selects, which must be SLOT. SteamOS runs the commands on
-# standard input and turns off.
+# standard input and turns off. Every start must have SteamOS's names for its
+# partitions, without which a slot may not start at all.
 start_slot() {
-  local slot=$1 name=$2 selected
-  { echo 'cd /run/test'; cat
-    echo "mkdir -p $name; journalctl -b -o short-monotonic --no-pager > $name/journal.txt"
+  local slot=$1 name=$2 selected kept=$work/test/$2
+  mkdir -p "$kept"
+  echo "$name" > "$work/test/name"
+  { echo 'cd /run/test'
+    echo "bash partsets $name/partsets.txt > $name/links.txt"
+    cat
+    echo "journalctl -b -o short-monotonic --no-pager > $name/journal.txt"
     echo "touch $name.done; sync; systemctl poweroff"; } > "$work/test/run"
   selected=$(first_boot /repo/kit/boot-disk unpack "$loop" "/work/start-$name" | tail -n 1)
   [[ $selected == "$slot" ]] || fail "$name: the boot configuration selects slot '$selected', not $slot"
@@ -191,6 +211,10 @@ start_slot() {
   rm -r -- "${work:?}/start-$name"
   detach
   attach
+  [[ -s $kept/links.txt ]] || { tail -n 60 "$work/steamos-$name.log"; fail "$name: SteamOS did not start"; }
+  echo "-- $name: $(< "$kept/links.txt")"
+  [[ $(< "$kept/links.txt") == all* ]] || { cat "$kept/partsets.txt"; fail "$name: SteamOS lacks names for its partitions"; }
+  [[ ! -e $kept/emergency-journal.txt ]] || { tail -n 60 "$kept/emergency-journal.txt"; fail "$name: the start ended in the slot's initramfs"; }
 }
 finished() { [[ -e $work/test/$1.done ]] || { tail -n 60 "$work/steamos-$1.log"; fail "$1: SteamOS did not finish the test's commands"; }; }
 # What a slot's checks must show, whatever the kernel.
