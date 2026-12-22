@@ -1,11 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # SteamOS is installed and its boot menu, or steamos-aurora-recovery, started
-# the first-boot system: ask before anything on the disk changes.
+# the first-boot system: ask before anything on the disk changes. This only
+# asks: until install-steamos has all it needs, the Mac keeps starting SteamOS.
 #
-# usage: recovery ESP_MOUNT   exits 0 to install SteamOS again, 1 to leave it
+# usage: recovery   exits 0 to install SteamOS again, 1 to leave it
 set -uo pipefail
-esp=$1
 ask() { dialog --output-fd 3 --backtitle "Aurora recovery" "$@" 3>&1 1> /dev/tty 2> /dev/tty < /dev/tty; }
 
 # Arrow keys and Enter only; Esc, or a console that can't show it, leaves.
@@ -17,12 +17,3 @@ ask --defaultno --yes-label "Install again" --no-label "Go back" --title "Instal
   "SteamOS is downloaded and installed again, in both slots.\n\nGames and files in the home folder stay. SteamOS's own settings, such as its password and Wi-Fi networks, are lost." \
   0 0 || exit 1
 clear > /dev/tty
-
-# Until the install is complete, starting this Mac resumes it, as the first
-# time: Aurora's GRUB takes its place on the ESP back from steamcl.
-set -e
-cp "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI.new"
-sync -f "$esp/EFI/BOOT/BOOTAA64.EFI.new"
-mv -- "$esp/EFI/BOOT/BOOTAA64.EFI.new" "$esp/EFI/BOOT/BOOTAA64.EFI"
-rm -- "$esp/aurora/recovery"
-sync -f "$esp/EFI/BOOT/BOOTAA64.EFI"

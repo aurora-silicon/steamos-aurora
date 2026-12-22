@@ -118,17 +118,26 @@ wifi=$(iw dev 2>/dev/null | awk '/Interface/ {print $2}' | tr '\n' ' ')
 gpu=$(ls /dev/dri 2>/dev/null | tr '\n' ' ')
 [[ -n $gpu ]] && ok "DRM devices: $gpu" || note "no DRM devices yet (the GPU driver loads in SteamOS)"
 
-# The install, once every check has passed. An ESP with aurora/recovery has a
-# complete one: SteamOS's boot menu started this system.
+# SteamOS is installed and is what this Mac starts: its boot menu, or
+# steamos-aurora-recovery, started this system. While an install is under way
+# Aurora's GRUB is in steamcl's place, and that install resumes.
+starts_steamos() {
+  local loader=$espdir/EFI/BOOT/BOOTAA64.EFI grub=$espdir/aurora/firstboot.efi
+  [[ -e $espdir/aurora/recovery && $(sha256sum < "$loader") != "$(sha256sum < "$grub")" ]]
+}
+
+# The install, once every check has passed.
 installed=0
 kept=0
-if (( failures == 0 )) && [[ -e $espdir/aurora/recovery ]] && ! /usr/lib/steamos-aurora/recovery "$espdir"; then
+if (( failures == 0 )) && starts_steamos && ! /usr/lib/steamos-aurora/recovery; then
   kept=1
 elif (( failures == 0 )) && ! grep -qw STEAMOS_FIRSTBOOT_CHECK_ONLY /proc/cmdline; then
   echo
   if /usr/lib/steamos-aurora/keyboard "$espdir" && /usr/lib/steamos-aurora/network \
     && /usr/lib/steamos-aurora/install-steamos "$espdir" "$work/boot" "$disk"; then
     installed=1
+  elif starts_steamos; then
+    bad "SteamOS was not installed again; the one on this Mac is unchanged, and restarting starts it"
   else
     bad "the install did not finish; starting this Mac again resumes it"
   fi

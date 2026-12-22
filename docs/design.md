@@ -43,7 +43,9 @@ A start that fails must end for that to work by itself: the kernel restarts 30 s
 
 ### Recovery
 
-Esc in the second after the slot's GRUB starts opens its menu: this slot, the other slot, and Recovery, which starts `aurora/firstboot.efi`, Aurora's GRUB, and with it Boot's first-boot system. `sudo steamos-aurora-recovery` in SteamOS restarts into it once, for a Mac whose keyboard doesn't work that early. The first-boot system sees that SteamOS is installed (`aurora/recovery` on the ESP, which a finished install writes) and asks before it changes anything: restart into SteamOS, or install SteamOS again, which keeps home. A reinstall first puts Aurora's GRUB back in `steamcl`'s place, so an interrupted one resumes like a first install. Installations made before this have no `aurora/recovery`, and their menu doesn't start their installer, which would not ask.
+Esc in the second after the slot's GRUB starts opens its menu: this slot, the other slot, and Recovery, which starts `aurora/firstboot.efi`, Aurora's GRUB, and with it Boot's first-boot system. `sudo steamos-aurora-recovery` in SteamOS restarts into it once, for a Mac whose keyboard doesn't work that early. The first-boot system sees that SteamOS is installed (`aurora/recovery` on the ESP, which a finished install writes) and asks before it changes anything: restart into SteamOS, or install SteamOS again, which keeps home. Installations made before this have no `aurora/recovery`, and their menu doesn't start their installer, which would not ask.
+
+A reinstall downloads and checks everything it can before it changes anything: without a network, with a bundle that fails its signature, or after a power cut, the Mac starts the installed SteamOS as before. Directly before the first write to `rootfs-A`, `install-steamos` puts Aurora's GRUB back in `steamcl`'s place with one rename. From then until the install is complete, starting the Mac resumes it like a first install, and nothing asks. The first-boot system tells the two apart by which of them is in `EFI/BOOT/BOOTAA64.EFI`. `tools/test-reinstall` stops a reinstall at each step and before each command to check this.
 
 ## Updates
 
