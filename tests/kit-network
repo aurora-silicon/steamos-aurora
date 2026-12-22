@@ -354,7 +354,11 @@ def check(case, work, lines, menu, took, limit):
         wrong.append('nothing started from the test disk')
     for step in range(1, starts + 1):
         journal = work / f'journal-{step}.txt'
-        said = journal.read_text(errors='replace') if journal.exists() else ''
+        if journal.exists():
+            said = journal.read_text(errors='replace')
+        else:    # emergency mode has no journal here, but the kernel's log is sent
+            sent = sorted((work / 'report').glob('*-summary.tar.gz')) if step == starts else []
+            said = tarfile.open(sent[-1]).extractfile('./dmesg.txt').read().decode(errors='replace').rpartition(' running in system mode ')[2] if sent else ''
         if 'Using hardware watchdog' not in said or 'Watchdog running with a hardware timeout of 1min.' not in said:
             wrong.append(f'systemd does not say that it has the watchdog in step {step}')
     # The kernel's own /dev has no /dev/fd: what needs it looks at nothing.
