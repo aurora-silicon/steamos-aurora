@@ -79,7 +79,8 @@ for (( round = 1; round <= rounds; round++ )); do
   mount "${disk}p2" "$work/esp"
   mount -o ro "${disk}p3" "$work/boot"
   [[ $(kernel) == "$(table)" ]] || { echo "partition-race: round $round did not start from the installer's layout" >&2; exit 2; }
-  if ! ( set -euo pipefail; disk=$disk number=$number layout=$layout; source "$work/replace" ) > "$work/log" 2>&1; then
+  # In a shell of its own, where a failing command ends it, as in install-steamos.
+  if ! disk=$disk number=$number layout=$layout bash -euo pipefail "$work/replace" > "$work/log" 2>&1; then
     failed=$(( failed + 1 )); echo "round $round: $(tail -n 1 "$work/log")"
   elif [[ $(kernel) != "$(table)" ]]; then
     failed=$(( failed + 1 )); echo "round $round: the kernel's partitions are not the table's"

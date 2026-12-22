@@ -7,8 +7,9 @@
 # usage: boot-slot unpack ESP DIR   the selected slot's initramfs into DIR/root,
 #                                   its kernel arguments into DIR/cmdline, its
 #                                   name into DIR/slot-name
-#        boot-slot enter DIR        become that system (as PID 1, in a mount
-#                                   namespace of its own)
+#        boot-slot enter DIR [SHARE] become that system (as PID 1, in a mount
+#                                   namespace of its own), with the directory
+#                                   SHARE at /run/test in it
 #   ESP  the test disk's EFI system partition (a block device)
 #
 # Runs in the first-boot system (tools/build-image) or its container.
@@ -55,10 +56,12 @@ case ${1:-} in
     mount --bind "$dir/cmdline" /proc/cmdline
     SYSTEMD_PROC_CMDLINE=$(< "$dir/cmdline")
     export SYSTEMD_PROC_CMDLINE
+    # switch_root carries /run over to the new root, with what is mounted there.
     mount -t tmpfs -o mode=755 tmpfs /run
-    mkdir -p /run/newroot
-    mount -t tmpfs -o mode=755 tmpfs /run/newroot
-    cp -a "$dir/root/." /run/newroot/
-    exec switch_root /run/newroot /init ;;
-  *) fail "usage: boot-slot unpack ESP DIR | boot-slot enter DIR" ;;
+    if [[ -n ${3:-} ]]; then mkdir /run/test && mount --bind "$3" /run/test; fi
+    mkdir -p /newroot
+    mount -t tmpfs -o mode=755 tmpfs /newroot
+    cp -a "$dir/root/." /newroot/
+    exec switch_root /newroot /init ;;
+  *) fail "usage: boot-slot unpack ESP DIR | boot-slot enter DIR [SHARE]" ;;
 esac

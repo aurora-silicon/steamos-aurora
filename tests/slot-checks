@@ -1,12 +1,10 @@
 #!/bin/bash
-# Checks of a booted SteamOS slot, run inside it as root by tools/vm-test and
-# tests/lifecycle: DIR/<slot>/checks.txt gets one line per result, and what a
-# failure needs to be read (mounts, failed units, the journal's errors).
+# Checks of a booted SteamOS slot, run inside it as root by tools/vm-test,
+# tests/lifecycle and the hardware kit: DIR/<slot>/checks.txt gets one line per
+# result, and what a failure needs to be read (mounts, failed units, the
+# journal's errors).
 #
-# usage: slot-checks DIR           check the booted slot
-#        slot-checks DIR UPDATE    then update SteamOS from the bundle at the
-#                                  URL UPDATE, as SteamOS's updater does, with
-#                                  RAUC: rauc.txt, bootconf.txt
+# usage: slot-checks DIR
 export PATH=/usr/bin
 out=$1/$(steamos-bootconf this-image)
 mkdir -p "$out"
@@ -65,11 +63,3 @@ mkdir -p "$out"
     [[ -f "$(findmnt -n -o TARGET -S LABEL=usbdrive)/vm-test" ]] && echo "usb drive: mounted"
   fi
 } > "$out/checks.txt" 2>&1
-[[ -n ${2:-} ]] || exit 0
-# As SteamOS's updater does before RAUC: the seed index's rootfs link.
-ln -sfn /dev/disk/by-partsets/self/rootfs /var/lib/steamos-atomupd/rootfs
-rauc install "$2" > "$out/rauc.txt" 2>&1
-echo "rauc exit $?" >> "$out/rauc.txt"
-journalctl -b -u rauc --no-pager > "$out/rauc-journal.txt"
-steamos-bootconf list-images > "$out/bootconf.txt" 2>&1
-steamos-bootconf selected-image >> "$out/bootconf.txt" 2>&1
