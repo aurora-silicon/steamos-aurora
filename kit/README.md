@@ -98,12 +98,12 @@ It takes about 45 minutes with everything, half of that for the download; 25 wit
 It lives in RAM, so take it off before the Mac restarts, one of these ways:
 
 - `kit/receive-report DIRECTORY ADDRESS 8099` on a computer in the same network, and `kit.report=http://ADDRESS:8099` for the kit. Each step sends the whole report so far.
-- A USB drive with a FAT or ext4 file system labelled `KITREPORT`: the kit writes an archive to it at the end.
+- A USB drive with a FAT or ext4 file system labelled `KITREPORT`: the kit writes an archive to it at the end. It may be plugged in as late as that, while the summary is on the screen.
 - A photo of the summary, if nothing else worked.
 
 `summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` and `speakers.txt` too with `--audio`), `screen.png`, `rauc.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
 
-`partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. The network is not up at that point, so only a `KITREPORT` drive or a photo keeps that report. Do not just start the kit again: the report is what shows why a link was missing.
+`partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. The network is not up at that point, so only a `KITREPORT` drive keeps that report, or a photo its summary. Do not just start the kit again: the report is what shows why a link was missing.
 
 ## Games
 

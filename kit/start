@@ -32,8 +32,26 @@ if [[ ! -e /kit/starts ]]; then
 fi
 starts=$(< /kit/starts)
 
+# The report onto a USB drive labelled KITREPORT.
+to_drive() {
+  local device
+  for device in /sys/class/block/sd*; do
+    [[ $(readlink -f "$device") =~ /usb[0-9]+/ ]] || continue
+    [[ $(blkid -p -o value -s LABEL "/dev/${device##*/}" 2> /dev/null) == KITREPORT ]] || continue
+    mkdir -p /mnt/usb
+    mount "/dev/${device##*/}" /mnt/usb || continue
+    if tar -C "$report" -czf "/mnt/usb/aurora-kit-$(date -u +%Y%m%dT%H%M%SZ).tar.gz" . && umount /mnt/usb; then
+      echo "The report is on the KITREPORT drive."
+      return 0
+    fi
+    umount /mnt/usb 2> /dev/null
+  done
+  return 1
+}
+
 finish() {
-  local result=$1 number=0 line out wait=$(( $(argument wait) + 0 ))
+  local result=$1 number=0 line out wait=$(( $(argument wait) + 0 )) end saved=''
+  (( wait )) || wait=600
   dmesg > "$report/dmesg.txt"
   tail -n +1 /sys/block/zram*/mm_stat > "$report/ram-disk.txt" 2> /dev/null
   {
@@ -48,23 +66,20 @@ finish() {
     [[ $result != PASS ]] || (( starts == ${#plan[@]} )) || result='PASS, without the update and slot B'
     echo "RESULT: $result"
   } > "$report/summary.txt"
-  # A USB drive labelled KITREPORT gets the report.
   modprobe -a usb_storage uas 2> /dev/null
   sleep 5
-  for device in /sys/class/block/sd*; do
-    [[ $(readlink -f "$device") =~ /usb[0-9]+/ ]] || continue
-    [[ $(blkid -p -o value -s LABEL "/dev/${device##*/}" 2> /dev/null) == KITREPORT ]] || continue
-    mkdir -p /mnt/usb
-    if mount "/dev/${device##*/}" /mnt/usb; then
-      tar -C "$report" -czf "/mnt/usb/aurora-kit-$(date -u +%Y%m%dT%H%M%SZ).tar.gz" . && echo "The report is on the KITREPORT drive."
-      umount /mnt/usb
-    fi
-  done
+  to_drive && saved=1
   chvt 1 2> /dev/null
   printf '\n\n'
   cat "$report/summary.txt"
-  printf '\nThe Mac restarts in %d minutes.\n' "$(( (wait ? wait : 600) / 60 ))"
-  sleep "$(( wait ? wait : 600 ))"
+  printf '\nThe Mac restarts in %d minutes.\n' "$(( wait / 60 ))"
+  # A start that ended before its network leaves its log only here.
+  [[ -n $saved ]] || echo "Until then, a USB drive labelled KITREPORT gets the report when it is plugged in."
+  end=$(( SECONDS + wait ))
+  while (( SECONDS < end )); do
+    sleep 5
+    [[ -n $saved ]] || { to_drive && saved=1; }
+  done
   sync
   echo b > /proc/sysrq-trigger
   sleep infinity
