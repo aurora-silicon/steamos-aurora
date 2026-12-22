@@ -134,7 +134,7 @@ done
 # were told that these stay: it is never formatted then, whatever is in it. One
 # that is no ext4 may only be damaged, and SteamOS can't use it either.
 again= resumed=
-[[ ! -e $esp/aurora/recovery ]] || again=1
+[[ ! -e $esp/aurora/steamos-installed ]] || again=1
 [[ -z $again ]] || ! same "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI" || resumed=1
 if [[ -n $again && $(blkid -p -o value -s TYPE "${dev[home]}" 2> /dev/null) != ext4 ]]; then
   [[ -z $resumed ]] || fail "home cannot be read. It was left as it is, and the install does not go on without it"
@@ -229,7 +229,7 @@ if ! same "$steamcl" "$esp/EFI/BOOT/BOOTAA64.EFI"; then
   [[ -e $esp/aurora/firstboot.efi ]] || put "$esp/EFI/BOOT/BOOTAA64.EFI" "$esp/aurora/firstboot.efi"
   # SteamOS's boot menu offers aurora/firstboot.efi as recovery only with this
   # file beside it: firstboot asks (recovery) before it changes an installation.
-  : > "$esp/aurora/recovery"
+  : > "$esp/aurora/steamos-installed"
   : > "$esp/EFI/BOOT/steamcl-restricted"
   put "$steamcl" "$esp/EFI/BOOT/BOOTAA64.EFI"
 fi

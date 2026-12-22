@@ -4,7 +4,7 @@
 set -euo pipefail
 fail() { echo "steamos-aurora-recovery: $*" >&2; exit 1; }
 (( EUID == 0 )) || fail "run it as root: sudo steamos-aurora-recovery"
-[[ -e /esp/aurora/recovery ]] || fail "this installation has no recovery system"
+[[ -e /esp/aurora/steamos-installed ]] || fail "this installation has no recovery system"
 [[ ! -e /run/steamos-atomupd/reboot_for_update ]] \
   || fail "an update is waiting for a restart; restart first, then run this again"
 /usr/lib/steamos-aurora/grubenv /efi/EFI/steamos/grubenv recovery=1

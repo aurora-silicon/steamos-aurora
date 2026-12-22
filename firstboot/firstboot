@@ -123,7 +123,7 @@ gpu=$(ls /dev/dri 2>/dev/null | tr '\n' ' ')
 # Aurora's GRUB is in steamcl's place, and that install resumes.
 starts_steamos() {
   local loader=$espdir/EFI/BOOT/BOOTAA64.EFI grub=$espdir/aurora/firstboot.efi
-  [[ -e $espdir/aurora/recovery && $(sha256sum < "$loader") != "$(sha256sum < "$grub")" ]]
+  [[ -e $espdir/aurora/steamos-installed && $(sha256sum < "$loader") != "$(sha256sum < "$grub")" ]]
 }
 
 # The install, once every check has passed.
