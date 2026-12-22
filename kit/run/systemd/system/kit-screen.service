@@ -1,0 +1,11 @@
+[Unit]
+Description=Aurora kit: is there a screen for Game Mode
+After=systemd-udev-trigger.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Never a failed unit: without its answer, Game Mode starts and has to work.
+ExecStart=-/bin/bash /run/initramfs/kit/screen
+TimeoutStartSec=2min
+StandardOutput=journal+console
+StandardError=journal+console

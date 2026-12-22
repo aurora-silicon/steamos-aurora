@@ -21,15 +21,31 @@ for gate in "${gates[@]}"; do
   while read -r line; do [[ -z $line ]] || stop "$line"; done < "$out/$gate-failures.txt" || stop "the result of the $gate check could not be read"
 done
 if (( ${#failures[@]} > before )); then finish_step; exit; fi
+# Without a screen Game Mode did not start (kit/screen), and nothing here looks
+# for it, for the session it would have, or for a person who sees something.
+no_screen=
+if [[ -e /run/kit-no-screen ]]; then no_screen=1; fi
+case $(cat screen.txt) in
+  'screen: '*) pass "$(< screen.txt)" ;;
+  'no screen: '*) ;;
+  FAIL*) fail "$(sed 's/^FAIL //' screen.txt)" ;;
+  *) fail "whether there is a screen is not known" ;;
+esac
 
 # What needs a Mac: Game Mode on its screen, its GPU and its sound.
 hardware() {
+  local late
+  if [[ -n $no_screen ]]; then
+    skip "Game Mode (no screen)"
+    late=$(bash "$kit/screen" connected)
+    [[ -z $late ]] || fail "a screen came too late for Game Mode: ${late//$'\n'/ }"
+  fi
   [[ ! -e $kit/other-kernel ]] || return 0
-  session
+  [[ -n $no_screen ]] || session
   graphics
   sound ''
   results peripherals check "$out/peripherals" "$kit/firmware.cpio"
-  if [[ $task == checks ]]; then
+  if [[ $task == checks && -z $no_screen ]]; then
     # A size the panel does not take could stop the Mac: what there is, first.
     send_report "$(< "$kit/step")-$task-before-sizes"
     panel sizes
@@ -102,6 +118,11 @@ sound() {
   # Steam runs by now. What it plays must have nowhere to go, in every kit.
   { cat /proc/asound/cards /proc/asound/pcm; ls -l /dev/snd; as_user wpctl status; as_user pw-dump; } > "sound$1.txt" 2>&1
   local before=${#failures[@]}
+  if [[ -n $no_screen ]]; then    # and with no session, no PipeWire
+    closed_to_user
+    (( ${#failures[@]} > before )) || pass "no sound device is open to the session's user"
+    return
+  fi
   silent
   if as_user systemctl --user is-active --quiet pipewire.service wireplumber.service; then pass "PipeWire and WirePlumber run"; else fail "PipeWire or WirePlumber is not running"; fi
   (( ${#failures[@]} > before )) || pass "no sound can leave the Mac"
@@ -132,8 +153,8 @@ failed_units() {
   local when=always unit rest name condition reason why before=${#failures[@]}
   [[ -s $kit/firmware.cpio ]] || when='always|no-firmware'
   systemctl --failed --no-legend --plain > failed-units.txt 2>&1 || fail "the system's units could not be listed"
-  for _ in $(seq 20); do as_user systemctl --user is-active --quiet default.target && break; sleep 1; done
-  if ! as_user systemctl --user --failed --no-legend --plain >> failed-units.txt 2>&1; then fail "the session's units could not be listed"; fi
+  [[ -n $no_screen ]] || for _ in $(seq 20); do as_user systemctl --user is-active --quiet default.target && break; sleep 1; done
+  if [[ -z $no_screen ]] && ! as_user systemctl --user --failed --no-legend --plain >> failed-units.txt 2>&1; then fail "the session's units could not be listed"; fi
   while read -r unit rest; do
     why=''
     while read -r name condition reason; do
@@ -214,7 +235,7 @@ case $task in
     hardware
     # Time for a person at the Mac: Steam's sign-in and the games in the runbook.
     hold=$(( $(argument hold) + 0 ))
-    if [[ $task == checks ]] && (( hold )); then
+    if [[ $task == checks && -z $no_screen ]] && (( hold )); then
       echo "kit: holding for $hold minutes, or until /run/kit-continue exists"
       # On a MacBook at the smallest size, with a note of what the brightness
       # keys do. With kit.sleep= it sleeps after two minutes, until someone
@@ -237,7 +258,7 @@ case $task in
     fi
     failed_units
     # The next start is with a size saved.
-    if [[ $task == checks && ! -e $kit/other-kernel ]]; then panel save; fi
+    if [[ $task == checks && -z $no_screen && ! -e $kit/other-kernel ]]; then panel save; fi
     case $task in
       checks-and-cut) cut_update writing ;;
       # A refused update must leave nothing behind that stops the next one, in
@@ -261,7 +282,7 @@ case $task in
       && touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/kit-updated /mnt/boot/steamos-aurora/layer/kit-updated \
       || stop "slot B's layer is not in its /var/boot"
     umount /mnt
-    [[ -e $kit/other-kernel ]] || { sound ''; panel saved; }
+    [[ -e $kit/other-kernel ]] || { sound ''; [[ -n $no_screen ]] || panel saved; }
     failed_units ;;
   checks-and-back)
     slot_checks

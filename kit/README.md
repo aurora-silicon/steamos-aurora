@@ -93,13 +93,13 @@ mkdir kit && cp firmware.cpio kit/ && echo kit/firmware.cpio | cpio -o -H newc -
 
 `load` refuses an `initramfs.img` that was changed in any other way.
 
-With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and so does the end result. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
+With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and the end result says so too. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
 
 ## What you see
 
 1. `Aurora kit VERSION, kernel ...` and `storage-guard: no internal storage can be reached`. If it says `AURORA KIT: STOPPED` instead, it tells why, has done nothing, and restarts the Mac after [one to four minutes](#with-nobody-at-the-mac).
 2. The SteamOS installer's first boot, as on any Mac: its checks, then the download with a progress bar.
-3. SteamOS starts: Game Mode's welcome screen. The checks run behind it for about four minutes; do not touch the Mac.
+3. SteamOS starts: Game Mode's welcome screen. The checks run behind it for about four minutes; do not touch the Mac. On a Mac [without a screen](#without-a-screen) there is no Game Mode.
 4. With enough memory: the update (Game Mode stays on the screen), a restart into slot B, the same checks and three updates that must be refused, and a restart back into slot A. There another update is cut off while it writes slot B. Slot A must start again by itself, and the next update is cut off at its very end, when slot B is complete but for its three starts. Slot A starts again, an update runs to its end, and slot B starts from it with the same checks. There one more update is refused because slot A is mounted, and then, in the same start, goes through without that.
 5. A text screen with one line per step and `RESULT: PASS`, `RESULT: FAIL` with every step that failed, such as `FAIL (2. A: checks, 5. A: checks-and-cut)`, or `RESULT: STOPPED` with the reason. After ten minutes the Mac restarts. Holding the power button at any time turns it off; the kit is gone then.
 
@@ -164,6 +164,14 @@ Before the first boot there is no network, and a stop is only on the screen. So 
 **When to reset the Mac.** No watchdog runs from the moment aura starts the kernel until the kit's first program does, so a kernel that hangs there stays. Without any network the kit still ends by itself: at most five minutes until the first boot starts, two minutes in which that waits for a network, and `kit.wait` with the summary on the screen. If one of its programs hangs before the first boot, the watchdog is no longer fed after 15 minutes. So if there was no sign of life, and the Mac's serial device is not back 20 minutes after `load` ended (or `kit.wait` and ten minutes, if that is longer), only a reset from outside helps. That is for whoever looks after that Mac to do, and never sooner: the kit may be writing its report. After a sign of life, a hang restarts the Mac by itself.
 
 **Have a computer ready for the Mac when the kit ends, also after a pass.** The Mac restarts then. If it has a Stage 1 that waits for a computer, that restarts the Mac again and again, every 178 seconds, until it gets a proxy request; an open serial port is not enough. Up to 1.0.0b13, aura does not clear the Mac's own count of failed starts on most chips, and after a few of these the Mac stops in recoveryOS.
+
+## Without a screen
+
+A Mac mini or Studio may have no screen, or one that is asleep when the Mac starts. It can still run the installation, the first start of each slot, the count of starts, the updates and the way back: SteamOS confirms a start without anybody logged in. Game Mode needs a screen. At every start of SteamOS the kit looks for one before Game Mode ([screen](screen)): an output of the Mac's display controller with something connected. The picture the Mac's firmware leaves behind counts for nothing, since the kernel always calls that one connected.
+
+Without a screen, Game Mode is not started, and none of what needs it is tried: its session, Steam, PipeWire, the panel, `kit.hold`. The storage guard, the GPU's driver, the sound devices and the peripherals are checked as always. The signs of life of these starts and the summary say `no screen: Game Mode was not tried`, and the test can end with `RESULT: PASS, not tried: Game Mode (no screen)`. That is no word on whether Game Mode works.
+
+With a screen connected, a Game Mode that does not start is a failure. So it is when the display controller is switched on and its driver shows no output, when a Mac with a built-in screen shows nothing on it, and when a screen is connected only after Game Mode was left out.
 
 ## A MacBook's screen and keyboard
 

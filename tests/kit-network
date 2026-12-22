@@ -201,6 +201,10 @@ def initramfs(machine, kit, target):
         put(first / 'usr/lib/systemd/system/steamos-firstboot.service', root / 'firstboot/units/steamos-firstboot.service')
         put(first / 'usr/lib/kit-network/iwd', STANDINS / 'iwd', mode=0o755)
         put(first / 'usr/lib/systemd/system/iwd.service', text='[Service]\nType=dbus\nBusName=net.connman.iwd\nExecStart=/usr/lib/kit-network/iwd\n')
+        put(both / 'usr/lib/kit-network/journal', STANDINS / 'journal', mode=0o755)
+        put(both / 'usr/lib/systemd/system/kit-network-journal.service',
+            text='[Unit]\nDefaultDependencies=no\n[Service]\nExecStart=-/usr/lib/kit-network/journal\n')
+        link(both / 'etc/systemd/system/sysinit.target.wants/kit-network-journal.service', '/usr/lib/systemd/system/kit-network-journal.service')
         wants = first / 'etc/systemd/system/multi-user.target.wants'
         for unit in 'steamos-firstboot', 'systemd-networkd', 'systemd-resolved', 'iwd':
             link(wants / f'{unit}.service', f'/usr/lib/systemd/system/{unit}.service')
@@ -260,7 +264,7 @@ def play(name, machine, kit, work, memory, limit):
     (work / 'uml').mkdir()
     machine_runs = subprocess.Popen(
         [machine / 'linux', 'mem=900M', 'noreboot', 'umid=kit', f'uml_dir={work}/uml/', f'initrd={work.parent}/kit-network.img', 'rdinit=/first',
-         f'test.bundle={machine}', 'con=null', 'con0=null,fd:1', 'con1=null,fd:1', 'console=tty0', 'loglevel=4', *arguments],
+         f'test.bundle={machine}', f'test.journal={work}', 'con=null', 'con0=null,fd:1', 'con1=null,fd:1', 'console=tty0', 'loglevel=4', *arguments],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, 'TMPDIR': str(memory)})
     started, menu = time.monotonic(), False
     killer = threading.Timer(limit, machine_runs.kill)
@@ -366,6 +370,10 @@ def check(case, work, lines, menu, took, limit):
         for step in case['alive']:
             if f'alive: step {step}-' not in alive:
                 wrong.append(f'no sign of life in step {step}')
+            # This machine has no screen, and the first sign of a slot says so.
+            first = next((line for line in alive.splitlines() if f'alive: step {step}-' in line), '')
+            if step > 1 and not first.endswith('; no screen: Game Mode was not tried'):
+                wrong.append(f'the first sign of life in step {step} does not say that there is no screen')
     return wrong
 
 
