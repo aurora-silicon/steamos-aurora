@@ -199,6 +199,10 @@ inside() {
 # mesa-aurora's native GL and Borealis tree: its _options, LLVM-free, for the
 # Mac's own GPU (its PCIe eGPU drivers and VA-API front end are left out). With
 # the newer wayland-protocols and meson (layer/sources), for this build only.
+# Two of its tests, hk_agx3c_direct_refit and hk_gen1_plan_fused, execute
+# shaders on a Vulkan CPU device. SteamOS has none, only a driver that fails
+# here, so they do not run: without a driver they skip. Any other skipped test
+# fails the build.
 inside '
 meson() { python3 /src/dl/meson/meson.py "$@"; }
 mkdir -p /build/wayland-protocols
@@ -213,7 +217,14 @@ meson setup /build/mesa /src/mesa --prefix /usr --libexecdir lib --sbindir bin -
   -Dlibunwind=disabled -Dvalgrind=disabled --native-file /tmp/tools.ini -Dgallium-rusticl=false \
   -Dllvm=disabled -Ddraw-use-llvm=false -Dspirv-tools=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dbuild-tests=true
 meson compile -C /build/mesa -j "$JOBS"
-meson test -C /build/mesa --print-errorlogs --num-processes "$JOBS"
+VK_DRIVER_FILES=/nonexistent meson test -C /build/mesa --print-errorlogs --num-processes "$JOBS"
+python3 - /build/mesa/meson-logs/testlog.json <<"PYTHON"
+import json, sys
+tests = [json.loads(line) for line in open(sys.argv[1])]
+skipped = {t["name"].split(":")[-1] for t in tests if t["result"] == "SKIP"}
+print("Mesa tests that did not run:", *sorted(skipped))
+sys.exit(bool(skipped - {"hk_agx3c_direct_refit", "hk_gen1_plan_fused"}))
+PYTHON
 DESTDIR=/out/mesa meson install -C /build/mesa --no-rebuild
 strings /out/mesa/usr/lib/libvulkan_aurora.so | grep -F "(git-${MESA_GIT_SHA1_OVERRIDE:0:10}), Borealis"
 ' > "$out/work/mesa.log" 2>&1 || { tail -n 40 "$out/work/mesa.log" >&2; exit 1; }
