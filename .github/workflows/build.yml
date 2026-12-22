@@ -143,7 +143,16 @@ jobs:
           name: kit
           path: /home/runner/steamos-aurora/kit
           compression-level: 0
-          retention-days: 7
+          retention-days: 3
+      - name: Names and partitions while udev loses reloads or probes the disk
+        run: |
+          units=(systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service)
+          sudo systemctl stop "${units[@]}"
+          mkdir -p "$WORK/race"
+          docker run --rm --privileged --security-opt apparmor=unconfined --network host \
+            -v /dev:/dev -v "$PWD:/src:ro" -v "$WORK/race:/work" -e TMPDIR=/work -w /src builder \
+            bash -euc 'tools/test-partsets; tests/partition-race 3; tests/partition-race 5 slow-disk; tests/partition-race 10 slow-disk without-lock'
+          sudo systemctl start "${units[@]}"
 
   boot:
     needs: kit
@@ -177,6 +186,9 @@ jobs:
           for checks in "$WORK"/last/*/[AB]/checks.txt; do
             echo "== ${checks#"$WORK/last/"}"
             sudo grep -E '^(slot|hostname|time zone|keyboard|frame|start|steam|fex)' "$checks"
+          done
+          for file in "$WORK"/last/*/{starts.txt,refused/refused.txt,cut/{rauc,starts,bootconf}.txt}; do
+            if sudo test -e "$file"; then echo "== ${file#"$WORK/last/"}"; sudo tail -n 20 "$file"; fi
           done
           for links in "$WORK"/last/*/partsets.txt; do
             echo "== ${links#"$WORK/last/"}"
