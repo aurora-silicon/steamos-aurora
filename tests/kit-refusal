@@ -7,6 +7,7 @@
 #   KIT_DIR  a kit from kit/build-kit: its own first program is started too, on
 #            this machine's real /sys and /proc, and must stop there. That needs
 #            unprivileged user namespaces, arm64, and a disk that is not on USB.
+#            And once more with the arguments of a kit with --audio.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d)
@@ -68,19 +69,30 @@ if [[ -n ${1:-} ]]; then
   mkdir "$work/initrd"
   # -f: the zeros build-kit adds at the end, which the kernel skips.
   zstd -dcf "$kit/initramfs.img" | bsdtar -C "$work/initrd" -xf -
-  timeout -s KILL 30 unshare --user --map-root-user --mount --pid --net --fork --kill-child bash -euc '
-    cd "$1"; mkdir -p dev proc sys
-    mount --rbind /dev dev; mount -t proc proc proc; mount --rbind /sys sys
-    mount --bind dev/null proc/sysrq-trigger
-    if [[ -e dev/watchdog ]]; then mount --bind dev/null dev/watchdog; fi
-    exec chroot . /init' _ "$work/initrd" > "$work/init.log" 2>&1 < /dev/null || :
-  sed 's/^/        /' "$work/init.log"
-  if grep -q '^storage-guard: REFUSED: the disk ' "$work/init.log" && grep -q '^AURORA KIT: STOPPED' "$work/init.log" \
-    && ! grep -qE 'watchdog|test-disk|mount the|Starting' "$work/init.log"; then
-    echo "ok    the kit's first program stops on this machine"
-  else
-    echo "FAIL  the kit's first program did not stop as it must"; failed=1
-  fi
+  first_program() { # LOG ARGUMENTS
+    echo "$2" > "$work/$1.arguments"
+    timeout -s KILL 30 unshare --user --map-root-user --mount --pid --net --fork --kill-child bash -euc '
+      cd "$1"; mkdir -p dev proc sys
+      mount --rbind /dev dev; mount -t proc proc proc; mount --rbind /sys sys
+      mount --bind "$2" proc/cmdline
+      mount --bind dev/null proc/sysrq-trigger
+      if [[ -e dev/watchdog ]]; then mount --bind dev/null dev/watchdog; fi
+      exec chroot . /init' _ "$work/initrd" "$work/$1.arguments" > "$work/$1.log" 2>&1 < /dev/null
+  }
+  stopped() { # LOG NAME REASON
+    sed 's/^/        /' "$work/$1.log"
+    if grep -q -- "$3" "$work/$1.log" && grep -q '^AURORA KIT: STOPPED' "$work/$1.log" \
+      && ! grep -qE 'watchdog|test-disk|mount the|Starting' "$work/$1.log"; then
+      echo "ok    the kit's first program stops $2"
+    else
+      echo "FAIL  the kit's first program did not stop $2"; failed=1
+    fi
+  }
+  first_program machine "$(< "$kit/cmdline")" &
+  first_program audio "$(< "$kit/cmdline") kit.audio=1" &
+  wait
+  stopped machine "on this machine" '^storage-guard: REFUSED: the disk '
+  stopped audio "with --audio" '^AURORA KIT: STOPPED: a kit with --audio '
 fi
 (( failed == 0 )) && echo "kit-refusal: all refused as they must"
 exit "$failed"

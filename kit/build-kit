@@ -8,7 +8,8 @@
 #   PAYLOAD_DIR  tools/assemble-payload's output for it: the test disk's ESP
 #                starts as the installer makes it from this
 #   --audio      leave in the drivers of the Mac's own sound card, to check
-#                PipeWire with it before Steam starts (kit/sound).
+#                PipeWire with it before Steam starts (kit/sound). Refused for
+#                now, as by kit/load and kit/init: see below.
 # Without it the kernel refuses these and USB sound. HDMI and DisplayPort sound
 # is part of the screen's driver and stays; in either kit only root can open a
 # sound device while Steam runs (kit/run/udev/rules.d/72-aurora-kit-silent.rules).
@@ -25,6 +26,9 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 (( $# == 3 || $# == 4 )) || { echo "usage: build-kit BUNDLE PAYLOAD_DIR OUTPUT_DIR [--audio]" >&2; exit 2; }
 bundle=$(realpath "$1") payload=$(realpath "$2") out=$(realpath -m "$3") audio=${4:-}
 [[ -z $audio || $audio == --audio ]] || { echo "build-kit: unknown option $audio" >&2; exit 2; }
+# Until kit/sound and kit/speakers close the speakers' devices before PipeWire
+# starts, and no longer count the volume as protection.
+[[ -z $audio ]] || { echo "build-kit: no kit with --audio for now: it counts \"0 and muted\" as protection for a Mac's own speakers, which it is not (docs/speaker-test.md)" >&2; exit 1; }
 if [[ ${KIT_IN_NAMESPACE:-0} != 1 ]]; then
   [[ $(uname -m) == aarch64 ]] || { echo "build-kit runs on aarch64" >&2; exit 2; }
   [[ -f $bundle/image.json && -f $bundle/boot.img ]] || { echo "$bundle is not an image bundle" >&2; exit 2; }
