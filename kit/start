@@ -197,8 +197,8 @@ if [[ $(< /kit/disk) == usb* ]]; then
   printf 'SUBSYSTEM=="block", ENV{ID_PART_TABLE_UUID}=="%s", ENV{UDISKS_SYSTEM}="1", ENV{UDISKS_IGNORE}="1"\n' \
     "$(jq -r '.partitiontable.id | ascii_downcase' "$out/disk.json")" > /next/run/udev/rules.d/80-aurora-kit-disk.rules
 fi
-# The watchdog in systemd's hands, and any drivers' options the kit sets.
-sed -i 's/$/ systemd.watchdog_sec=60 systemd.reboot_watchdog_sec=5min/' /next/cmdline
+# The watchdog in systemd's hands, for its restart too.
+sed -i 's/$/ systemd.watchdog_sec=60/' /next/cmdline
 echo "Starting $found from the test disk ($task)"
 release
 exec /kit/boot-disk enter /next /:/run/initramfs
