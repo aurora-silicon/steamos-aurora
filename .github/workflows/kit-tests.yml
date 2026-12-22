@@ -1,0 +1,119 @@
+name: kit-tests
+# The rest of run 51067770227's tests, with the kit that run built.
+on:
+  push:
+    branches: [ci-dev/kit-tests]
+permissions:
+  contents: read
+  actions: read
+env:
+  RELEASE: 0.4.5
+  WORK: /home/runner/steamos-aurora
+  # aurora-installer with the steamos-gamemode profile (aurora-installer#224's
+  # head until it merges).
+  INSTALLER_COMMIT: 5b2e638a82e273b152b80b51a3b9efdef09dc69a
+jobs:
+  boot:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+          run-id: 51067770227
+          github-token: ${{ github.token }}
+      # In RAM, as on a Mac: two slots take most of what this machine has.
+      - name: The kit, without a Mac
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          sudo modprobe zram || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null
+          sudo fallocate -l 8G /kit-boot.swap
+          sudo chmod 600 /kit-boot.swap
+          sudo mkswap /kit-boot.swap > /dev/null
+          sudo swapon /kit-boot.swap
+          sudo tests/kit-boot "$WORK/kit" "$WORK/kit-boot" "$WORK/valve"
+      - name: What the slots showed, and the memory they took
+        if: always()
+        run: |
+          mkdir "$WORK/last"
+          last=$(sudo find "$WORK/kit-boot/report" -name '*.tar.gz' | sort | tail -n 1)
+          sudo tar -C "$WORK/last" -xf "$last"
+          for checks in "$WORK"/last/*/[AB]/checks.txt; do
+            echo "== ${checks#"$WORK/last/"}"
+            sudo grep -E '^(slot|hostname|time zone|keyboard|frame|start|steam|fex)' "$checks"
+          done
+          for file in "$WORK"/last/*/{starts.txt,refused/refused.txt,cut/{rauc,starts,bootconf}.txt}; do
+            if sudo test -e "$file"; then echo "== ${file#"$WORK/last/"}"; sudo tail -n 20 "$file"; fi
+          done
+          for links in "$WORK"/last/*/partsets.txt; do
+            echo "== ${links#"$WORK/last/"}"
+            sudo cat "$links"
+          done
+          sudo awk '/^[0-9][0-9]:/ {t = $1} /zram[1-9]\/mm_stat/ {getline; if ($3 > most) {most = $3; when = t; data = $1}}
+            END {printf "The test disk took at most %.2f GiB of RAM (%s, for %.2f GiB); its limit is %.2f GiB\n", most / 2^30, when, data / 2^30, 24200000 * 1024 * 0.6 / 2^30}' "$WORK/kit-boot/memory.log"
+      # Logs only: Valve's files stay on the runner.
+      - name: Collect the logs
+        if: always()
+        run: |
+          mkdir -p "$WORK/logs"
+          sudo cp -r "$WORK"/kit-boot/{*.log,*.txt,report} "$WORK/logs/" || :
+          sudo dmesg > "$WORK/logs/host-dmesg.txt"
+          sudo chown -R "$(id -u)" "$WORK/logs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-boot-logs
+          path: /home/runner/steamos-aurora/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  silence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+          run-id: 51067770227
+          github-token: ${{ github.token }}
+      # The kit's files from the kit itself in the place of the checkout's.
+      - name: Take the kit apart
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          mkdir "$RUNNER_TEMP/look"
+          zstd -dcf "$WORK/kit/initramfs.img" | sudo bsdtar -C "$RUNNER_TEMP/look" -xf - --exclude '*kit/bundle*'
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/look"
+          cat "$RUNNER_TEMP/look/kit/version"
+          cp -r "$RUNNER_TEMP/look/kit/." kit/
+          git status --short
+      - name: Build the machine
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/machine:/out" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed base-devel bc flex bison perl python xz e2fsprogs curl > /dev/null
+            /repo/tests/kit-silence-machine /out /tmp/cache
+            chown -R "$1" /out' _ "$(id -u):$(id -g)"
+      - name: Cards that appear while something plays
+        run: tests/kit-silence "$RUNNER_TEMP/machine" "$RUNNER_TEMP/silence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-silence-logs
+          path: ${{ runner.temp }}/silence
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Every step of a reinstall, and the slots' GRUB
+        if: always()
+        run: |
+          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux > /dev/null
+          tools/test-reinstall
+          tools/test-boot-menu
