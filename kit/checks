@@ -118,10 +118,15 @@ failed_units() {
 }
 
 # Updates that must be refused before they change anything of the other slot.
-refused_updates() {
+refused_updates() { # CASE...
   local line before=${#failures[@]}
-  while read -r line; do fail "$line"; done < <(bash "$kit/slot-refused" "$out/refused" "$(rauc_url)" 2>&1)
-  (( ${#failures[@]} > before )) || pass "refused updates left the other slot as it was"
+  while read -r line; do fail "updates that must be refused ($*): $line"; done < <(bash "$kit/slot-refused" "$out/refused" "$(rauc_url)" "$@" 2>&1)
+  (( ${#failures[@]} > before )) || pass "refused updates left the other slot as it was ($*)"
+}
+# SteamOS says some seconds after a start that it worked.
+confirmed() {
+  for _ in $(seq 120); do grep -q ^tries= /efi/EFI/steamos/grubenv || return 0; sleep 1; done
+  fail "SteamOS did not confirm this start"
 }
 
 # An update that is stopped while it writes slot B (MOMENT writing), or when all
@@ -161,18 +166,20 @@ case $task in
       [[ -e $kit/other-kernel ]] || sound -after-games
     fi
     failed_units
-    [[ $task != checks-and-cut ]] || cut_update writing ;;
+    case $task in
+      checks-and-cut) cut_update writing ;;
+      # A refused update must leave nothing behind that stops the next one, in
+      # the same start.
+      checks-after-cuts) refused_updates mounted complete ;;
+    esac ;;
   # Slot A started by itself after the first cut. Slot B's GRUB is whole this time.
   cut-before-starts)
     slot_checks
     failed_units
     cut_update starts ;;
   update)
-    # pre-install.sh stops the active timers, and this one is gone once it has
-    # stopped. The update must go on without it.
-    systemd-run --on-active=1d --unit=kit-gone /usr/bin/true
+    confirmed
     bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
-    grep -qF 'warning: kit-gone.timer does not start again' rauc-journal.txt || fail "the update does not say that a timer is gone"
     grep -qx 'rauc exit 0' rauc.txt || fail "the update failed (rauc.txt, rauc-journal.txt)"
     [[ $(tail -n 1 bootconf.txt) != "$slot" ]] || fail "after the update, SteamOS still starts slot $slot"
     [[ $(cat starts.txt) == all ]] || fail "after the update, slot B's count of starts says '$(cat starts.txt)'"
@@ -187,7 +194,7 @@ case $task in
   checks-and-back)
     slot_checks
     hardware
-    refused_updates
+    refused_updates no-layer mounted no-count
     failed_units
     other=A
     [[ $slot == A ]] && other=B

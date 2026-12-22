@@ -95,10 +95,11 @@ if (( step > 0 )); then
   mkdir -p "$out"
   [[ -s $out/result ]] || echo "FAIL: $(cat "$report/deadline" 2> /dev/null || echo 'the system ended before its checks did')" > "$out/result"
   [[ $(< "$out/result") == PASS* ]] || finish "FAIL (${plan[step - 1]})"
-  if [[ $task == checks-and-cut || $task == cut-before-starts ]]; then
+  # After an update that was cut off, and after the last, from slot B.
+  if [[ $task == *cut* ]]; then
     rm -rf /next
     disk=$(/kit/test-disk attach) && found=$(/kit/boot-disk unpack "$disk" /next | tail -n 1)
-    [[ ${found:-} == A ]] || { echo "FAIL: after an update that was cut off, the disk starts '${found:-}', not A" > "$out/result"; finish "FAIL (${plan[step - 1]})"; }
+    [[ ${found:-} == A ]] || { echo "FAIL: after this step's update, the disk starts '${found:-}', not A" > "$out/result"; finish "FAIL (${plan[step - 1]})"; }
   fi
 fi
 (( step < starts )) || finish "PASS"

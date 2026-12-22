@@ -33,8 +33,6 @@ case $moment in
       echo 'sleep infinity'; } > "$cut/instead"
     chmod +x "$cut"/{grubenv,instead}
     mount --bind "$cut/instead" "$grubenv" || exit 1
-    # A RAUC that runs already need not see that.
-    systemctl stop rauc.service
     reached() { [[ -e $cut/reached ]]; }
     set -- : ;;
   *) echo "slot-cut: no moment '$moment'"; exit 2 ;;

@@ -170,6 +170,18 @@ ExecStart=/bin/bash /run/test/run
 StandardOutput=journal+console
 UNIT
 ln -s ../lifecycle.service "$units_dir/multi-user.target.wants/"
+# systemd shares its mounts with services that have mounts of their own, such as
+# RAUC, except in a container, for which it takes this.
+cat > "$units_dir/lifecycle-mounts.service" <<'UNIT'
+[Unit]
+DefaultDependencies=no
+Before=sysinit.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mount --make-rshared /
+UNIT
+mkdir "$units_dir/sysinit.target.wants"
+ln -s ../lifecycle-mounts.service "$units_dir/sysinit.target.wants/"
 # A start that fails in the slot's initramfs ends there, and keeps its journal.
 cat > "$units_dir/emergency.service" <<'UNIT'
 [Unit]
@@ -241,7 +253,7 @@ say "slot A: checks, and updates that must be refused"
 start_slot A first <<RUN
 echo kept > /home/lifecycle
 bash slot-checks first; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> first/A/checks.txt
-bash slot-refused first/refused $bundle_url > first/problems.txt
+bash slot-refused first/refused $bundle_url no-layer no-count > first/problems.txt
 RUN
 check_slot A first
 refused first
@@ -263,9 +275,7 @@ RUN
   [[ -e $work/test/$1/now && ! -e $work/test/$1.done ]] || { cat "$work/test/$1/problems.txt"; fail "$1: the update was not cut off"; }
 }
 b_starts() { bash "$root/kit/slot-starts" "$(sfdisk -J "$loop" | jq -r '.partitiontable.partitions[] | select(.name == "efi-B") | .node')"; }
-# An update to its end, into slot B. pre-install.sh stops the active timers, one
-# of which is then gone; the update must go on without it.
-#
+# An update to its end, into slot B.
 # At the next restart SteamOS copies slot A's /var over slot B's once more. The
 # update is to the same build, so both slots have the same layer: a file only
 # slot B's has stands for a newer one.
@@ -273,7 +283,6 @@ update() { # NAME
   local dir=$work/test/$1
   start_slot A "$1" <<RUN
 $confirmed
-systemd-run --on-active=1d --unit=lifecycle-gone /usr/bin/true
 bash slot-update $1 $bundle_url
 mount /dev/disk/by-partsets/B/var /mnt
 touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/slot-b /mnt/boot/steamos-aurora/layer/slot-b
@@ -282,7 +291,6 @@ RUN
   finished "$1"
   cat "$dir"/{rauc,bootconf}.txt
   grep -qx 'rauc exit 0' "$dir/rauc.txt" || { tail -n 60 "$dir/rauc-journal.txt"; fail "$1: the update failed"; }
-  grep -qF 'warning: lifecycle-gone.timer does not start again' "$dir/rauc-journal.txt" || fail "$1: the update does not say that a timer is gone"
   [[ $(< "$dir/starts.txt") == all ]] || fail "$1: slot B is to start next, but its count of starts says '$(< "$dir/starts.txt")'"
 }
 say "slot A: the update, cut off while it writes slot B for the first time"
@@ -301,18 +309,21 @@ say "slot B: checks and the refused updates, now with slot A complete, then slot
 start_slot B updated <<RUN
 bash slot-checks updated; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> updated/B/checks.txt
 [[ -e /usr/lib/steamos-aurora/slot-b && -e /var/boot/steamos-aurora/layer/slot-b ]] && echo "layer: slot B's own" >> updated/B/checks.txt
-bash slot-refused updated/refused $bundle_url > updated/problems.txt
+bash slot-refused updated/refused $bundle_url no-layer mounted no-count > updated/problems.txt
 steamos-bootconf --image A set-mode reboot
 RUN
 check_slot B updated
 grep -qxF "layer: slot B's own" "$work/test/updated/B/checks.txt" || fail "the restart after the update replaced slot B's layer with slot A's"
 refused updated
 
-say "slot A again, which the refused updates left as it was"
-start_slot A rollback <<'RUN'
-bash slot-checks rollback; [[ $(< /home/lifecycle) == kept ]] && echo "home: kept" >> rollback/A/checks.txt
+say "slot A again, as the refused updates left it: one more, then the same without its reason"
+start_slot A rollback <<RUN
+bash slot-checks rollback; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> rollback/A/checks.txt
+bash slot-refused rollback/refused $bundle_url mounted complete > rollback/problems.txt
+steamos-bootconf --image A set-mode reboot
 RUN
 check_slot A rollback
+refused rollback
 
 # Slot B could start before. Half written it must not, also not as the slot
 # that A's GRUB falls back to.

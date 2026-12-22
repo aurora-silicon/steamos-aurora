@@ -90,7 +90,7 @@ With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They 
 1. `Aurora kit VERSION, kernel ...` and `storage-guard: no internal storage can be reached`. If it says `AURORA KIT: STOPPED` instead, it tells why, has done nothing, and restarts the Mac after a minute.
 2. The SteamOS installer's first boot, as on any Mac: its checks, then the download with a progress bar.
 3. SteamOS starts: Game Mode's welcome screen. The checks run behind it for about four minutes; do not touch the Mac.
-4. With enough memory: the update (Game Mode stays on the screen), a restart into slot B, the same checks and three updates that must be refused, and a restart back into slot A. There another update is cut off while it writes slot B. Slot A must start again by itself, and the next update is cut off at its very end, when slot B is complete but for its three starts. Slot A starts again, an update runs to its end, and slot B starts from it with the same checks.
+4. With enough memory: the update (Game Mode stays on the screen), a restart into slot B, the same checks and three updates that must be refused, and a restart back into slot A. There another update is cut off while it writes slot B. Slot A must start again by itself, and the next update is cut off at its very end, when slot B is complete but for its three starts. Slot A starts again, an update runs to its end, and slot B starts from it with the same checks. There one more update is refused because slot A is mounted, and then, in the same start, goes through without that.
 5. A text screen with one line per step and `RESULT: PASS` or `RESULT: FAIL (step)`. After ten minutes the Mac restarts. Holding the power button at any time turns it off; the kit is gone then.
 
 It takes about 45 minutes with everything, half of that for the download; 25 without the update. These are estimates until the first run on a Mac.
@@ -111,7 +111,7 @@ It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody c
 
 `results.txt` has every check of a step, also the ones that passed, and what was not tried. `peripherals/` has the Mac's input devices, network interfaces and Bluetooth.
 
-`refused/` in slot B's step has the updates that must stop before they change slot A: `no-layer` (Aurora has no layer for the build), `mounted` (slot A is mounted) and `no-count` (slot A's count of starts can't be written). `refused.txt` says what held; the files beside it have what was written to slot A's partitions, its starts and the timers, before and after. 
+`refused/` in slot B's steps has the updates that must stop before they change slot A: `no-layer` (Aurora has no layer for the build), `mounted` (slot A is mounted) and `no-count` (slot A's count of starts can't be written). `complete` in step 8 is the one after `mounted`, which must go through although a timer that ran before it is gone. `refused.txt` says what held; the files beside it have what was written to slot A's partitions, its starts and the timers, before and after. 
 
 `cut/` in steps 5 and 6 has the updates that were stopped: in the middle of writing slot B, and at the end of `post-install.sh`, when slot B's GRUB is written but its starts are not given back yet.
 
