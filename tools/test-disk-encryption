@@ -4,12 +4,13 @@
 # questions, also with a damaged var or a keyboard layout that can't type the
 # recovery key, the initramfs's names for the partitions, its unlock and what
 # that does to GRUB's count of starts, and the change of password, also when it
-# stops partway and both slots start after that. Stubs stand in for udev and
-# device mapper: a container "opened" as a mapping is one whose secret cryptsetup
-# accepts. A console is a file with the kernel's keyboard tables
+# stops partway and both slots start after that. And the first boot's questions
+# for Wi-Fi, which are typed with the same layouts. Stubs stand in for udev, iwd
+# and device mapper: a container "opened" as a mapping is one whose secret
+# cryptsetup accepts. A console is a file with the kernel's keyboard tables
 # (console-keys.c), which the real loadkeys fills.
 #
-# Needs cc, cryptsetup, dialog, kbd, python3 and script.
+# Needs cc, cryptsetup, dialog, jq, kbd, python3 and script.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 aurora=$root/layer/files/usr/lib/steamos-aurora
@@ -69,12 +70,17 @@ if [[ \${*: -2:1} == --file ]]; then
   text=\${text#'"'}
   set -- "\${@:1:\$#-2}" "\${text%'" 0 0'}" 0 0
 fi
+[[ " \$* " != *" --infobox "* ]] || exit 0
 echo "\$*" >> "$work/prompts"
-cp "$work/console" "$work/asked"
-printf '%s\\0' "\$@" > "$work/dialogs/\$(printf '%s\\0' "\$@" | cksum | cut -d' ' -f1)"
+if [[ " \$* " != *" --menu "* ]]; then
+  cp "$work/console" "$work/asked"
+  printf '%s\\0' "\$@" > "$work/dialogs/\$(printf '%s\\0' "\$@" | cksum | cut -d' ' -f1)"
+fi
 [[ " \$* " != *" --msgbox "* ]] || exit 0
+[[ " \$* " == *" --menu "* ]] || cp "$work/console" "$work/asked.\$(grep -c -e --passwordbox -e --inputbox "$work/prompts")"
 answer=\$(head -n 1 "$work/answers"); sed -i 1d "$work/answers"
 [[ \$answer != NO ]] || exit 1
+[[ \$answer != OTHER ]] || { printf half >&3; exit 3; }
 printf '%s' "\$answer" >&3
 STUB
 # With KEYMAP_BROKEN a dump does not load back, any of them or only a full one. No
@@ -98,6 +104,7 @@ STUB
 # combinations for dead keys. Kbd 2.10.0 names Shift+Tab as here; SteamOS's kbd
 # does not know the name, and this one may not either.
 backtab=Backtab
+declare -A us_keys
 echo 'keycode 15 = Tab Backtab' | "$loadkeys" --parse - > /dev/null 2>&1 || backtab=Tab
 {
   echo "keymaps 0-2,4-6,8-9,12"
@@ -108,6 +115,7 @@ echo 'keycode 15 = Tab Backtab' | "$loadkeys" --parse - > /dev/null 2>&1 || back
     keycode=$(( keycode + 1 ))
     [[ $keycode != 1[45] && $keycode != 2[89] && $keycode != 42 && $keycode != 5[456] ]] || continue
     printf 'keycode %d = U+%04x U+%04x\n' "$keycode" "'${us:i:1}" "'${us:i+1:1}"
+    printf -v "us_keys[$keycode]" '%x,%x,,' "'${us:i:1}" "'${us:i+1:1}"
   done
   echo 'keycode 86 = U+003c U+003e U+007c'
   [[ $backtab == Tab ]] || echo 'string Backtab = "\033[Z"'
@@ -173,29 +181,38 @@ done
 
 # Layouts on the console, as the first boot puts them there. macOS's: the keys
 # that differ from the US layout's. Serbian has q and w on Option, and Italian-Pro
-# has | only beside the left Shift key, which an ANSI keyboard lacks. And two like
-# kbd's, with dead keys: a dump loses the combinations of the Greek one, whose
-# letters are not in Latin-1.
+# has | only beside the left Shift key, which an ANSI keyboard lacks. Polish has
+# no key for *. And two like kbd's, with dead keys: a dump loses the combinations
+# of the Greek one, whose letters are not in Latin-1.
 printf '%s\n' 'keymaps 0-2,4-6,8-9,12' 'keycode 13 = dead_acute' 'keycode 115 = VoidSymbol' "compose '\\'' 'r' to U+0155" "compose '\\'' 'l' to U+013a" > "$work/Slovak.map"
 printf '%s\n' 'altgr keycode 13 = dead_acute' 'altgr keycode 30 = U+03b1' "compose '\\'' U+03b1 to U+03ac" > "$work/Greek.map"
 declare -A keymaps=(
-  [German]="12:df,3f,bf,2d9 21:7a,5a,3a9,2c7 26:fc,dc,2022,b0 39:f6,d6,153,152 40:e4,c4,e6,c6 44:79,59,a5,2021"
+  [German]="3:32,22,, 4:33,a7,, 6:35,25,5b, 7:36,26,5d, 8:37,2f,7c,5c 9:38,28,7b, 10:39,29,7d, 11:30,3d,, 12:df,3f,bf,2d9 13:b4,60,,
+    21:7a,5a,3a9,2c7 26:fc,dc,2022,b0 27:2b,2a,, 38:6c,4c,40, 39:f6,d6,153,152 40:e4,c4,e6,c6 41:5e,b0,, 43:23,27,, 44:79,59,a5,2021
+    49:6e,4e,7e, 51:2c,3b,, 52:2e,3a,, 53:2d,5f,, 86:3c,3e,,"
   [Italian-Pro]="43:f9,a7,," [Italian-Pro-ISO]="43:f9,a7,, 86:3c,3e,7c,"
   [French]="2:26,31,, 3:e9,32,, 4:22,33,, 5:27,34,, 6:28,35,, 7:a7,36,, 8:e8,37,, 9:21,38,, 10:e7,39,, 11:e0,30,,"
-  [Serbian]="16:459,409,71,51 17:45a,40a,77,57"
+  [Polish]="9:38,28,,"
+  [Bulgarian]="16:447,427,71,51"
+  [Serbian]="16:459,409,71,51 17:45a,40a,77,57 41:60,,, 43:436,416,,"
   [Lithuanian]="2:105,104,, 3:10d,10c,, 4:119,118,, 5:117,116,, 6:12f,12e,, 7:161,160,, 8:173,172,, 9:16b,16a,, 13:17e,17d,,"
   [Russian]="16:439,419,, 17:446,426,, 18:443,423,, 19:43a,41a,, 20:435,415,, 21:43d,41d,, 22:433,413,, 23:448,428,, 24:449,429,, 25:437,417,,
     26:445,425,, 27:44a,42a,, 30:444,424,, 31:44b,42b,, 32:432,412,, 33:430,410,, 34:43f,41f,, 35:440,420,, 36:43e,41e,, 37:43b,41b,, 38:434,414,,
     39:436,416,, 40:44d,42d,, 43:451,401,, 44:44f,42f,, 45:447,427,, 46:441,421,, 47:43c,41c,, 48:438,418,, 49:442,422,, 50:44c,42c,, 51:431,411,, 52:44e,42e,,")
 console() { # LAYOUT
+  local key
+  local -A keys=()
   layout=$1
   cp "$work/fresh" "$work/console"
   rm -rf -- "$work/keyboard"
+  mkdir "$work/keyboard"
   if [[ -e $work/$layout.map ]]; then
     loadkeys -q -C /dev/tty us && loadkeys -q --clearcompose -C /dev/tty "$work/$layout.map" || fail "loadkeys $layout"
     return
   fi
-  printf 'keymap=%s\nkeyboard=com.apple.keylayout.%s\n' "$(xargs <<< "${keymaps[$layout]}")" "$layout" > "$work/install.conf"
+  for key in "${!us_keys[@]}"; do keys[$key]=$key:${us_keys[$key]}; done
+  for key in ${keymaps[$layout]}; do keys[${key%%:*}]=$key; done
+  printf 'keymap=%s\nkeyboard=com.apple.keylayout.%s\n' "${keys[*]}" "$layout" > "$work/install.conf"
   "$aurora/keyboard-setup" "$work/install.conf" /dev/tty "$work/keyboard" > "$work/said" && grep -q "macOS's keys" "$work/said" \
     || fail "keyboard-setup $layout: $(< "$work/said")"
 }
@@ -374,6 +391,139 @@ for name in Slovak Greek Slovak-full; do
   [[ $name == Greek ]] || said=$(typed "$work/asked" 0:13 0:19 0:13 0:18)
   [[ $name == Greek || $said == "${types[$name]}" ]] || fail "with the $name layout dead keys type $said"
 done
+
+# Wi-Fi: iwd's one network is Home. It takes PASSWORD, as a hidden one does.
+cat > "$work/bin/busctl" <<'STUB'
+#!/bin/bash
+case "$*" in
+  *GetManagedObjects) echo '{"data":[{"/s":{"net.connman.iwd.Station":{},"net.connman.iwd.Device":{"Name":{"data":"wlan0"}}}}]}' ;;
+  *Scanning) echo '{"data":false}' ;;
+  *GetOrderedNetworks) echo '{"data":[[["/n",-5000]]]}' ;;
+  *" Name Type") printf '%s\n' '{"data":"Home"}' '{"data":"psk"}' ;;
+esac
+STUB
+cat > "$work/bin/iwctl" <<STUB
+#!/bin/bash
+printf '%s|' "\$@" > "$work/join"
+[[ \$2 == "\$PASSWORD" ]] && touch "$work/online"
+STUB
+printf '#!/bin/bash\n[[ -e "%s/online" ]]\n' "$work" > "$work/bin/wait-online"
+printf '#!/bin/bash\n' | tee "$work/bin/curl" > "$work/bin/networkctl"
+chmod 755 "$work"/bin/*
+sed "s|/usr/lib/systemd/systemd-networkd-wait-online|wait-online|; s|/run/steamos-aurora/keyboard|$work/keyboard|" \
+  "$root/firstboot/network" > "$work/lib/network"
+export PASSWORD='p@ss \|^`~ "w0rd"'
+# Join a network with these ANSWERS. The layout is as before after it.
+wifi() { # ANSWER...
+  local out
+  echo "$layout" > "$work/keyboard/name"
+  rm -f -- "$work/online" "$work/join" "$work"/asked.*
+  : > "$work/prompts"
+  printf '%s\n' "$@" > "$work/answers"
+  cp "$work/console" "$work/before-wifi"
+  out=$(script -qec "timeout --foreground 20 bash $work/lib/network" /dev/null < /dev/null) || fail "network with the $layout layout: $out"
+  [[ ! -s $work/answers ]] || fail "network with the $layout layout asked fewer questions than expected: $(< "$work/prompts")"
+  [[ $out != *"$PASSWORD"* ]] || fail "network prints the password to the report"
+  cmp -s -n 134404 "$work/before-wifi" "$work/console" || fail "network does not put the $layout layout back"
+}
+# The question NUMBER is for the network TITLE's KIND. It has the BUTTON for the
+# other layout and the NOTE on its own, and that one is on the console.
+asks() { # NUMBER TITLE BUTTON KIND NOTE
+  local box="--insecure --passwordbox Password" size="0 0" question
+  [[ $4 == password ]] || box="--inputbox Name"
+  [[ $5 == *" "* ]] || size="10 60"
+  question=$(grep -e --passwordbox -e --inputbox "$work/prompts" | sed -n "$1p")
+  [[ ${question#* --title } == "$2 ${3:+--extra-button --extra-label $3 }$box\n\nKeyboard layout: $5 $size" ]] \
+    || fail "question $1 for Wi-Fi with the $layout layout: $question"
+  if [[ $5 == US.* ]]; then
+    [[ $(typed "$work/asked.$1" 0:16 0:41 0:43 1:43) == 'q`\|' ]]
+  else
+    cmp -s -n 134404 "$work/before-wifi" "$work/asked.$1"
+  fi || fail "question $1 for Wi-Fi with the $layout layout has other keys than it says"
+}
+joined() { # COMMAND NAME
+  [[ $(< "$work/join") == "--passphrase|$PASSWORD|station|wlan0|$1|$2|" ]] || fail "iwctl got $(< "$work/join")"
+}
+gap() { echo "$layout. It has no key for: $2 \nIf the $1 has one of these, choose US layout and type with US keys."; }
+us() { echo "US. Type with US keys here, not with those of the Mac's own layout, $layout."; }
+# One that types everything, and one of kbd's.
+for name in German Greek; do
+  console $name
+  wifi 0 "$PASSWORD"
+  asks 1 Home "" password $name
+  joined connect Home
+done
+# One without a key for a few characters names them. The US one can be chosen,
+# and stays for the next question.
+console Polish
+wifi 0 wrong 0 OTHER wrong 0 "$PASSWORD"
+asks 1 Home "US layout" password "$(gap password '*')"
+asks 2 Home "US layout" password "$(gap password '*')"
+asks 3 Home "Mac's layout" password "$(us)"
+asks 4 Home "Mac's layout" password "$(us)"
+joined connect Home
+wifi hidden Home OTHER OTHER "$PASSWORD"
+asks 1 "Hidden network" "US layout" name "$(gap name '*')"
+asks 3 Home "Mac's layout" password "$(us)"
+asks 4 Home "US layout" password "$(gap password '*')"
+joined connect-hidden Home
+KEYMAP_MISSING=us wifi 0 OTHER "$PASSWORD"
+asks 2 Home "US layout" password "$(gap password '*')"
+# Digits with Shift are no reason for the US one.
+console French
+wifi 0 "$PASSWORD"
+asks 1 Home "US layout" password "$(gap password '# $ % ) * @ ^')"
+# What only another keyboard's key types is missing, too.
+console Italian-Pro
+wifi 0 "$PASSWORD"
+asks 1 Home "US layout" password "$(gap password '\ |')"
+# When the Mac's keys don't load, or none are given, the layout is found by its
+# name, and what the keys would have typed doesn't count, here and for the disk
+# password.
+sed "s|^macos=.*|macos=$work/macos|; s|^models=.*|models=$work/models|" "$aurora/keyboard-setup" > "$work/lib/keyboard-setup"
+echo "com.apple.keylayout.Italian-Pro-ISO it -" > "$work/macos"
+echo "$work/us.map it pc105 - -" > "$work/models"
+for name in refused none; do
+  console Italian-Pro-ISO
+  [[ $name != none ]] || sed -i '/^keymap=/d' "$work/install.conf"
+  KEYMAP_MISSING=$work/keyboard/console.map bash "$work/lib/keyboard-setup" "$work/install.conf" /dev/tty "$work/keyboard" > "$work/said" \
+    && grep -qF "keyboard: $work/us.map (macOS used" "$work/said" || fail "a layout by its name: $(< "$work/said")"
+  wifi 0 "$PASSWORD"
+  asks 1 Home "" password Italian-Pro-ISO
+  mkdir "$work/by-name-$name"
+  printf '%s\n' own own yes > "$work/answers"
+  first_boot "$work/by-name-$name" > /dev/null || fail "disk-password with a layout by its name"
+  if grep '^# more keys' "$work/by-name-$name/keymap"; then fail "keys the installer found count for a layout by its name"; fi
+done
+# With letters or digits on Option the US one comes first, and the Mac's own can
+# be chosen, also when it has every character.
+console Serbian
+wifi 0 wrong 0 OTHER wrong 0 "$PASSWORD"
+asks 1 Home "Mac's layout" password "$(us)"
+asks 2 Home "Mac's layout" password "$(us)"
+asks 3 Home "US layout" password "$(gap password '\ | ~')"
+asks 4 Home "US layout" password "$(gap password '\ | ~')"
+console Bulgarian
+wifi 0 OTHER OTHER "$PASSWORD"
+asks 1 Home "Mac's layout" password "$(us)"
+asks 2 Home "US layout" password Bulgarian
+asks 3 Home "Mac's layout" password "$(us)"
+# One without letters or digits: a password has US keys, whatever a name had, and
+# the disk password is typed as without Wi-Fi.
+for name in Russian Lithuanian; do
+  console $name
+  wifi 0 "$PASSWORD"
+  asks 1 Home "" password "$(us)"
+  wifi hidden OTHER Дом "$PASSWORD"
+  asks 1 "Hidden network" "Mac's layout" name "$(us)"
+  asks 2 "Hidden network" "US layout" name $name
+  asks 3 Дом "" password "$(us)"
+  joined connect-hidden Дом
+  mkdir "$work/after-$name"
+  printf '%s\n' own own yes > "$work/answers"
+  first_boot "$work/after-$name" > /dev/null && cmp "$work/$name/keymap" "$work/after-$name/keymap" \
+    || fail "after Wi-Fi with the $name layout the disk password has other keys"
+done
 console German
 
 # The containers.
@@ -549,6 +699,8 @@ rm -rf -- "$work/some"
 # of its text: the recovery key is of no use where nobody sees it.
 python3 - "$dialog" "$work"/dialogs/* <<'PY' || fail "a dialog does not show all of its text"
 import fcntl, os, pty, re, select, struct, sys, termios
+kinds = '--yesno', '--passwordbox', '--inputbox', '--msgbox'
+screens = {}
 for file in sys.argv[2:]:
     arguments = open(file).read().split('\0')[:-1]
     child, console = pty.fork()
@@ -557,7 +709,7 @@ for file in sys.argv[2:]:
         os.dup2(os.open('/dev/null', os.O_WRONLY), 3)
         os.set_inheritable(3, True)
         os.environ['TERM'] = 'linux'
-        at = next(i for i, a in enumerate(arguments, 1) if a in ('--yesno', '--passwordbox', '--msgbox'))
+        at = next(i for i, a in enumerate(arguments, 1) if a in kinds)
         if '--yesno' in arguments:
             read, write = os.pipe()
             os.write(write, f'"{arguments[at]}" {" ".join(arguments[at + 1:])}'.encode())
@@ -565,19 +717,24 @@ for file in sys.argv[2:]:
             os.set_inheritable(read, True)
             arguments[at:] = ['--file', f'/dev/fd/{read}']
         os.execv(sys.argv[1], [sys.argv[1], *arguments])
-    screen = b''
-    while select.select([console], [], [], 1)[0]:
+    os.set_inheritable(console, False)
+    screens[console] = child, arguments, []
+# All of them draw at once, until none has for two seconds.
+drawing = set(screens)
+while ready := select.select(drawing, [], [], 2)[0]:
+    for console in ready:
         try:
-            screen += os.read(console, 65536)
+            screens[console][2].append(os.read(console, 65536))
         except OSError:
-            break
+            drawing.remove(console)
+for console, (child, arguments, screen) in screens.items():
     os.close(console)
     os.waitpid(child, 0)
-    screen = re.sub(r'\x1b\[[0-9;]*m|[\x0e\x0f]', '', screen.decode(errors='replace'))
+    screen = re.sub(r'\x1b\[[0-9;]*m|[\x0e\x0f]', '', b''.join(screen).decode(errors='replace'))
     screen = re.sub(r'\x1b[^a-zA-Z]*[a-zA-Z]', ' ', screen)
     options = dict(zip(arguments, arguments[1:]))
-    kind = next(a for a in arguments if a in ('--yesno', '--passwordbox', '--msgbox'))
-    missing = [w for w in options[kind].replace('\\n', ' ').split() if w not in screen]
+    text = next(options[a] for a in arguments if a in kinds) + ' ' + options.get('--extra-label', '')
+    missing = [w for w in text.replace('\\n', ' ').split() if w not in screen]
     if missing:
         sys.exit(f'not on the screen: {" ".join(missing)}')
 PY

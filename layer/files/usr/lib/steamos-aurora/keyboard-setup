@@ -114,6 +114,8 @@ if [[ -n $keymap ]] && parse "$keymap" && console_keys "$dir/console.map"; then
   exit 0
 fi
 [[ -n $keymap ]] && echo "keyboard: macOS's keys could not be loaded"
+# The first boot takes this file for what the keys type, also one from before.
+rm -f -- "$dir/console.map"
 
 # keyboard=: the XKB layout with the same keys, and a console keymap systemd
 # pairs with it that kbd ships.
