@@ -6,6 +6,8 @@
 # SteamOS's chainloader (steamcl) starts \EFI\steamos\grubaa64.efi.
 #
 # usage: slot-setup LAYER_DIR ROOTFS VAR EFI
+#        slot-setup --check LAYER_DIR BUILD   only whether it takes the layer
+#                                             for that SteamOS build
 #   LAYER_DIR  layer.json, layer.json.sig and the archive it names
 #   ROOTFS     the slot's root filesystem, mounted (read-only is fine), or /
 #              for the booted slot
@@ -18,23 +20,31 @@
 set -euo pipefail
 
 fail() { echo "slot-setup: $*" >&2; exit 1; }
-(( $# == 4 )) || fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI"
-layer=$1 rootfs=$2 var=$3 efi=$4
+case $#:${1:-} in
+  3:--check) layer=$2 build=$3 ;;
+  4:*) layer=$1 rootfs=$2 var=$3 efi=$4 build=$(. "$2/usr/lib/os-release" && echo "$BUILD_ID") ;;
+  *) fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI" ;;
+esac
 here=$(dirname "$(readlink -f "$0")")
 key=$here/layer-key.pub
+source "$here/layer.conf"
 
 # The layer is Aurora's: its manifest carries Aurora's signature, and names
-# the archive's digest and the one SteamOS build it was made for.
+# the archive's digest, the one SteamOS build it was made for and the layout
+# its initramfs expects.
 manifest=$layer/layer.json
 [[ -f $manifest && -f $manifest.sig ]] || fail "no signed layer manifest in $layer"
 openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$manifest" -sigfile "$manifest.sig" > /dev/null \
   || fail "the layer manifest's signature does not verify"
 field() { jq -er --arg k "$1" '.[$k]' "$manifest"; }
 archive=$layer/$(basename "$(field archive)")
-build=$(. "$rootfs/usr/lib/os-release" && echo "$BUILD_ID")
+layout=$(jq -r '.layout // "none"' "$manifest")
+[[ $layout == "$LAYER_LAYOUT" ]] \
+  || fail "the layer's slot layout is $layout, but this version of Aurora sets up layout $LAYER_LAYOUT; the slot would not start"
 [[ $(field steamos_build_id) == "$build" ]] || fail "the layer is for SteamOS $(field steamos_build_id), the slot is $build"
 [[ $(stat -c %s "$archive") == "$(field bytes)" && $(sha256sum < "$archive" | cut -d' ' -f1) == "$(field sha256)" ]] \
   || fail "$archive does not match its manifest"
+[[ $1 != --check ]] || exit 0
 
 # The extension, replaced whole. The initramfs merges it into the slot's /usr.
 # It has to stay in this slot, with the kernel it belongs to: at the restart
