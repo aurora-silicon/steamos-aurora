@@ -22,7 +22,15 @@ for card in /sys/class/sound/card[0-9]*; do
   [[ -e $card ]] || continue
   [[ $(udevadm info --query=property --property=ACP_IGNORE --value "$card") == 1 ]] || fail "PipeWire may use ${card##*/}"
 done
-{ cat /proc/asound/cards; ls -l /dev/snd; } > "$out/sound-gate.txt" 2>&1
+# For the report, what the layer's WirePlumber rule for a Mac's speakers looks
+# at. All of it is read from /proc, /sys and udev: no sound device is opened.
+{
+  cat /proc/asound/cards /proc/asound/pcm; ls -l /dev/snd
+  tail -n +1 /proc/asound/card[0-9]*/{id,pcm*/info}
+  for device in /sys/class/sound/{card,pcmC}[0-9]*; do
+    if [[ -e $device ]]; then echo "== $device"; udevadm info "$device"; fi
+  done
+} > "$out/sound-gate.txt" 2>&1
 if (( ${#failures[@]} == 0 )); then pass "no sound device is open to the session's user"; fi
 
 printf '%s\n' "${failures[@]}" > "$out/sound-gate-failures.txt"
