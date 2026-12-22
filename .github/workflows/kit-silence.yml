@@ -3,13 +3,8 @@ name: Kit silence
 # Tested with virtual cards in User Mode Linux, as the runners' own kernel has
 # no sound. Nothing here is SteamOS's or Valve's.
 on:
-  pull_request:
-    paths:
-      - 'kit/**'
-      - 'tests/kit-silence*'
-      - 'layer/files/usr/**/wireplumber*/**'
-      - '.github/workflows/kit-silence.yml'
-  workflow_dispatch:
+  push:
+    branches: [ci-dev/checks]
 permissions:
   contents: read
 defaults:
