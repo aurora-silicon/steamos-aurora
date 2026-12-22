@@ -36,7 +36,7 @@ The kit never starts the internal SSD, and never reads or writes data on it.
 | 16 or 18 GB | the install, then SteamOS in slot A; the update needs a USB drive |
 | 8 GB | only with a USB drive |
 
-The RAM disk is compressed and may take at most 60% of the memory. SteamOS's root filesystem takes about 3.9 GiB of it for each slot, Boot and the layer about 1 GiB. An 18 GB Mac may hold both slots, just: `kit.stages=all` tries. Where the update is left out, the summary says so. With `kit.disk=usb:SERIAL` the test disk is that USB drive, which must be empty and at least 48 GB; all of the test then runs on any Mac, and a second start of the kit goes on with the installation that is on it.
+The RAM disk is compressed and may take at most 60% of the memory. SteamOS's root filesystem takes about 3.9 GiB of it for each slot, Boot and the layer about 1 GiB. The whole test, with both slots and three updates, took 11.2 GiB at most, so it needs a Mac with 24 GB; the first two steps took 4.8. Where the update is left out, the summary says so. With `kit.disk=usb:SERIAL` the test disk is that USB drive, which must be empty and at least 48 GB; all of the test then runs on any Mac. A second start of the kit goes on with an installation that was interrupted. If SteamOS is already installed on the drive, step 1 fails: erase the drive first.
 
 The Mac needs:
 
@@ -71,7 +71,7 @@ These may follow the device tree:
 | Argument | Meaning |
 | --- | --- |
 | `kit.report=http://ADDRESS:PORT` | send the report there after each step |
-| `kit.disk=usb:SERIAL` | use this USB drive instead of RAM (`lsblk -o NAME,SERIAL`) |
+| `kit.disk=usb:SERIAL` | use this USB drive instead of RAM. SERIAL is the USB device's: the first line of `udevadm info -a /dev/sdX \| grep 'ATTRS{serial}'`. `lsblk` may show another one, that of the SSD inside |
 | `kit.mirror=http://ADDRESS:PORT` | get SteamOS from a `tools/valve-mirror` on the network; its signature is checked all the same |
 | `kit.stages=install` | end after the first checks in slot A |
 | `kit.stages=all` | update into slot B as well, whatever the memory |
@@ -127,7 +127,7 @@ A MacBook's display controller scales other sizes to the panel, and gamescope of
 
 The keyboard's light is tried with a keyboard that is only software: Shift with the brightness keys must change the light and not the screen.
 
-With a person at the Mac, `kit.hold=MINUTES` waits after that at the smallest size and notes what the brightness keys do. It writes down no other key. `kit.sleep=s2idle` then also puts the Mac to sleep after two minutes. Everything of the kit stays in RAM, so it needs no disk for that. In `deep` sleep the Mac wakes through its own installed boot object, which the kit neither brings nor checks: if that does not know this way back, the Mac starts its own system and the kit is gone. Wake it with the power button; if it stays dark, hold the button until it is off. The watchdog stands still while a Mac sleeps, so it does not help there. The report is sent before the sizes and before the sleep.
+With a person at the Mac, `kit.hold=MINUTES` waits after that at the smallest size and notes what the brightness keys do. It writes down no other key. `kit.sleep=s2idle` then also puts the Mac to sleep after two minutes. With the RAM disk, everything stays in RAM and no disk is needed for that. With `kit.disk=usb`, SteamOS runs from the drive, which may not come back after sleep: test sleep in a start of its own, from RAM. In `deep` sleep the Mac wakes through its own installed boot object, which the kit neither brings nor checks: if that does not know this way back, the Mac starts its own system and the kit is gone. Wake it with the power button; if it stays dark, hold the button until it is off. The watchdog stands still while a Mac sleeps, so it does not help there. The report is sent before the sizes and before the sleep.
 
 A MacBook's trackpad and light sensor need the Mac's own firmware, as Wi-Fi does (see above). Without it the keyboard works, but its light does not follow the room.
 

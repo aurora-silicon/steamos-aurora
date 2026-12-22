@@ -137,6 +137,14 @@ fi
 # holds only what an installation does.
 /kit/fill-run /next/run "$expected" "$(argument audio)" || { echo "FAIL: the kit's own files are not in place" > "$out/result"; finish "FAIL (${plan[step]})"; }
 printf '%s %s\n' "$expected" "$task" > /next/run/kit-task
+# A test disk on USB is the system's here, as a Mac's own is. The layer marks
+# only that one (80-steamos-aurora-internal-disk.rules): it would mount the ext4
+# partitions of this one for Steam, slot B's var too, and an update could not
+# format that.
+if [[ $(< /kit/disk) == usb* ]]; then
+  printf 'SUBSYSTEM=="block", ENV{ID_PART_TABLE_UUID}=="%s", ENV{UDISKS_SYSTEM}="1", ENV{UDISKS_IGNORE}="1"\n' \
+    "$(jq -r '.partitiontable.id | ascii_downcase' "$out/disk.json")" > /next/run/udev/rules.d/80-aurora-kit-disk.rules
+fi
 # The watchdog in systemd's hands, and any drivers' options the kit sets.
 sed -i 's/$/ systemd.watchdog_sec=60 systemd.reboot_watchdog_sec=5min/' /next/cmdline
 echo "Starting $found from the test disk ($task)"
