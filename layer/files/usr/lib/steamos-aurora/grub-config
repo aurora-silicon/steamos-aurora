@@ -42,9 +42,10 @@ config=$(cat <<'GRUB'
 # SteamOS has not confirmed. SteamOS clears it where it marks the slot booted
 # (steamos-boot.service). After three such starts the other slot starts
 # instead, until an update writes this slot again. Chosen in the menu, a slot
-# always gets one more start. A kernel that does not even load starts the other
-# slot at once. By itself this starts only a slot with starts left, and counts
-# before it goes on, so two slots that fail end in the menu.
+# always gets one more start. A kernel that GRUB cannot start, or that has no
+# initramfs, starts the other slot at once. By itself this starts only a slot
+# with starts left, and counts before it goes on, so two slots that fail end in
+# the menu.
 #
 # Only the disk GRUB started from is searched: U-Boot shows every NVMe
 # namespace as a disk, and probing the others can wedge its NVMe queue.
@@ -129,17 +130,23 @@ menuentry "SteamOS (slot @SLOT@)" --id this {
   if [ "$own_tries" = 3 ]; then set tries=3; fi
   set counted="$tries"
   save_env tries
-  if linux /aurora/vmlinuz @CMDLINE@; then
-    initrd /aurora/initramfs.img
-  else
-    echo "The kernel of slot @SLOT@ does not load."
-    unset fallback
-    set tries=
-    load_env tries
-    if [ "$tries" = "$counted" ]; then
-      look_at_other
-      if [ "$other_tries" != 3 ]; then set fallback=1; fi
+  # The initramfs first: at the end of an entry GRUB starts a kernel that is
+  # loaded, also without one.
+  if test -s /aurora/initramfs.img; then
+    if linux /aurora/vmlinuz @CMDLINE@; then
+      if initrd /aurora/initramfs.img; then
+        # The firmware may refuse the kernel only now. Then boot comes back.
+        boot
+      fi
     fi
+  fi
+  echo "The kernel of slot @SLOT@ does not start."
+  unset fallback
+  set tries=
+  load_env tries
+  if [ "$tries" = "$counted" ]; then
+    look_at_other
+    if [ "$other_tries" != 3 ]; then set fallback=1; fi
   fi
 }
 

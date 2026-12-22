@@ -3,7 +3,7 @@
 # Run the slot's GRUB configuration (steamos-aurora/grub-config) in GRUB's own
 # emulator, on a disk image with the partitions a SteamOS install has: failed
 # starts are counted, the other slot starts after three or when the kernel does
-# not load, a slot chosen by hand starts, recovery starts when asked for, and
+# not start, a slot chosen by hand starts, recovery starts when asked for, and
 # nothing loops.
 #
 # The emulator starts no kernel and no EFI program. Stand-ins below take the
@@ -191,7 +191,7 @@ count() {
   expect "the count stays at three" "$(env_of A)" "tries=3"
   tries A
   expect "confirmed: slot A at once" "$(start A)" "$linux_a"
-  expect "without a word about a failure" "$(grep -a 'does not load' "$work/output")" ""
+  expect "without a word about a failure" "$(grep -a 'does not start' "$work/output")" ""
 }
 other_slot() {
   slot A
@@ -229,7 +229,7 @@ recovery() {
   expect "then slot A" "$(start A)" "$linux_a"
 }
 
-# A kernel that does not load.
+# A kernel that does not start.
 other_at_once() { # WHAT
   slot B
   tries A
@@ -254,11 +254,26 @@ no_start_left() {
   expect "no kernel, slot B without a start left: the menu" "$(follow A)" "A, then the menu"
   expect "from there slot B" "$(start A "${on[@]}" '\x0e' '\r')" "$grub_b"
 }
+refused_kernel() {
+  slot A
+  refuse A aurora/vmlinuz
+  tries A
+  expect "a kernel the firmware refuses, slot B empty: the menu" "$(start A "${on[@]}"; in_menu)" "the menu"
+  expect "that start is counted" "$(env_of A)" "tries=1"
+  other_at_once "a kernel the firmware refuses"
+}
+no_initramfs() {
+  slot A
+  gone A aurora/initramfs.img
+  tries A
+  expect "no initramfs, slot B empty: the menu" "$(start A "${on[@]}"; in_menu)" "the menu"
+  other_at_once "no initramfs"
+}
 broken_both() {
   slot A
   slot B
   gone A aurora/vmlinuz
-  gone B aurora/vmlinuz
+  refuse B aurora/vmlinuz
   tries A
   tries B
   expect "no kernel starts in either: three starts each, then the menu" "$(follow A)" "ABABAB, then the menu"
@@ -268,7 +283,7 @@ used_up() {
   slot A
   slot B
   gone A aurora/vmlinuz
-  gone B aurora/vmlinuz
+  refuse B aurora/vmlinuz
   tries A tries=3
   tries B tries=3
   expect "no start left in either: the menu" "$(start A "${on[@]}"; in_menu)" "the menu"
@@ -292,9 +307,9 @@ refused_other() {
   expect "after three, slot B's GRUB refused: slot A" "$(start A '' '' '' '' '' '' '' '' '' '' '' '' '' '' ' ' ' ' ' ' ' ' ' ')" "$linux_a"
   tries A
   expect "chosen by hand, slot B's GRUB refused, then slot A" "$(start A '\e' '\x0e' '\r' ' ' '\x10' '\r')" "$linux_a"
-  gone A aurora/vmlinuz
+  refuse A aurora/vmlinuz
   tries A
-  expect "no kernel, and slot B's GRUB refused: the menu" "$(follow A)" "A, then the menu"
+  expect "slot A's kernel and slot B's GRUB refused: the menu" "$(follow A)" "A, then the menu"
 }
 refused_recovery() {
   slot A
@@ -317,7 +332,7 @@ by_hand() {
 
 # Each group on its own disk, all at once.
 all=$work
-for group in count other_slot menu recovery no_kernel no_start_left broken_both used_up uncounted by_hand refused_other refused_recovery; do
+for group in count other_slot menu recovery no_kernel no_start_left refused_kernel no_initramfs broken_both used_up uncounted by_hand refused_other refused_recovery; do
   ( work=$all/$group; new_disk; "$group"; exit "$(( failures > 0 ))" ) > "$all/$group.log" 2>&1 &
   groups[$!]=$group
 done
