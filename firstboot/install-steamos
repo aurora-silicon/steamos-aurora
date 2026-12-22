@@ -12,6 +12,13 @@ set -euo pipefail
 
 say() { echo "install: $*"; }
 fail() { echo "install: FAIL $*" >&2; exit 1; }
+same() { [[ $(sha256sum < "$1") == "$(sha256sum < "$2")" ]]; }
+# put FILE ESP_FILE: in place by one rename of a complete copy.
+put() {
+  cp "$1" "$2.new" && sync -f "$2.new" || { rm -f -- "$2.new"; fail "cannot write $2.new"; }
+  mv -- "$2.new" "$2"
+  sync -f "$2"
+}
 (( $# == 3 )) || fail "usage: install-steamos ESP_MOUNT BOOT_MOUNT DISK"
 esp=$1 boot=$2 disk=$3
 lib=/usr/lib/steamos-aurora
@@ -121,6 +128,16 @@ for i in "${!names[@]}"; do
   udevadm wait --timeout=60 "$link"
   dev[${names[i]}]=$(realpath "$link")
 done
+(( $(blockdev --getsize64 "${dev[rootfs-A]}") >= rootfs_bytes )) || fail "rootfs-A is too small for SteamOS $BUILD_ID"
+
+# Up to here nothing of a SteamOS that is already installed has changed, and
+# this Mac starts it. From the first write on, starting the Mac has to resume
+# the install: Aurora's GRUB takes its place on the ESP back from steamcl. That
+# one rename is the whole switch: firstboot goes by which of the two is there.
+if [[ -e $esp/aurora/recovery ]] && ! same "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI"; then
+  put "$esp/aurora/firstboot.efi" "$esp/EFI/BOOT/BOOTAA64.EFI"
+  say "installing over the SteamOS on this Mac"
+fi
 
 # Slot A from Valve's chunk store, checked against the signed manifest. Slot
 # B stays empty until SteamOS's first update writes it.
@@ -192,12 +209,13 @@ mkdir -p "$esp/SteamOS/conf" "$esp/EFI/BOOT"
 [[ -e $esp/SteamOS/conf/A.conf ]] || "$bootconf" --conf-dir "$esp/SteamOS/conf" create --image A --set title A
 "$bootconf" --conf-dir "$esp/SteamOS/conf" --image A set-mode reboot
 steamcl=$mnt/rootfs/usr/lib/steamos-efi/aarch64-efi/steamcl.efi
-if [[ $(sha256sum < "$steamcl") != "$(sha256sum < "$esp/EFI/BOOT/BOOTAA64.EFI")" ]]; then
-  [[ -e $esp/aurora/firstboot.efi ]] || cp "$esp/EFI/BOOT/BOOTAA64.EFI" "$esp/aurora/firstboot.efi"
-  cp "$steamcl" "$esp/EFI/BOOT/BOOTAA64.EFI.new"
+if ! same "$steamcl" "$esp/EFI/BOOT/BOOTAA64.EFI"; then
+  [[ -e $esp/aurora/firstboot.efi ]] || put "$esp/EFI/BOOT/BOOTAA64.EFI" "$esp/aurora/firstboot.efi"
+  # SteamOS's boot menu offers aurora/firstboot.efi as recovery only with this
+  # file beside it: firstboot asks (recovery) before it changes an installation.
+  : > "$esp/aurora/recovery"
   : > "$esp/EFI/BOOT/steamcl-restricted"
-  sync -f "$esp/EFI/BOOT/BOOTAA64.EFI.new"
-  mv -- "$esp/EFI/BOOT/BOOTAA64.EFI.new" "$esp/EFI/BOOT/BOOTAA64.EFI"
+  put "$steamcl" "$esp/EFI/BOOT/BOOTAA64.EFI"
 fi
 sync
 say "SteamOS $BUILD_ID is installed in slot A"
