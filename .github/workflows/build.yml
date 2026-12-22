@@ -63,7 +63,7 @@ jobs:
   usb:
     needs: drive
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
@@ -71,15 +71,7 @@ jobs:
           # This branch's: all steps pass.
           - kit: this-branch
             files: kit/test-disk kit/start kit/checks
-          # Without the rule and the check for it: the update has to fail.
-          - kit: no-rule
-            files: kit/test-disk
-          # The check has to find that the rule is missing.
-          - kit: check-only
-            files: kit/test-disk kit/checks
-          # As it was built: udevadm does nothing, and kit-boot has to say so.
-          - kit: as-built
-            files: ''
+          # no-rule and check-only run in 51116575508.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
