@@ -6,7 +6,7 @@ name: Build
 # Everything here is signed with a throwaway key, so no installed Mac accepts it.
 on:
   push:
-    branches: [ci-dev/kit]
+    branches: [ci-dev/kit-macbook]
 permissions:
   contents: read
   actions: read
@@ -46,14 +46,16 @@ jobs:
         with:
           name: layer
           path: /home/runner/steamos-aurora/full
-          run-id: 51052183527
+          run-id: 51056576446
           github-token: ${{ github.token }}
       - name: The full layer of another run, with this commit's own files
         run: |
           mkdir -p "$WORK"
-          git diff --name-only ec2aed082d162badaaf23de6a42adf6e0995d967 HEAD -- layer/files > "$WORK/changed"
-          [[ -z $(git diff --name-only ec2aed082d162badaaf23de6a42adf6e0995d967 HEAD -- layer/packages layer/sources layer/patches layer/x86-headers tools/build-layer) ]]
-          [[ -z $(git diff --name-only --diff-filter=D ec2aed082d162badaaf23de6a42adf6e0995d967 HEAD -- layer/files) ]]
+          git diff --name-only ffd680c86b40878a0c479fed596b4e6422f2dab1 HEAD -- layer/files > "$WORK/changed"
+          [[ -z $(git diff --name-only ffd680c86b40878a0c479fed596b4e6422f2dab1 HEAD -- layer/sources layer/patches layer/x86-headers tools/build-layer) ]]
+          # The one package it has more than that run's layer (full-layer).
+          [[ -z $(git diff -U0 ffd680c86b40878a0c479fed596b4e6422f2dab1 HEAD -- layer/packages | grep '^[+-][^+#-]' | grep -v '^+aurora-kbd-light ') ]]
+          [[ -z $(git diff --name-only --diff-filter=D ffd680c86b40878a0c479fed596b4e6422f2dab1 HEAD -- layer/files) ]]
           docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
             bash -c 'tools/fetch-steamos "$1" /work/steamos > /work/fetch.log 2>&1 || { tail -n 40 /work/fetch.log; exit 1; }; tail -n 1 /work/fetch.log' _ "$RELEASE"
           sudo mkdir "$WORK/rootfs"
@@ -254,6 +256,12 @@ jobs:
         if: always()
         run: |
           sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux > /dev/null
+          tests/test-panel
+          sudo modprobe uinput || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null; sudo modprobe uinput; }
+          sudo timeout 12 kit/panel-keys watch "$RUNNER_TEMP/keys.txt" &
+          sleep 2; sudo kit/panel-keys press shift up; sudo kit/panel-keys press down; wait || :
+          cat "$RUNNER_TEMP/keys.txt"
+          diff <(cut -d' ' -f2- "$RUNNER_TEMP/keys.txt" | grep ^key) <(printf 'key shift+up\nkey down\n')
           tools/test-reinstall
           tools/test-boot-menu
 
