@@ -46,7 +46,7 @@ The Mac needs:
 
 ## Starting it
 
-Download the `kit` artifact of a [Build run](../.github/workflows/build.yml), or build it with `kit/build-kit`, and unpack it on another computer. An artifact loses the programs' permissions: `chmod +x load receive-report`. It has the kernel, the initramfs, the kernel's arguments (`cmdline`), every Mac's device tree (`dtbs/`), the aura that starts them (`aura.bin`), and `load` with `ssd_out.py`, which does that over USB on a Mac whose m1n1 or aura waits for its proxy.
+Download the `kit` artifact of a [Build run](../.github/workflows/build.yml), or build it with `kit/build-kit`, and unpack it on another computer. An artifact loses the programs' permissions: `chmod +x load receive-report hold-stage1`. It has the kernel, the initramfs, the kernel's arguments (`cmdline`), every Mac's device tree (`dtbs/`), the aura that starts them (`aura.bin`), and `load` with `ssd_out.py`, which does that over USB on a Mac whose m1n1 or aura waits for its proxy.
 
 Get the proxy client of the version `aura.bin` has (`grep -ao '##aura_ver##[^[:cntrl:]]*' aura.bin`), here 1.0.0b23.1. Then start `aura.bin` in the place of what waits on the Mac, whatever its version. It lives in RAM and waits for its proxy in turn:
 
@@ -163,7 +163,13 @@ Before the first boot there is no network, and a stop is only on the screen. So 
 
 **When to reset the Mac.** No watchdog runs from the moment aura starts the kernel until the kit's first program does, so a kernel that hangs there stays. Without any network the kit still ends by itself: at most five minutes until the first boot starts, two minutes in which that waits for a network, and `kit.wait` with the summary on the screen. If one of its programs hangs before the first boot, the watchdog is no longer fed after 15 minutes. So if there was no sign of life, and the Mac's serial device is not back 20 minutes after `load` ended (or `kit.wait` and ten minutes, if that is longer), only a reset from outside helps. That is for whoever looks after that Mac to do, and never sooner: the kit may be writing its report. After a sign of life, a hang restarts the Mac by itself.
 
-**Have a computer ready for the Mac when the kit ends, also after a pass.** The Mac restarts then. If it has a Stage 1 that waits for a computer, that restarts the Mac again and again, every 178 seconds, until it gets a proxy request; an open serial port is not enough. Up to 1.0.0b13, aura does not clear the Mac's own count of failed starts on most chips, and after a few of these the Mac stops in recoveryOS.
+**Have a computer ready for the Mac when the kit ends, also after a pass.** The Mac restarts then. If it has a Stage 1 that waits for a computer, that restarts the Mac again and again, every 178 seconds, until it gets a proxy request; an open serial port is not enough. Up to 1.0.0b13, aura does not clear the Mac's own count of failed starts on most chips, and after a few of these the Mac stops in recoveryOS. [hold-stage1](hold-stage1) is that computer's part. Start it on the computer that started the kit, as soon as `load` has ended, and leave it running:
+
+```
+./hold-stage1 aura/proxyclient '/dev/serial/by-id/usb-Aurora_Silicon_aura_uartproxy_*_SERIAL-if00'
+```
+
+SERIAL is the Mac's serial number: other Macs on the same computer must not match. Each time the Mac's Stage 1 comes up, it sends the request that turns the watchdog off, sets the count to 0 and says what it was. It starts nothing on the Mac. Stop it with Ctrl-C before you use another proxy tool; when one opens the device, it ends by itself.
 
 ## Without a screen
 
