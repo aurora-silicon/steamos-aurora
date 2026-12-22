@@ -5,7 +5,7 @@
 # slot's own SteamOS tools, and write them to the slot's efi partition, where
 # SteamOS's chainloader (steamcl) starts \EFI\steamos\grubaa64.efi.
 #
-# usage: slot-setup LAYER_DIR ROOTFS VAR EFI
+# usage: slot-setup LAYER_DIR ROOTFS VAR EFI [TRIES]
 #        slot-setup --check LAYER_DIR BUILD   only whether it takes the layer
 #                                             for that SteamOS build
 #   LAYER_DIR  layer.json, layer.json.sig and the archive it names
@@ -14,6 +14,9 @@
 #   VAR        the slot's var partition, mounted read-write
 #   EFI        the slot's efi partition, mounted read-write; its
 #              SteamOS/partsets/self names this slot's partitions
+#   TRIES      failed starts the slot begins with (grub-config), none if left
+#              out. With 3 the other slot's GRUB does not fall back to it: the
+#              update hook clears that when the slot is complete
 #
 # The first-boot installer and the update hook (post-install.sh) both run it,
 # as root. Nothing outside VAR and EFI changes.
@@ -22,8 +25,8 @@ set -euo pipefail
 fail() { echo "slot-setup: $*" >&2; exit 1; }
 case $#:${1:-} in
   3:--check) layer=$2 build=$3 ;;
-  4:*) layer=$1 rootfs=$2 var=$3 efi=$4 build=$(. "$2/usr/lib/os-release" && echo "$BUILD_ID") ;;
-  *) fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI" ;;
+  [45]:*) layer=$1 rootfs=$2 var=$3 efi=$4 tries=${5:-} build=$(. "$2/usr/lib/os-release" && echo "$BUILD_ID") ;;
+  *) fail "usage: slot-setup LAYER_DIR ROOTFS VAR EFI [TRIES]" ;;
 esac
 here=$(dirname "$(readlink -f "$0")")
 key=$here/layer-key.pub
@@ -137,6 +140,6 @@ sync -f "$efi/aurora/vmlinuz.new"
 for file in aurora/vmlinuz aurora/initramfs.img EFI/steamos/grubaa64.efi EFI/steamos/grub.cfg; do
   mv -- "$efi/$file.new" "$efi/$file"
 done
-# No failed starts yet, whatever the slot held before.
-"$here/grubenv" "$efi/EFI/steamos/grubenv"
+# The failed starts it begins with, whatever the slot held before.
+"$here/grubenv" "$efi/EFI/steamos/grubenv" ${tries:+"tries=$tries"}
 echo "slot-setup: SteamOS $build, kernel $kver, layer $(field version)"

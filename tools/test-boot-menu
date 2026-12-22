@@ -203,6 +203,22 @@ other_slot() {
   expect "both failed: the menu, then slot A" "$(start A '\r')" "$linux_a"
   expect "both failed, from slot B: no way back and forth" "$(start B '\r')" "$linux_b"
 }
+unfinished() {
+  # What the update's pre-install step leaves in slot B, and only a complete
+  # update changes.
+  local left
+  left=$(sed -nE 's/.*grubenv" (tries=[0-9]+) .*/\1/p' "$root/layer/files/usr/lib/rauc/pre-install.sh")
+  slot A
+  slot B
+  tries A tries=3
+  tries B "$left"
+  expect "after three, slot B's update stopped: the menu, not slot B" "$(follow A)" "A, then the menu"
+  expect "then slot A" "$(start A '\r')" "$linux_a"
+  gone A aurora/vmlinuz
+  tries A
+  expect "no kernel, slot B's update stopped: the menu, not slot B" "$(follow A)" "A, then the menu"
+  expect "slot B has the starts it had" "$(env_of B)" "$left"
+}
 menu() {
   slot A
   slot B
@@ -332,7 +348,7 @@ by_hand() {
 
 # Each group on its own disk, all at once.
 all=$work
-for group in count other_slot menu recovery no_kernel no_start_left refused_kernel no_initramfs broken_both used_up uncounted by_hand refused_other refused_recovery; do
+for group in count other_slot unfinished menu recovery no_kernel no_start_left refused_kernel no_initramfs broken_both used_up uncounted by_hand refused_other refused_recovery; do
   ( work=$all/$group; new_disk; "$group"; exit "$(( failures > 0 ))" ) > "$all/$group.log" 2>&1 &
   groups[$!]=$group
 done
