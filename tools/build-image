@@ -92,7 +92,9 @@ mkdir -p "$sysroot/build"
 tar -xzf "$work/src/desync.tar.gz" -C "$sysroot/build"
 chroot "$sysroot" /usr/bin/env -i PATH=/usr/bin HOME=/build CGO_ENABLED=0 GOFLAGS=-mod=readonly \
   GOCACHE=/build/cache GOPATH=/build/go /bin/bash -c \
-  "cd /build/$DESYNC_ROOT && go build -trimpath -o /build/desync ./cmd/desync"
+  "cd /build/$DESYNC_ROOT && go build -trimpath -o /build/desync ./cmd/desync &&
+   go list -deps -f '{{with .Module}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' ./cmd/desync | sort -u > /build/modules"
+"$root/tools/image-licences" modules "$sysroot" "$sysroot/build/modules"
 install -Dm755 "$sysroot/build/desync" "$sysroot/usr/lib/steamos-aurora/desync"
 chmod -R u+w "$sysroot/build"
 rm -r -- "$sysroot/build"
@@ -165,6 +167,10 @@ python3 "$platform/images/prepare-stage2.py" --combined "$esp/m1n1/boot.bin" \
 if [[ -e $sysroot/usr/share/aura/monitor-free ]]; then
   python3 "$work/src/prepare-ctxr-stage2.py" "$esp/m1n1"
 fi
+
+# The licence texts and sources of all of it, and of what stays on the ESP.
+"$root/tools/image-licences" image "$sysroot" "$work/cache" "$out/package-files" "$esp" \
+  "$DESYNC_URL" "$(git -C "$root" rev-parse HEAD)"
 
 # Boot: kernel, initramfs, GRUB's configuration and steamos/: the first-boot
 # system, the SteamOS build to install with Valve's CA, and the Aurora layer.

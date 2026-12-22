@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Put the licence texts and the exact sources of everything into the
+first-boot image, as lib/licences.py does for the layer.
+
+usage: image-licences modules SYSROOT LIST
+       image-licences image SYSROOT CACHE PACKAGES ESP DESYNC REVISION
+  SYSROOT   the first-boot system, with pacman's records of its packages
+  LIST      the Go modules in desync: "PATH VERSION DIRECTORY" lines from go
+            list, the directories in SYSROOT
+  CACHE     the packages pacman fetched for it
+  PACKAGES  who signed each of them, from "check-steamos-files packages"
+  ESP       the ESP's files, which get the texts of what is on the ESP
+  DESYNC    where desync's source is
+  REVISION  this repository's commit
+
+"image" stops when a package's licence or a Rust crate in it has no text here,
+in layer/licenses or in image/licenses, and when its PKGBUILD is not public.
+image/licenses/incomplete names the exceptions.
+"""
+import hashlib
+import io
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+repo = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(repo / 'lib'))
+import licences  # noqa: E402
+from licences import fail  # noqa: E402
+
+TEXTS = Path('usr/share/licenses')
+MODULE_TEXT = re.compile(r'(licen[sc]e|copying|notice|patents|copyright)', re.IGNORECASE)
+ASAHI = 'asahi-alarm/PKGBUILDs'
+# Arch Linux's list of its packages' present versions and the tags of their
+# PKGBUILDs. Its server refuses hundreds of requests, one for each package.
+STATE = 'https://gitlab.archlinux.org/archlinux/packaging/state/-/archive/main/state-main.tar.gz'
+# What is on the ESP, and the package it comes from.
+ON_ESP = {'aura': 'aura', 'device-trees': 'linux-aurora', 'grub': 'grub', 'u-boot': 'uboot-aurora'}
+
+
+def modules(sysroot, listed):
+    """The texts of the Go modules compiled into desync, and of Go itself."""
+    target, names = sysroot / TEXTS / 'desync', []
+    for line in listed.read_text().splitlines():
+        path, version, directory = line.split(' ')
+        texts = [text for text in sorted((sysroot / directory.lstrip('/')).iterdir())
+                 if text.is_file() and MODULE_TEXT.match(text.name)]
+        if not texts:
+            fail(f'{path} {version} is compiled into desync, without a licence text')
+        # desync itself is the module without a version.
+        directory = target / f'{path}@{version}' if version else target
+        directory.mkdir(parents=True, exist_ok=True)
+        for text in texts:
+            shutil.copyfile(text, directory / text.name)
+        if version:
+            names.append(f'{path} {version}\n')
+    if not names or not (target / 'LICENSE').is_file():
+        fail(f'{listed} is not the list of desync and its modules')
+    (target / 'go').mkdir()
+    shutil.copyfile(sysroot / TEXTS / 'go/LICENSE', target / 'go/LICENSE')
+    (target / 'MODULES').write_text(
+        'The Go modules compiled into desync, whose texts are beside this file. The source of\n'
+        'each is at https://proxy.golang.org/MODULE/@v/VERSION.zip.\n\n' + ''.join(names))
+
+
+def fields(record):
+    """{field: its lines} from one of pacman's records."""
+    parts = (part.split('\n') for part in record.read_text().strip('\n').split('\n\n'))
+    return {part[0].strip('%'): part[1:] for part in parts if part[0]}
+
+
+class Package:
+    def __init__(self, sysroot, record):
+        desc = fields(record / 'desc')
+        self.name, self.version = desc['NAME'][0], desc['VERSION'][0]
+        self.base, self.licence = desc.get('BASE', desc['NAME'])[0], desc.get('LICENSE', [])
+        self.files = [sysroot / name for name in fields(record / 'files').get('FILES', []) if not name.endswith('/')]
+
+    def add_texts(self, sysroot):
+        """Copy the texts this repository has for it. All of its texts."""
+        for source in (repo / 'layer/licenses' / self.base, repo / 'image/licenses' / self.base):
+            if source.is_dir():
+                shutil.copytree(source, sysroot / TEXTS / self.name, dirs_exist_ok=True)
+        own = [path for path in self.files if path.is_relative_to(sysroot / TEXTS)]
+        added = (sysroot / TEXTS / self.name).rglob('*')
+        return sorted({path for path in [*own, *added] if path.is_file() and path.stat().st_size})
+
+    def missing(self, sysroot, texts):
+        """The licences and crates that have no text. A package without files needs none."""
+        if not self.files:
+            return []
+        names = dict.fromkeys(re.findall(r'[\w.+-]+', ' '.join(self.licence))) or {'its licence': None}
+        unknown = [name for name in names if name not in ('AND', 'OR', 'WITH') and not any(
+            (sysroot / TEXTS / directory / f'{name}.txt').is_file() for directory in ('spdx', 'spdx/exceptions'))]
+        return ([] if texts else unknown) + licences.without_text(self.files, texts)
+
+    def archive(self, cache):
+        """What pacman unpacked it from. GitHub's releases have no colon in a file's name."""
+        for path in cache.glob(f'{self.name}-{self.version.replace(":", "?")}-*.pkg.tar.*'):
+            if path.suffix != '.sig':
+                return path
+        fail(f'{cache} has no {self.name} {self.version}')
+
+
+def published(cache, base, built_with):
+    """The commit of Asahi ALARM's repository with the PKGBUILD a package was
+    built with, among the last ones that changed it."""
+    changes = licences.public(cache, f'https://github.com/{ASAHI}/commits/main/{base}.atom') or b''
+    for commit in dict.fromkeys(re.findall(r'/commit/([0-9a-f]{40})"', changes.decode())):
+        pkgbuild = licences.public(cache, f'https://raw.githubusercontent.com/{ASAHI}/{commit}/{base}/PKGBUILD')
+        if pkgbuild and hashlib.sha256(pkgbuild).hexdigest() == built_with:
+            return [f'https://github.com/{ASAHI}/tree/{commit}/{base}']
+    fail(f'no public source for {base}: https://github.com/{ASAHI} has no PKGBUILD with SHA-256 {built_with}')
+
+
+def arch_tags(cache):
+    """{(pkgbase, version): tag} of the packages Arch Linux has now."""
+    tags = {}
+    with tarfile.open(fileobj=io.BytesIO(licences.public(cache, STATE) or b'')) as state:
+        for member in state:
+            if member.isreg() and re.search(r'/(core|extra)-\w+/', member.name):
+                base, version, tag, _ = state.extractfile(member).read().decode().split()
+                tags[base, version] = tag
+    return tags
+
+
+def source(cache, work, package, signer, tags):
+    """Where the public source of a package is."""
+    # Arch Linux ARM builds Arch Linux's packages; a rebuild adds .1 to the release.
+    tag = tags.get((package.base, re.sub(r'(-\d+)\.\d+$', r'\1', package.version)))
+    if signer == 'archlinuxarm' and tag:
+        return [f'{licences.ARCH}/{package.base}/-/tree/{tag}']
+    directory = work / package.name
+    directory.mkdir()
+    subprocess.run(['tar', '-xf', package.archive(cache), '-C', directory, '--occurrence=1', '.PKGINFO', '.BUILDINFO'],
+                   check=True, stderr=subprocess.DEVNULL)
+    built_with = licences.recorded(directory, 'pkgbuild_sha256sum')[0]
+    if signer == 'asahi-alarm':
+        return published(work, package.base, built_with)
+    return licences.recipe(work, signer, package.base, package.version, built_with)
+
+
+def esp_texts(sysroot, packages, texts, parts, esp, here):
+    """The same for what is on the ESP, which outlives the first-boot system."""
+    target = esp / 'aurora/licenses'
+    for directory, name in ON_ESP.items():
+        # Texts below other names are those of a licence many packages have.
+        shared = [sysroot / TEXTS / f'spdx/{licence}.txt' for licence in packages[name].licence]
+        (target / directory).mkdir(parents=True)
+        for text in texts[name] or shared:
+            # Below a package's directory are the texts of a part that is not on the ESP.
+            if len(text.relative_to(sysroot / TEXTS).parts) == 2:
+                shutil.copyfile(text, target / directory / text.name)
+    (target / 'SOURCES.txt').write_text(
+        'What Aurora put on this partition to start SteamOS: each part, its licence, and its\n'
+        'exact source. The directories beside this file have the licence texts.\n\n'
+        + licences.entries([(f'{directory} ({parts[name][0]})', *parts[name][1:]) for directory, name in ON_ESP.items()])
+        + f'\nThe scripts that put it together (tools/build-image):\n{here}\n')
+
+
+def image(sysroot, cache, listed, esp, desync, revision):
+    records = sorted(path for path in (sysroot / 'var/lib/pacman/local').iterdir() if path.is_dir())
+    packages = {package.name: package for package in (Package(sysroot, record) for record in records)}
+    signers = {line.split(' ')[2]: line.split(' ')[1] for line in listed.read_text().splitlines()}
+    incomplete, problems = licences.listed(repo / 'image/licenses/incomplete'), []
+    texts = {name: package.add_texts(sysroot) for name, package in packages.items()}
+    for name, package in packages.items():
+        missing = package.missing(sysroot, texts[name])
+        if missing and name not in incomplete:
+            problems.append(f'{name} has no licence text of {", ".join(missing)}: add it, from its exact source, to '
+                            f'image/licenses/{package.base}, or say in image/licenses/incomplete why it is missing')
+        if not missing and name in incomplete:
+            problems.append(f'the licence texts of {name} are complete: remove its line from image/licenses/incomplete')
+    problems += [f'{name} is not in the image: remove its line from image/licenses/incomplete'
+                 for name in sorted(incomplete.keys() - packages.keys())]
+    if problems:
+        fail('\n  '.join(['', *problems]))
+
+    bases = {package.base: package for package in packages.values()}
+    with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(8) as pool:
+        tags = arch_tags(Path(work))
+        found = pool.map(lambda package: source(cache, Path(work), package, signers[package.name], tags), bases.values())
+        sources = dict(zip(bases, found))
+    parts = {name: (f'{name} {package.version}', ', '.join(package.licence), sources[package.base]
+                    + ([f'Incomplete: {incomplete[name]}.'] if name in incomplete else []))
+             for name, package in packages.items()}
+    if not (sysroot / TEXTS / 'desync/MODULES').is_file():
+        fail('desync has no licence texts')
+    here = f'https://github.com/aurora-silicon/steamos-aurora/tree/{revision}'
+    (sysroot / TEXTS / 'steamos-aurora').mkdir()
+    (sysroot / TEXTS / 'steamos-aurora/SOURCES').write_text(
+        'What Aurora\'s first-boot system for SteamOS is made of: each part, its licence, and its\n'
+        'exact source. The directories beside this one have the licence texts, spdx/ those that\n'
+        'many packages have in common. The Aurora layer has its own list.\n\n'
+        'Each address has a PKGBUILD, which names the upstream source of that version with its\n'
+        'commit or checksum. Those at gitlab.archlinux.org are Arch Linux\'s, for packages that\n'
+        'Arch Linux ARM built. Its own PKGBUILDs for these builds were not found; its present\n'
+        f'changes are at https://github.com/{licences.ALARM}.\n\n'
+        + licences.entries([*parts.values(), ('desync', 'BSD-3-Clause AND others, in desync/', [desync])])
+        + f'\nThe installer (firstboot/) and the scripts that build the image (tools/build-image):\n{here}\n')
+    esp_texts(sysroot, packages, texts, parts, esp, here)
+    print(f'licence texts and sources of {len(packages)} packages and desync, {len(incomplete)} of them incomplete')
+
+
+def main():
+    match sys.argv[1:]:
+        case ['modules', sysroot, listed]:
+            modules(Path(sysroot), Path(listed))
+        case ['image', sysroot, cache, listed, esp, desync, revision]:
+            image(Path(sysroot), Path(cache), Path(listed), Path(esp), desync, revision)
+        case _:
+            sys.exit(__doc__)
+
+
+main()

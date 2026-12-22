@@ -76,6 +76,7 @@ done < <(cd "$lib" && find . ! -type d -printf '%P\n')
 grep -qx "BOOT_UUID=$(field .boot_uuid)" "$lib/layout"
 grep -qx "ROOT_UUID=$(field .root_uuid)" "$lib/layout"
 [[ -x $lib/desync ]] || fail "the first-boot system has no desync"
+[[ -s $work/system/usr/share/licenses/steamos-aurora/SOURCES ]] || fail "the first-boot system does not say where its sources are"
 [[ -L $work/system/etc/systemd/system/multi-user.target.wants/steamos-firstboot.service ]] \
   || fail "the first-boot installer is not enabled"
 
@@ -89,7 +90,8 @@ archive=$steam/layer/$(jq -er .archive "$manifest")
   || fail "the layer is for another SteamOS build"
 
 # The ESP: aura, its device trees and U-Boot, GRUB for arm64.
-for file in m1n1/boot.bin aurora/stage1.bin aurora/stage1.macho EFI/BOOT/BOOTAA64.EFI EFI/BOOT/grub.cfg; do
+for file in m1n1/boot.bin aurora/stage1.bin aurora/stage1.macho EFI/BOOT/BOOTAA64.EFI EFI/BOOT/grub.cfg \
+  aurora/licenses/SOURCES.txt; do
   [[ -s $bundle/esp/$file ]] || fail "the ESP has no $file"
 done
 [[ $(od -An -tx2 -j $(( $(od -An -tu4 -j60 -N4 "$bundle/esp/EFI/BOOT/BOOTAA64.EFI") + 4 )) -N2 \

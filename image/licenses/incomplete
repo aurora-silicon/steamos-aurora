@@ -1,0 +1,33 @@
+# Packages in the first-boot image whose licence texts are known to be
+# incomplete: PACKAGE WHY. SOURCES in the image says the same. Any other
+# package without all of its texts stops the build, and so does a line that is
+# no longer true.
+
+# Arch Linux ARM's and Asahi ALARM's packages that name a licence in a way that
+# matches no text. The texts of every version of the GPL and LGPL are in spdx/.
+asahi-alarm-keyring  names its licence as GPL, without a version
+e2fsprogs            names its licences as GPL, LGPL and MIT, without versions and without the MIT parts' text
+grep                 names its licence as GPL3, which is GPL-3.0 in spdx/
+iw                   names its licence as GPL, without a version
+libassuan            has no text of FSFULLR, the licence of its build scripts
+libidn2              names its licences as GPL2 and LGPL3, which are GPL-2.0 and LGPL-3.0 in spdx/
+libmnl               names its licence as LGPL2.1, which is LGPL-2.1 in spdx/
+libnfnetlink         names its licence as GPL, without a version
+libxcrypt            names its licence as LGPL, without a version
+lzo                  names its licence as GPL, without a version
+mkinitcpio-busybox   names its licence as GPL, without a version
+pacman-mirrorlist    names its licence as GPL, without a version
+pinentry             names its licence as GPL, without a version
+procps-ng            names its licences as GPL and LGPL, without versions
+psmisc               names its licence as GPL, without a version
+v4l-utils            names its licence as LGPL, without a version
+
+# Packages with their own licence, but not those of the Rust crates compiled
+# into them. alarm-aurora has to add them to its packages.
+aurora-bless         its package has no texts of the Rust crates compiled into it
+aurora-nvram         its package has no texts of the Rust crates compiled into it
+aurora-stub-tools    its package has no texts of the Rust crates compiled into it
+bankstown            its package has no texts of the Rust crates compiled into it
+python-cryptography  its package has no texts of the Rust crates compiled into it
+speakerguardd-v2     its package has no texts of the Rust crates compiled into it
+triforce-lv2         its package has no texts of the Rust crates compiled into it
