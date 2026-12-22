@@ -19,6 +19,7 @@
 #   KBD_STEAMOS      SteamOS's (2.6.4)
 # Needs cc, and kbd's keymaps in /usr/share/kbd/keymaps.
 import collections
+import itertools
 import os
 import re
 import struct
@@ -36,6 +37,8 @@ repo = Path(__file__).resolve().parent.parent
 aurora = repo / 'layer/files/usr/lib/steamos-aurora'
 ASCII = ''.join(map(chr, range(0x20, 0x7f)))
 # The keys every keyboard has; the others are those the installer names.
+MODIFIERS = 42, 54, 56, 100, 29, 97  # Shift, Option and Control, left and right
+RECOVERY = 'abcdefghijklmnopqrstuvwxyz23456789'
 COMMON = {*range(2, 14), *range(16, 28), *range(30, 42), *range(43, 54), 57}
 TABLES = 134404  # console-keys.c: the keys and the dead keys' combinations
 
@@ -78,13 +81,36 @@ def handed_over(root, geometry):
                     for key, code in codes if any(level.get(key) for level in levels))
 
 
-def typed_by(tables):
+def typed_by(tables, levels=range(256)):
     """The printable ASCII characters, each with the keys that type it."""
     found = collections.defaultdict(set)
-    for table in range(256):
+    for table in levels:
         for key, value in enumerate(struct.unpack_from('=256H', tables, 256 + 512 * table) if tables[table] else ()):
             found[chr(value & 255 if value >> 8 in (0, 11) else value ^ 0xf000)] |= {key} if value >> 8 in (0, 11) or value >> 8 > 15 else set()
     return {c: found[c] for c in ASCII if found.get(c)}
+
+
+def stays_pressed(tables):
+    """Shift, Option and Control, pressed and let go in any order: what the kernel
+    (k_shift, compute_shiftstate) then still takes for pressed."""
+    def value(table, key):
+        return struct.unpack_from('=H', tables, 256 + 2 * (256 * table + key))[0]
+    stuck = set()
+    for pressed in itertools.chain(*(itertools.permutations(MODIFIERS, n) for n in (1, 2, 3))):
+        for released in itertools.permutations(pressed):
+            held, down = set(), collections.Counter()
+            for key in pressed + released:
+                up = key in held
+                held ^= {key}
+                state = sum(1 << m for m in down if down[m])
+                if state > 255 or not tables[state]:
+                    down = collections.Counter(value(0, k) & 255 for k in held if value(0, k) >> 8 == 7)
+                elif value(state, key) >> 8 == 7:
+                    m = value(state, key) & 255
+                    down[m] = max(0, down[m] - 1) if up else down[m] + 1
+            if any(down.values()):
+                stuck.add((pressed, released))
+    return stuck
 
 
 def run(*command, console, kbd, **options):
@@ -106,6 +132,7 @@ def one(case):
         (here / 'install.conf').write_text('\n'.join(lines) + '\n')
         if run('bash', work / 'keyboard-setup', here / 'install.conf', '/dev/null', here / 'keyboard', console=console, kbd=first_kbd).returncode:
             return kind, name, 'opens the menu'
+    before = console.read_bytes()
     keys.mkdir()
     done = run('bash', work / 'disk-password', keys, name, asked, console=console, kbd=first_kbd)
     if done.returncode:
@@ -123,6 +150,14 @@ def one(case):
                 console=console, kbd=steamos_kbd).stdout.decode()
     if lacks != ''.join(c for c in ASCII if not types.get(c, set()) & keys_here):
         return kind, name, f'FAIL: a new password can not have {lacks}'
+    own = typed_by(before, (0, 1))
+    gives_way = (keys / 'keymap').open().readline() == '# layout: US\n' and name != 'US'
+    if gives_way != any(not own.get(c, set()) & keys_here for c in RECOVERY):
+        return kind, name, f'FAIL: {"gives way to" if gives_way else "does not give way to"} the US layout'
+    stuck = stays_pressed(before) | stays_pressed(console.read_bytes())
+    if stuck and keymap:
+        return kind, name, f'FAIL: a modifier stays pressed, as after {stuck.pop()}'
+    pressed[kind, name] = len(stuck)
     elsewhere[kind, name] = ''.join(c for c in lacks if c in types)
     return kind, name, 'US' if (keys / 'keymap').open().readline() == '# layout: US\n' and name != 'US' else 'its own'
 
@@ -146,7 +181,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert run('loadkeys', '-q', '-C', '/dev/null', 'defkeymap', console=work / 'fresh', kbd=first_kbd).returncode == 0
     fresh = (work / 'fresh').read_bytes()
 
-    cases, elsewhere = [], {}
+    cases, elsewhere, pressed = [], {}, {}
     for file in sorted((cldr / 'keyboards/osx').glob('*.xml')):
         if '-t-k0-osx' not in file.name:
             continue
@@ -164,6 +199,7 @@ for kind in 'ansi', 'iso', 'kbd':
     print(f'\n{kind}, typed with the US layout:', ', '.join(sorted(n for k, n, r in results if (k, r) == (kind, 'US'))))
 for kind in 'ansi', 'iso', 'by name', 'kbd':
     print(f'\n{kind}, only on a key that this keyboard may lack:', '; '.join(f'{n} {" ".join(c)}' for (k, n), c in sorted(elsewhere.items()) if k == kind and c))
+print('\na modifier can stay pressed with kbd\'s own:', ', '.join(sorted({n for (k, n), s in pressed.items() if s})) or 'none')
 bad = [r for r in results if r[2].startswith('FAIL') or r[2] == 'does not load']
 for result in bad:
     print(*result)

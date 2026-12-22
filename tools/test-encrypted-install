@@ -757,8 +757,8 @@ russian = re.search(r'\[Russian\]="(.*?)"', (repo / 'tools/test-disk-encryption'
 set_layout('Russian', ' '.join(russian.split()))
 _, report = first_boot(reinstall, 'again')
 print(report)
-check("typed with the US keyboard layout, because Russian can't type the recovery key" in report, 'the report names the layout')
-check(re.search(r"disk password: SteamOS's slot A won't take .*sudo steamos-aurora-disk-password.*\n+RESULT:", report),
+check("typed with the US keyboard layout, because Russian doesn't type the recovery key directly" in report, 'the report names the layout')
+check(re.search(r"disk password: SteamOS's slot A won't take the disk password you typed\. Set a new password, .*sudo steamos-aurora-disk-password.*\n+RESULT:", report),
       'and ends with the slot that refuses the password')
 check(any(re.match(r'keycode +16 = .*(0439|cyrillic_small_letter_short_i)', line) for line in console_keys()),
       'the questions after the password have the Russian keys')
