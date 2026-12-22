@@ -1,0 +1,72 @@
+#!/bin/bash
+# Build the machine tests/kit-silence runs: User Mode Linux with virtual sound
+# cards as modules, and a disk image with Arch's PipeWire and WirePlumber of the
+# versions SteamOS 0.4.5 has. Such a kernel is an ordinary program with devices
+# of its own: a card in it is not one of the machine it runs on.
+#
+# usage: kit-silence-machine OUTPUT_DIR CACHE_DIR
+#
+# Runs as root in an x86_64 archlinux container. OUTPUT_DIR gets linux and
+# root.img.
+set -euo pipefail
+trap 'echo "kit-silence-machine failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+(( $# == 2 )) || { echo "usage: kit-silence-machine OUTPUT_DIR CACHE_DIR" >&2; exit 2; }
+mkdir -p "$1" "$2"
+out=$(realpath "$1") cache=$(realpath "$2")
+version=6.18.70 sha256=92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c
+# The day SteamOS's PipeWire was Arch's; WirePlumber from its own package.
+packages=https://archive.archlinux.org/repos/2026/07/20
+wireplumber=https://archive.archlinux.org/packages/w/wireplumber/wireplumber-0.5.14-1-x86_64.pkg.tar.zst
+libwireplumber=https://archive.archlinux.org/packages/l/libwireplumber/libwireplumber-0.5.14-1-x86_64.pkg.tar.zst
+
+work=$(mktemp -d)    # goes with the container
+
+kernel() {
+  local tar=$cache/linux-$version.tar.xz
+  if [[ ! -s $tar ]]; then curl -sSfL -o "$tar.part" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$version.tar.xz"; mv "$tar.part" "$tar"; fi
+  echo "$sha256  $tar" | sha256sum -c --quiet
+  tar -C "$work" -xf "$tar"
+  cd "$work/linux-$version"
+  make -s ARCH=um defconfig
+  # Sound needs memory-mapped devices to be possible, which PCI over virtio brings.
+  scripts/config -e VIRTIO -e VIRTIO_UML -e PCI -e UML_PCI_OVER_VIRTIO --set-val UML_PCI_OVER_VIRTIO_DEVICE_ID 1234 \
+    -e MODULES -e MODULE_UNLOAD -e DEVTMPFS -e TMPFS -e TMPFS_POSIX_ACL -e TMPFS_XATTR -e HOSTFS -e EXT4_FS -e EXT4_FS_POSIX_ACL \
+    -e CGROUPS -e MEMCG -e CGROUP_PIDS -e CGROUP_SCHED -e NAMESPACES -e USER_NS -e NET_NS -e PID_NS -e SECCOMP -e SECCOMP_FILTER \
+    -e INOTIFY_USER -e FANOTIFY -e SIGNALFD -e TIMERFD -e EPOLL -e EVENTFD -e FHANDLE -e UNIX -e NET -e INET -e BPF_SYSCALL \
+    -e HIGH_RES_TIMERS -e BLK_DEV_UBD -e STATIC_LINK -d DEBUG_INFO \
+    -m SOUND -m SND -m SND_TIMER -m SND_PCM -e SND_PROC_FS -e SND_VERBOSE_PROCFS -e SND_DRIVERS -m SND_DUMMY -m SND_ALOOP
+  make -s ARCH=um olddefconfig
+  grep -qx CONFIG_SND_DUMMY=m .config && grep -qx CONFIG_SND_ALOOP=m .config || { echo "kit-silence-machine: no virtual sound cards in this configuration" >&2; return 1; }
+  make -s ARCH=um -j"$(nproc)" linux modules
+  make -s ARCH=um INSTALL_MOD_PATH="$work/modules" modules_install
+  cp linux "$out/linux"
+}
+
+userland() {
+  local root=$work/root
+  mkdir -p "$root/var/lib/pacman" "$cache/packages"
+  { sed '/^\[.*\]$/,$d' /etc/pacman.conf; printf '[options]\nArchitecture = x86_64\nSigLevel = Required DatabaseOptional\n[core]\nServer = %s/core/os/x86_64\n[extra]\nServer = %s/extra/os/x86_64\n' "$packages" "$packages"; } > "$work/pacman.conf"
+  # The archive can be too slow for pacman. What it got stays in the cache.
+  install() {
+    local try
+    for try in 1 2 3 4 5; do
+      pacman --config "$work/pacman.conf" --root "$root" --cachedir "$cache/packages" --disable-download-timeout --noconfirm --noprogressbar "$@" > /dev/null && return
+      echo "kit-silence-machine: try $try to install packages failed" >&2
+      sleep 10
+    done
+    return 1
+  }
+  install -Sy bash coreutils grep sed gawk findutils util-linux procps-ng kmod systemd pam dbus jq acl alsa-utils pipewire pipewire-audio pipewire-alsa wireplumber
+  install -U "$wireplumber" "$libwireplumber"
+  pacman --root "$root" -Q pipewire wireplumber systemd
+}
+
+kernel & kernel=$!
+userland & userland=$!
+wait "$userland"
+wait "$kernel"
+cp -a "$work/modules/lib/modules" "$work/root/usr/lib/"
+rm -rf "${work:?}/root/usr/share"/{doc,man,locale,gtk-doc}
+truncate -s 3G "$out/root.img"
+mkfs.ext4 -q -F -d "$work/root" "$out/root.img"
+ls -l "$out"

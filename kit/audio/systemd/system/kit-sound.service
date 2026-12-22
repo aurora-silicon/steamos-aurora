@@ -1,0 +1,10 @@
+[Unit]
+Description=Aurora kit: check the Mac's sound, then close it
+After=systemd-user-sessions.service dbus.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /run/initramfs/kit/sound
+TimeoutStartSec=5min
+StandardOutput=journal+console
+StandardError=journal+console

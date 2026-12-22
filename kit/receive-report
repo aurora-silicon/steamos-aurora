@@ -1,0 +1,57 @@
+#!/usr/bin/python3 -I
+# Receive the hardware kit's reports, on a computer the Mac reaches over the
+# network: start this there, and the kit with kit.report=http://ADDRESS:PORT.
+# Each step sends the whole report so far, so the last archive holds all of it.
+#
+# usage: receive-report DIRECTORY ADDRESS PORT
+#   ADDRESS  the address to listen on: this computer's on the Mac's network
+import http.server
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+LIMIT = 1 << 30
+
+
+class Receiver(http.server.BaseHTTPRequestHandler):
+    def do_PUT(self):
+        name = self.path.removeprefix('/')
+        length = self.headers.get('Content-Length')
+        if not re.fullmatch(r'[0-9]-[a-z-]+\.tar\.gz', name) or (length is not None and int(length) > LIMIT):
+            self.send_error(400)
+            return
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        target = directory / f'{stamp}-{name}'
+        with open(target, 'xb') as stream:
+            for block in self.blocks(length):
+                stream.write(block)
+        self.send_response(201)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+        print(target, flush=True)
+
+    def blocks(self, length):
+        """The request's body; curl sends what it reads from a pipe in chunks."""
+        if length is not None:
+            left = int(length)
+            while left and (block := self.rfile.read(min(left, 1 << 20))):
+                left -= len(block)
+                yield block
+            return
+        total = 0
+        while size := int(self.rfile.readline().split(b';')[0], 16):
+            total += size
+            if total > LIMIT:
+                raise ValueError('the report is too large')
+            yield self.rfile.read(size)
+            self.rfile.readline()
+        self.rfile.readline()
+
+
+if len(sys.argv) != 4:
+    sys.exit('usage: receive-report DIRECTORY ADDRESS PORT')
+directory = Path(sys.argv[1])
+directory.mkdir(parents=True, exist_ok=True)
+server = http.server.ThreadingHTTPServer((sys.argv[2], int(sys.argv[3])), Receiver)
+server.serve_forever()

@@ -1,0 +1,6 @@
+# Units that may have failed in a slot, the session's included, without failing
+# its checks (kit/checks). Any other fails them.
+# UNIT  WHEN  REASON
+#   WHEN  always, or no-firmware: only in a kit started without kit/firmware.cpio
+aurora-vendor-firmware.service  no-firmware  it unpacks the Mac's own firmware, which the test disk then does not have
+aurora-peripherals.service      no-firmware  it lets in the drivers that wait for that firmware

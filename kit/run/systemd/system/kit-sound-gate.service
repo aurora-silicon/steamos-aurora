@@ -1,0 +1,10 @@
+[Unit]
+Description=Aurora kit: no sound device is open to the session's user
+After=systemd-udev-trigger.service kit-sound.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /run/initramfs/kit/sound-gate
+TimeoutStartSec=2min
+StandardOutput=journal+console
+StandardError=journal+console

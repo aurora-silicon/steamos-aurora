@@ -1,0 +1,114 @@
+# Hardware test kit
+
+One kernel and one initramfs that test a SteamOS payload on a real Mac entirely from RAM: the installer's first boot onto a RAM disk laid out as a Mac's, then the installed SteamOS with Game Mode on the screen, an update into the other slot, and the way back. The Mac's own disk is never opened. When the test ends, or anything hangs, the Mac restarts as it would have without the kit: into its own system, or into whatever its boot loader waits for.
+
+It checks what CI cannot: Aurora's kernel and drivers with this layer, Game Mode on the screen, the GPU, and PipeWire's outputs. CI runs the kit through all of its steps on a machine that is no Mac ([tests/kit-boot](../tests/kit-boot)), and the same steps with power cuts on a loop disk ([tests/lifecycle](../tests/lifecycle)).
+
+## What keeps the Mac's own system safe
+
+- The kernel refuses the drivers of internal storage for as long as it runs: `module_blacklist=nvme_apple,mmc_block,spi_nor` and `initcall_blacklist=nvme_init` ([cmdline](cmdline)). `spi_nor` is the chip that holds the Mac's boot settings. None of these drivers is in the kit's initramfs either.
+- [storage-guard](storage-guard) is the first thing the kit runs, before any driver loads. It stops unless those arguments are in force, none of the drivers is in the kernel, and every disk is a RAM disk, a loop device or on USB. It runs again before each start, and in the installed SteamOS.
+- A udev rule restarts the Mac at once if such a disk appears all the same.
+- The test disk is never searched for: it is the RAM disk the kit made, or the one USB drive whose serial number you give. A USB drive that holds anything is refused.
+- The kit changes nothing about how the Mac starts: no boot policy, no Stage 1, no EFI system partition.
+- The watchdog runs from the first second. A hang restarts the Mac within about a minute, a kernel panic after 10 seconds, and a start that takes longer than 90 minutes is ended.
+
+## What keeps it silent
+
+- The kernel refuses the drivers of the Mac's own sound card and of USB sound, like those of internal storage. HDMI and DisplayPort sound is part of the screen's driver and cannot be refused, so such a card can appear, at any time.
+- Whatever card appears, only root can open its devices, and PipeWire ignores it ([72-aurora-kit-silent.rules](run/udev/rules.d/72-aurora-kit-silent.rules)). Steam, games and everything else in the session run as SteamOS's user and have no sound output. Nothing of SteamOS that runs as root is known to play sound, but nothing stops root from it.
+- Before each start of Game Mode, [sound-gate](sound-gate) looks whether that holds. If the user can open any sound device, or PipeWire may use a card, Game Mode does not start and the step fails.
+- The checks fail if PipeWire has a sound device, the user can open one, or anything plays, after Steam started and again after the games.
+- No kit starts the units that turn a Mac's speakers on (`speakerguardd-v2`, `aurora-speaker-upgrade`), should the layer have them.
+- A kit built with `--audio` has the Mac's sound card. At each start of SteamOS, [sound](sound) runs before the login: PipeWire and WirePlumber on their own, with every output starting at 0 and muted. It checks them and closes the card as above. Only then, and only if all of that worked, Game Mode starts.
+
+[tests/kit-silence](../tests/kit-silence) shows this with virtual cards that appear at the wrong moments, and with a card the user can open. No Mac's card has been tried.
+
+## Which Mac
+
+| Memory | What runs |
+| --- | --- |
+| 24 GB or more | everything |
+| 16 or 18 GB | the install, then SteamOS in slot A; the update needs a USB drive |
+| 8 GB | only with a USB drive |
+
+The RAM disk is compressed and may take at most 60% of the memory. SteamOS's root filesystem takes about 3.9 GiB of it for each slot, Boot and the layer about 1 GiB. An 18 GB Mac may hold both slots, just: `kit.stages=all` tries. Where the update is left out, the summary says so. With `kit.disk=usb:SERIAL` the test disk is that USB drive, which must be empty and at least 48 GB; all of the test then runs on any Mac, and a second start of the kit goes on with the installation that is on it.
+
+The Mac needs:
+
+- A screen. A Mac without one of its own needs one connected before the start; without it there is no Game Mode to check.
+- A wired network with DHCP for the 4.5 GB from Valve: the Mac's Ethernet, or a USB adapter with a Realtek, ASIX or Aquantia chip or one that speaks CDC. On a MacBook that takes a second USB-C port, next to the one with the cable that starts the kit.
+- Wi-Fi may do instead, but someone has to choose the network at the Mac (type the password as on a Belgian keyboard, the layout this test sets), and it needs the Mac's own Wi-Fi firmware, which is normally on its disk; see below. It has not been tried, least of all with the N1 chip of the newest Macs.
+
+## Starting it
+
+Download the `kit` artifact of a [Build run](../.github/workflows/build.yml), or build it with `kit/build-kit`, and unpack it on another computer. An artifact loses the programs' permissions: `chmod +x load receive-report`. It has the kernel, the initramfs, the kernel's arguments (`cmdline`), every Mac's device tree (`dtbs/`), the aura that starts them (`aura.bin`), and `load`, which does that over USB on a Mac whose m1n1 or aura waits for its proxy.
+
+Get the proxy client of the version `aura.bin` has (`grep -ao '##aura_ver##[^[:cntrl:]]*' aura.bin`), here 1.0.0b23.1. Then start `aura.bin` in the place of what waits on the Mac, whatever its version. It lives in RAM and waits for its proxy in turn:
+
+```
+git clone -b v1.0.0b23.1 https://github.com/aurora-silicon/aura
+export AURADEVICE=/dev/ttyACM0
+aura/proxyclient/tools/chainload.py --vector-only -r aura.bin
+```
+
+Once the serial device is back, start the kit:
+
+```
+./load aura/proxyclient . t6030-j514s.dtb kit.report=http://ADDRESS:8099
+```
+
+`load` refuses to start on any other aura: an older one may hand the kernel over in a way it does not know, and newer ones leave starting Linux to the second stage. It checks the kit against its `SHA256SUMS` and hands it to the proxy client's own `tools/linux.py`, with more memory for the initramfs than that takes by default. After `--` it passes `--tty=DEVICE` on to `tools/linux.py`, and refuses its other options, which could replace the kit's arguments. Another loader works too, if it passes all of `cmdline`: without those arguments the kit stops.
+
+Start nothing else in the proxy first, least of all the internal SSD's controller: the kit needs none of it. A Mac with an M4, an A18 Pro or anything newer needs aura as the installer enrolls it, which leaves room for a kernel where those chips let every CPU run code ([aura's notes](https://github.com/aurora-silicon/aura/blob/main/docs/macho-boot-object.md#running-the-os)). Without that room aura refuses to start the kit and says so.
+
+These may follow the device tree:
+
+| Argument | Meaning |
+| --- | --- |
+| `kit.report=http://ADDRESS:PORT` | send the report there after each step |
+| `kit.disk=usb:SERIAL` | use this USB drive instead of RAM (`lsblk -o NAME,SERIAL`) |
+| `kit.mirror=http://ADDRESS:PORT` | get SteamOS from a `tools/valve-mirror` on the network; its signature is checked all the same |
+| `kit.stages=install` | end after the first checks in slot A |
+| `kit.stages=all` | update into slot B as well, whatever the memory |
+| `kit.hold=MINUTES` | after the first checks, leave Game Mode to a person for so long |
+| `kit.wait=SECONDS` | how long the summary stays on the screen (600) |
+
+No partition, boot entry or file on the Mac is needed, and none may be made for it.
+
+For Wi-Fi, append the firmware the Aurora installer collected (`vendorfw/firmware.cpio` on the Mac's EFI system partition) to the initramfs:
+
+```
+mkdir kit && cp firmware.cpio kit/ && printf 'kit\nkit/firmware.cpio\n' | cpio -o -H newc >> initramfs.img
+```
+
+## What you see
+
+1. `Aurora kit VERSION, kernel ...` and `storage-guard: no internal storage can be reached`. If it says `AURORA KIT: STOPPED` instead, it tells why, has done nothing, and restarts the Mac after a minute.
+2. The SteamOS installer's first boot, as on any Mac: its checks, then the download with a progress bar.
+3. SteamOS starts: Game Mode's welcome screen. The checks run behind it for about four minutes; do not touch the Mac.
+4. With enough memory: the update (Game Mode stays on the screen), a restart into slot B, the same checks, and a restart back into slot A.
+5. A text screen with one line per step and `RESULT: PASS` or `RESULT: FAIL (step)`. After ten minutes the Mac restarts. Holding the power button at any time turns it off; the kit is gone then.
+
+It takes about 45 minutes with everything, half of that for the download; 25 without the update. These are estimates until the first run on a Mac.
+
+## The report
+
+It lives in RAM, so take it off before the Mac restarts, one of these ways:
+
+- `kit/receive-report DIRECTORY ADDRESS 8099` on a computer in the same network, and `kit.report=http://ADDRESS:8099` for the kit. Each step sends the whole report so far.
+- A USB drive with a FAT or ext4 file system labelled `KITREPORT`: the kit writes an archive to it at the end.
+- A photo of the summary, if nothing else worked.
+
+`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` too with `--audio`), `screen.png`, `rauc.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
+
+## Games
+
+Two games have never run on a Mac with this layer: Transport Fever 3 with 4x MSAA, which the layer's Mesa fix for multisampled render targets is for (M5 generation GPUs), and Balatro. They need a person who owns them, so start the kit with `kit.hold=60`, and with a USB drive as the test disk: Transport Fever 3 does not fit in RAM.
+
+1. Wait until the welcome screen has been there for four minutes, then sign in to Steam. The account is on the test disk only. A RAM disk is gone after the restart; erase a USB drive.
+2. Install Balatro and start it. Play a hand. Quit from its menu.
+3. Install Transport Fever 3. In its settings, choose 4x MSAA, then load a map and move the camera for two minutes. Look for square blocks with wrong colours, which is what the fix is for.
+4. Take a photo of anything wrong. The kit collects the rest when the time is up: the games' logs, crashes and GPU faults, in `games.txt`.
+
+To go on before the time is up, `touch /run/kit-continue` as root.

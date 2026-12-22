@@ -1,0 +1,53 @@
+#!/bin/bash
+# Only in a kit built with --audio: check PipeWire with the Mac's sound card
+# before anything that could play exists. kit-sound.service runs this at every
+# start of SteamOS; sddm, and with it gamescope and Steam, starts after it and
+# only if it succeeds, and then sound-gate.
+#
+# PipeWire and WirePlumber run on their own here, and every output must start
+# at 0 and muted (audio/aurora-kit/wireplumber). Then the sound devices are
+# closed to everyone but root until the next start, as in a kit without
+# --audio: Steam finds no output it could turn up, and a card that appears
+# later is closed from the start.
+export PATH=/usr/bin
+# shellcheck source=lib
+source /run/initramfs/kit/lib
+mkdir -p "$out"
+
+systemctl start user@1000.service
+as_user systemctl --user start pipewire.service wireplumber.service
+for _ in $(seq 60); do as_user wpctl status > /dev/null 2>&1 && break; sleep 1; done
+# The card may take a while to come up, and its outputs a little longer.
+for _ in $(seq 30); do grep -q AppleJ /proc/asound/cards && break; sleep 1; done
+sleep 10
+for id in $(sinks device); do
+  state=$(as_user wpctl get-volume "$id")
+  [[ $state == "$muted" ]] || fail "sound output $id did not start muted ($state)"
+done
+mute
+as_user pw-dump > "$out/sound-card.json"
+{ cat /proc/asound/cards /proc/asound/pcm; as_user wpctl status; } > "$out/sound-card.txt" 2>&1
+if as_user systemctl --user is-active --quiet pipewire.service wireplumber.service; then pass "PipeWire and WirePlumber run"; else fail "PipeWire or WirePlumber is not running"; fi
+grep -q AppleJ /proc/asound/cards && pass "the Mac's sound card is there" || fail "the Mac has no sound card"
+count=0
+for id in $(sinks); do
+  count=$(( count + 1 ))
+  state=$(as_user wpctl get-volume "$id")
+  [[ $state == "$muted" ]] || fail "sound output $id is not muted ($state)"
+  # A Mac's own speakers may only play behind speakerguardd, which no kit
+  # starts (run/systemd/system): PipeWire must have no output for them. The path
+  # is WirePlumber's, or speakerguardd's.
+  path=$(jq -r --argjson id "$id" '.[] | select(.id == $id) | .info.props["api.alsa.path"] // ""' "$out/sound-card.json")
+  [[ ! $path =~ ^hw:(CARD=)?AppleJ[0-9]+,(DEV=)?[12]$ ]] || fail "PipeWire has an output for the Mac's speakers ($path)"
+done
+pass "$count outputs, all checked"
+
+# Close the sound devices, whatever was found.
+systemctl stop user@1000.service
+cp "$kit/run/udev/rules.d/72-aurora-kit-silent.rules" /run/udev/rules.d/
+udevadm control --reload
+udevadm trigger --settle --action=add --subsystem-match=sound
+closed_to_user
+
+printf '%s\n' "${failures[@]}" > "$out/sound-card-failures.txt"
+(( ${#failures[@]} == 0 ))

@@ -48,6 +48,10 @@ jobs:
           sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux > /dev/null
           tools/test-reinstall
           tools/test-boot-menu
+      - name: The kit refuses a Mac's own storage
+        run: |
+          tests/kit-refusal
+          python3 tests/test_kit_load.py
 
   layer:
     runs-on: ubuntu-24.04-arm
@@ -227,6 +231,66 @@ jobs:
         with:
           name: image-build-log
           path: /home/runner/steamos-aurora/image.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  kit:
+    needs: image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image
+          path: /home/runner/steamos-aurora
+      - name: Build the builder container
+        run: .github/scripts/builder builder
+      - name: Build the hardware test kit
+        run: |
+          tar -C "$WORK" --sparse -xf "$WORK/image.tar.zst"
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder kit/build-kit /work/bundle /work/kit
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/kit"
+          { echo '### Hardware test kit'; echo '```'; ls -l "$WORK/kit"; cat "$WORK/kit/cmdline"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The kit refuses to start on this machine
+        run: |
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work:ro" -w /src builder tests/kit-refusal /work/kit
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+          compression-level: 0
+          retention-days: 7
+      # In RAM, as on a Mac: two slots take most of what this machine has.
+      - name: The kit, without a Mac
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          sudo modprobe zram || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null
+          rm -r "$WORK/bundle" "$WORK/image.tar.zst"
+          sudo fallocate -l 8G /kit-boot.swap
+          sudo chmod 600 /kit-boot.swap
+          sudo mkswap /kit-boot.swap > /dev/null
+          sudo swapon /kit-boot.swap
+          sudo tests/kit-boot "$WORK/kit" "$WORK/kit-boot" "$WORK/valve"
+      # Logs only: Valve's files stay on the runner.
+      - name: Collect the logs
+        if: always()
+        run: |
+          mkdir -p "$WORK/logs"
+          sudo cp -r "$WORK"/kit-boot/{*.log,*.txt,report} "$WORK/logs/" || :
+          sudo dmesg > "$WORK/logs/host-dmesg.txt"
+          sudo chown -R "$(id -u)" "$WORK/logs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-boot-logs
+          path: /home/runner/steamos-aurora/logs
           if-no-files-found: ignore
           retention-days: 14
 
