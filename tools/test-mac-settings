@@ -1,0 +1,45 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Checks firstboot/mac-settings: which name and time zone SteamOS gets from an
+# install.conf. usage: tools/test-mac-settings
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/rootfs/usr/share/zoneinfo"/{Europe,America/Argentina}
+: > "$work/rootfs/usr/share/zoneinfo/UTC"
+: > "$work/rootfs/usr/share/zoneinfo/Europe/Brussels"
+: > "$work/rootfs/usr/share/zoneinfo/America/Argentina/Buenos_Aires"
+: > "$work/secret"
+failures=0
+
+# check NAME ZONE [LINE...]: SteamOS's hostname and localtime link ("" for none).
+check() {
+  local name=$1 zone=$2 upper=$work/upper got_name got_zone
+  shift 2
+  rm -rf -- "$upper"
+  printf '%s\n' format=1 encrypt=0 lane=stable "$@" > "$work/install.conf"
+  "$root/firstboot/mac-settings" "$work/install.conf" "$work/rootfs" "$upper" > /dev/null
+  got_name=$(< "$upper/hostname")
+  got_zone=$(readlink "$upper/localtime" || :)
+  if [[ $got_name != "$name" || $got_zone != "${zone:+../usr/share/zoneinfo/$zone}" ]]; then
+    echo "FAIL  $*: name $got_name, zone ${got_zone:-none}"
+    failures=$(( failures + 1 ))
+  fi
+}
+
+check steamos ""
+check bobs-mac Europe/Brussels hostname=bobs-mac timezone=Europe/Brussels stats=0
+check steamos America/Argentina/Buenos_Aires timezone=America/Argentina/Buenos_Aires
+check a UTC hostname=a timezone=UTC
+# A name or zone the installer would not write, or SteamOS does not have.
+for bad in "" -a a- Bobs-Mac a.local 'a b' "$(printf 'a%.0s' {1..64})"; do check steamos "" "hostname=$bad"; done
+for bad in "" Mars/Base Europe ../../../secret /etc/passwd Europe/ Europe/../UTC; do check steamos "" "timezone=$bad"; done
+# The first of a repeated line counts, and none is needed at all.
+check a UTC hostname=a hostname=b timezone=UTC timezone=Europe/Brussels
+rm -rf -- "$work/upper"
+"$root/firstboot/mac-settings" "$work/no-such-file" "$work/rootfs" "$work/upper" > /dev/null
+[[ $(< "$work/upper/hostname") == steamos && ! -e $work/upper/localtime ]] || { echo "FAIL  no install.conf"; failures=1; }
+
+(( failures == 0 )) || exit 1
+echo "mac-settings: passed"

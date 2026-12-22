@@ -1,0 +1,31 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Give SteamOS the computer's name and time zone macOS had, from the Aurora
+# installer's omarchy/install.conf (hostname=, timezone=). They go in
+# SteamOS's /etc overlay, where Steam's own settings change them later.
+#
+# usage: mac-settings INSTALL_CONF ROOTFS UPPER
+#   ROOTFS  SteamOS's root filesystem, for the time zones it has
+#   UPPER   the /etc overlay's upper directory on the slot's var
+set -euo pipefail
+(( $# == 3 )) || { echo "usage: mac-settings INSTALL_CONF ROOTFS UPPER" >&2; exit 1; }
+conf=$1 rootfs=$2 upper=$3
+[[ -f $conf ]] || conf=/dev/null
+value() { sed -n "/^$1=/{s///p;q}" "$conf"; }
+mkdir -p "$upper"
+
+# Without a name, "steamos" rather than the Frame image's "frame".
+name=$(value hostname)
+[[ $name =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || name=steamos
+echo "$name" > "$upper/hostname"
+echo "the computer's name: $name"
+
+# Only a zone SteamOS has; otherwise it keeps its own default. The link is
+# the one systemd-timedated writes.
+zone=$(value timezone)
+if [[ $zone =~ ^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z][A-Za-z0-9_+-]*){0,2}$ && -f $rootfs/usr/share/zoneinfo/$zone ]]; then
+  ln -sfn "../usr/share/zoneinfo/$zone" "$upper/localtime"
+  echo "the time zone: $zone"
+elif [[ -n $zone ]]; then
+  echo "the time zone: SteamOS's own (it has no $zone)"
+fi
