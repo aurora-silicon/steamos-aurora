@@ -197,9 +197,9 @@ case $action in
 esac
 SH
 stand_in "$bin/dumpkeys" <<< 'step keymap && echo "keycode 16 = q"'
-# Every keymap's keys type a to z and 0 to 9 (--bkeymap: 263 bytes, then the values).
+# Every keymap's keys type a to z and 0 to 9 (--bkeymap: 263 bytes, then two for each key).
 stand_in "$bin/loadkeys" <<'SH'
-case $* in *--bkeymap*) head -c 263 /dev/zero; printf '%s\0' a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 ;; esac
+case $* in *--bkeymap*) head -c 267 /dev/zero; printf '%s\0' 1 2 3 4 5 6 7 8 9 0 ' ' ' ' ' ' ' ' q w e r t y u i o p ' ' ' ' ' ' ' ' a s d f g h j k l ' ' ' ' ' ' ' ' ' ' z x c v b n m ;; esac
 SH
 # The passwords typed are the words of TYPED, the last one again and again;
 # STOP is the button, and the end of what never opens.

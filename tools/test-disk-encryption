@@ -100,7 +100,7 @@ STUB
 backtab=Backtab
 echo 'keycode 15 = Tab Backtab' | "$loadkeys" --parse - > /dev/null 2>&1 || backtab=Tab
 {
-  echo "keymaps 0-1"
+  echo "keymaps 0-2"
   echo "keycode 15 = Tab $backtab"
   keycode=1 us='1!2@3#4$5%6^7&8*9(0)-_=+    qQwWeErRtTyYuUiIoOpP[{]}    aAsSdDfFgGhHjJkKlL;:'\''"`~  \|zZxXcCvVbBnNmM,<.>/?        '
   for (( i = 0; i < ${#us}; i += 2 )); do
@@ -108,6 +108,7 @@ echo 'keycode 15 = Tab Backtab' | "$loadkeys" --parse - > /dev/null 2>&1 || back
     [[ $keycode != 1[45] && $keycode != 2[89] && $keycode != 42 && $keycode != 5[456] ]] || continue
     printf 'keycode %d = U+%04x U+%04x\n' "$keycode" "'${us:i:1}" "'${us:i+1:1}"
   done
+  echo 'keycode 86 = U+003c U+003e U+007c'
   [[ $backtab == Tab ]] || echo 'string Backtab = "\033[Z"'
 } > "$work/us.map"
 {
@@ -159,12 +160,14 @@ for typed in "" "password" "${key%?}" "${key}A" "${key/%?/0}"; do
 done
 
 # Layouts on the console, as the first boot puts them there. macOS's: the keys
-# that differ from the US layout's. And two like kbd's, with dead keys: a dump
+# that differ from the US layout's; Serbian has | only beside the left Shift key,
+# which an ANSI keyboard lacks. And two like kbd's, with dead keys: a dump
 # loses the combinations of the Greek one, whose letters are not in Latin-1.
-printf '%s\n' 'keycode 13 = dead_acute' {plain,shift}' keycode 115 = VoidSymbol' "compose '\\'' 'r' to U+0155" "compose '\\'' 'l' to U+013a" > "$work/Slovak.map"
+printf '%s\n' 'keycode 13 = dead_acute' {plain,shift,altgr}' keycode 115 = VoidSymbol' "compose '\\'' 'r' to U+0155" "compose '\\'' 'l' to U+013a" > "$work/Slovak.map"
 printf '%s\n' 'altgr keycode 13 = dead_acute' 'altgr keycode 30 = U+03b1' "compose '\\'' U+03b1 to U+03ac" > "$work/Greek.map"
 declare -A keymaps=(
   [German]="12:df,3f,bf,2d9 21:7a,5a,3a9,2c7 26:fc,dc,2022,b0 39:f6,d6,153,152 40:e4,c4,e6,c6 44:79,59,a5,2021"
+  [Serbian]="16:459,409,71,51 43:436,416,," [Serbian-ISO]="16:459,409,71,51 43:436,416,, 86:3c,3e,7c,"
   [Lithuanian]="2:105,104,, 3:10d,10c,, 4:119,118,, 5:117,116,, 6:12f,12e,, 7:161,160,, 8:173,172,, 9:16b,16a,, 13:17e,17d,,"
   [Russian]="16:439,419,, 17:446,426,, 18:443,423,, 19:43a,41a,, 20:435,415,, 21:43d,41d,, 22:433,413,, 23:448,428,, 24:449,429,, 25:437,417,,
     26:445,425,, 27:44a,42a,, 30:444,424,, 31:44b,42b,, 32:432,412,, 33:430,410,, 34:43f,41f,, 35:440,420,, 36:43e,41e,, 37:43b,41b,, 38:434,414,,
@@ -172,6 +175,7 @@ declare -A keymaps=(
 console() { # LAYOUT
   layout=$1
   cp "$work/fresh" "$work/console"
+  rm -rf -- "$work/keyboard"
   if [[ -e $work/$layout.map ]]; then
     loadkeys -q -C /dev/tty us && loadkeys -q --clearcompose -C /dev/tty "$work/$layout.map" || fail "loadkeys $layout"
     return
@@ -195,19 +199,44 @@ echo "keycode 16 = nonsense" > "$work/refused"
 lacks "$work/us" 'az AZ 29 $\*?' "" 0
 lacks "$work/us" 'naïve€, naïve€' 'ï€' 1
 lacks "$work/us" 'a🎮й' '🎮й' 1
+# Only keys that every keyboard has count, and those the file says this one has.
+for name in 86 89 99 124; do
+  { cat "$work/us"; echo "shift keycode $name = U+00df"; } > "$work/one-more"
+  lacks "$work/one-more" 'aß' 'ß' 1
+  sed '1i # layout: Test\n# more keys: 85 '"$name" "$work/one-more" > "$work/has-it"
+  lacks "$work/has-it" 'aß' '' 0
+done
 lacks "$work/refused" a "" 2
 lacks "$work/gone" a "" 2
 [[ -z $(keymap_name "$work/gone")$(keymap_name "$work/us") ]] || fail "a keymap without a name has one"
 
-# The first boot's questions: an empty and a mismatched password are asked
-# again, and the recovery key stays until it is written down.
+# What a new password can't have: what dialog and read hand on, but
+# systemd-ask-password does not, or not in every version.
+flawed=(tab$'\t' $'hun\e[Dter2' ctrl$'\1'a ctrl$'\27'w delete$'\177' next$'\302\205'line "$(printf 'x%.0s' {1..513})" "$(printf 'ö%.0s' {1..257})")
+long=$(printf 'ö%.0s' {1..256})
+for locale in C C.UTF-8; do
+  for typed in "${flawed[@]:0:6}"; do
+    [[ $(LC_ALL=$locale; password_flaw "$typed") == *"Tab, an arrow key or Ctrl"* ]] || fail "$(printf 'the password %q is taken in %s' "$typed" "$locale")"
+  done
+  for typed in "${flawed[@]:6}"; do
+    [[ $(LC_ALL=$locale; password_flaw "$typed") == *"too long"* ]] || fail "a password of $(wc -c <<< "$typed") bytes is taken in $locale"
+  done
+  for typed in "$long" '  spaces  ' 'a\nb\' '%s"$x`#' 'äß€й🎮'; do
+    [[ -z $(LC_ALL=$locale; password_flaw "$typed") ]] || fail "the password $typed is refused in $locale"
+  done
+done
+
+# The first boot's questions: an empty, a flawed and a mismatched password are
+# asked again, and the recovery key stays until it is written down.
 export password='pass wörd\ $x'
 mkdir -p "$work/lib"
-cp "$root/firstboot/disk-password" "$aurora/luks.sh" "$work/lib/"
+sed "s|/run/steamos-aurora/keyboard|$work/keyboard|" "$root/firstboot/disk-password" > "$work/lib/disk-password"
+chmod 755 "$work/lib/disk-password"
+cp "$aurora/luks.sh" "$work/lib/"
 first_boot() { # KEYS [CONTAINER...]
   script -qec "timeout --foreground 20 $(printf '%q ' "$work/lib/disk-password" "$1" "$layout" "${@:2}")" /dev/null < /dev/null
 }
-printf '%s\n' '' "$password" 'other' "$password" "$password" NO NO yes > "$work/answers"
+printf '%s\n' '' "${flawed[1]}" "${flawed[6]}" "$password" 'other' "$password" "$password" NO NO yes > "$work/answers"
 out=$(first_boot "$work/first") || fail "disk-password failed: $out"
 [[ $(cat "$work/first/password") == "$password" ]] || fail "disk-password saved another password"
 key=$(cat "$work/first/recovery-key")
@@ -222,8 +251,10 @@ lacks "$work/first/keymap" 'Grüße Ω Yz' "" 0
 lacks "$work/first/keymap" 'é' 'é' 1
 mkdir "$work/typed"
 cp "$work/asked" "$work/typed/first"
-[[ $(grep -c -- --passwordbox "$work/prompts") == 5 && $(grep -c 'Keyboard layout: German 0 0$' "$work/prompts") == 5 ]] \
+[[ $(grep -c -- --passwordbox "$work/prompts") == 7 && $(grep -c 'Keyboard layout: German 0 0$' "$work/prompts") == 7 ]] \
   || fail "a question for a password does not name the layout: $(cat "$work/prompts")"
+[[ $(grep -o -e "can't be empty" -e "an arrow key" -e "too long" -e "passwords differ" "$work/prompts" | xargs -d '\n') == "can't be empty an arrow key too long passwords differ" ]] \
+  || fail "a question does not say what was wrong: $(cat "$work/prompts")"
 mkdir "$work/none"
 if KEYMAP_BROKEN=any first_boot "$work/none" > /dev/null; then fail "a keymap that does not load back is accepted"; fi
 # A layout that can't type the recovery key: the disk password is typed with the
@@ -250,6 +281,15 @@ done
 [[ ! -e $work/none/password && ! -e $work/none/recovery-key ]] || fail "a secret for a layout that was refused"
 # Dead keys: their combinations are saved, too. Where a dump loses them they are
 # lost before the password is typed, not only when SteamOS starts.
+# Which keys the installer found is in the file, for the change of password.
+for name in Serbian Serbian-ISO; do
+  console $name
+  mkdir "$work/$name"
+  printf '%s\n' own own yes > "$work/answers"
+  first_boot "$work/$name" > /dev/null || fail "disk-password with the $name layout"
+  [[ $(typed "$work/console" 2:86) == '|' && $(head -n 1 "$work/$name/keymap") == "# layout: $name" ]] || fail "the $name layout is not on the console"
+done
+[[ $(sed -n 2p "$work/Serbian-ISO/keymap") == "# more keys: 86" ]] && ! grep -q '^# more keys' "$work/Serbian/keymap" || fail "the keys the installer found are not in the file"
 declare -A types=([Slovak]="ŕ'e" [Slovak-full]="'r'e")
 for name in Slovak Greek Slovak-full; do
   console ${name%-full}
@@ -638,6 +678,10 @@ none_open() { for c in "${containers[@]}"; do ! opens "$c" "$1" || return 1; don
 if change wrong new new 2> /dev/null; then fail "changed with a wrong password"; fi
 if change "$password" new other 2> /dev/null; then fail "changed to a mistyped password"; fi
 if change "$password" '' '' 2> /dev/null; then fail "changed to an empty password"; fi
+for typed in "${flawed[@]}"; do
+  if change "$password" "$typed" "$typed" 2> "$work/said"; then fail "$(printf 'changed to %q' "$typed")"; fi
+  grep -qF "$(password_flaw "$typed") Nothing changed." "$work/said" || fail "a flawed password: $(< "$work/said")"
+done
 # One that the prompt at the start can't type, with its layout and characters.
 refuses() { # PASSWORD LAYOUT CHARACTERS
   if change "$password" "$1" "$1" 2> "$work/said"; then fail "changed to $1, which the $2 layout can't type"; fi
@@ -650,6 +694,11 @@ refuses 'пароль' German 'пароль'
 keymap=$work/Russian/keymap
 refuses 'пароль 1' US 'пароль'
 refuses 'größe' US 'öß'
+keymap=$work/Serbian/keymap
+refuses 'pass|word <' Serbian '|'
+keymap=$work/Slovak/keymap
+echo 'keycode 86 = U+00df' | sed -i '/^keycode  *86 = /d; $r /dev/stdin' "$keymap"
+refuses 'groß' Slovak 'ß'
 keymap=$work/gone
 if change "$password" new new 2> "$work/said"; then fail "changed without the prompt's keymap"; fi
 grep -q "Could not read the keyboard layout SteamOS starts with" "$work/said" || fail "without the prompt's keymap: $(< "$work/said")"
@@ -657,6 +706,10 @@ keymap=$work/first/keymap
 [[ $(sha256sum "${containers[@]}") == "$before" ]] && all_open "$password" || fail "a refused change changed something"
 change "$password" 'new one' 'new one' > /dev/null 2>&1 || fail "the change failed"
 all_open 'new one' && none_open "$password" && all_open "$key" || fail "after the change"
+keymap=$work/Serbian-ISO/keymap
+change 'new one' 'pass|word <' 'pass|word <' > /dev/null 2>&1 && change 'pass|word <' 'new one' 'new one' > /dev/null 2>&1 || fail "a password with a key the installer found"
+keymap=$work/first/keymap
+change 'new one' "$long" "$long" > /dev/null 2>&1 && change "$long" 'new one' 'new one' > /dev/null 2>&1 || fail "a password of 512 bytes"
 change "$lower" x x > /dev/null 2>&1 && fail "changed with another recovery key"
 change "${key,,}" "$password" "$password" > /dev/null 2>&1 || fail "the recovery key does not authorize a change"
 all_open "$password" && none_open 'new one' && all_open "$key" || fail "after the recovery key's change"

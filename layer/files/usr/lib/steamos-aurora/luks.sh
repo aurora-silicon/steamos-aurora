@@ -81,6 +81,21 @@ luks_whole() {
   luks_has_slot "$1" "$LUKS_RECOVERY_SLOT"
 }
 
+# What the prompt at each start can't take in a new PASSWORD, as a sentence, or
+# nothing. systemd-ask-password loses control characters: before systemd 259
+# some of them, since then all, so an update could lock an owner out. Of a
+# password over 2047 bytes it hands on nothing. The limit is that of
+# cryptsetup's own prompt, for whoever opens the disk with another system.
+# usage: password_flaw PASSWORD
+password_flaw() {
+  local LC_ALL=C.UTF-8
+  if [[ $1 == *[[:cntrl:]]* ]]; then
+    echo "The password has a character from Tab, an arrow key or Ctrl, which would be lost when SteamOS starts."
+  elif LC_ALL=C; (( ${#1} > 512 )); then
+    echo "The password is too long: it can have 512 bytes."
+  fi
+}
+
 # Put the saved KEYMAP on CONSOLE with everything it says and nothing from
 # before: a file without combinations for its dead keys would leave the ones the
 # console had. The password is chosen and asked for with this one command, so
@@ -90,17 +105,23 @@ keymap_load() { loadkeys -q --clearcompose -C "$1" "$2"; }
 
 # The characters of TEXT that no key types with KEYMAP, a file or the name of a
 # keymap, each once. A character that takes a dead key or Compose counts as one
-# of them. Returns 1 if there are any, 2 if loadkeys refuses KEYMAP.
+# of them, and so does one that only a key types which not every keyboard has,
+# such as the one beside the left Shift key (86): a keymap says nothing about the
+# keyboard. A saved KEYMAP names those of them that this Mac's keyboard has.
+# Returns 1 if there are any, 2 if loadkeys refuses KEYMAP.
 # usage: keymap_lacks KEYMAP TEXT
 keymap_lacks() {
-  local LC_ALL=C.UTF-8 values value code i lacks=
+  local LC_ALL=C.UTF-8 values value code i=-1 lacks= keys
   local -A types=()
   # The kernel's tables, after a magic word and a flag for each table. A value
   # is a Latin-1 character or letter (types 0 and 11), something that types no
   # character (the other types), or a Unicode character with the top four bits
   # inverted.
   values=$(loadkeys --bkeymap --unicode "$1" 2> /dev/null | tail -c +264 | od -An -v -tu2 -w2) && [[ -n $values ]] || return 2
+  keys=" $(echo {2..13} {16..27} {30..41} {43..53} 57) $(sed -n '/^# more keys: /{s///p;q}' "$1" 2> /dev/null) "
   for value in $values; do
+    i=$(( (i + 1) % 128 ))  # each table has 128 keys
+    [[ $keys == *" $i "* ]] || continue
     case $(( value >> 8 )) in
       0 | 11) types[$(( value & 0xff ))]=1 ;;
       [1-9] | 1[0-5]) ;;
