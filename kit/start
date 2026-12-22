@@ -11,13 +11,15 @@ report=/report
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
 
 # How long the summary stays. Nothing else here takes nearly as long as 15
-# minutes: after that, the watchdog is no longer fed.
+# minutes: after that, the watchdog is no longer fed. Only the feeder has it open
+# (kit/init says why).
 wait=$(( $(argument wait) + 0 ))
 (( wait )) || wait=600
-exec {watchdog}> /dev/watchdog
-( while (( SECONDS < wait + 900 )) && echo >&"$watchdog"; do sleep 5; done ) &
+exec 9> /dev/watchdog || echo "kit: the watchdog did not open: it restarts the Mac soon"
+( while (( SECONDS < wait + 900 )) && echo >&9; do sleep 5 9>&-; done ) &
 feeder=$!
-release() { kill "$feeder"; wait "$feeder" 2> /dev/null; exec {watchdog}>&-; }
+exec 9>&-
+release() { kill "$feeder"; wait "$feeder" 2> /dev/null; }
 
 # What the last system left mounted, its kernel arguments first.
 while mountpoint -q /proc/cmdline; do umount /proc/cmdline; done

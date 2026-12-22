@@ -37,10 +37,13 @@ arguments=$(< /proc/cmdline) && [[ -n $arguments ]] || stop 60 "the kernel argum
 
 # From here a hang restarts the Mac: the watchdog runs until the next program
 # takes it over, and that one keeps it fed. A program here that never ends must
-# not keep the Mac: nothing takes nearly as long as 15 minutes.
-exec {watchdog}> /dev/watchdog || stop 120 "there is no watchdog"
-( while (( SECONDS < 900 )) && echo >&"$watchdog"; do sleep 5; done ) &
+# not keep the Mac: nothing takes nearly as long as 15 minutes. Only the feeder
+# has the watchdog open, not even its sleep: the kernel lets nobody else open it
+# until the last who has it is gone.
+exec 9> /dev/watchdog || stop 120 "there is no watchdog"
+( while (( SECONDS < 900 )) && echo >&9; do sleep 5 9>&-; done ) &
 feeder=$!
+exec 9>&-
 
 modprobe -a loop zram squashfs overlay ext4 vfat btrfs nls_cp437 nls_iso8859-1 nls_ascii 2> /dev/null
 
@@ -70,6 +73,5 @@ for fs in run sys proc dev; do umount -R -l "${new:?}/$fs"; done
 umount "$new/bundle"
 kill "$feeder"
 wait "$feeder" 2> /dev/null
-exec {watchdog}>&-
 # Closed without the letter that would stop it, the watchdog runs on.
 exec switch_root "$new" /kit/start

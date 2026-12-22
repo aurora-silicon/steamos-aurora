@@ -329,6 +329,8 @@ def check(case, work, lines, menu, took, limit):
     # The watchdog, 30 seconds as on a Mac, is fed at every moment that lasts.
     if 'Initiating system reboot' in text:
         wrong.append('the watchdog restarted the machine')
+    if '/dev/watchdog: ' in text:
+        wrong.append('the watchdog could not be opened')
     # The kernel's own /dev has no /dev/fd: what needs it looks at nothing.
     if '/dev/fd/' in text:
         wrong.append('something needs /dev/fd before it is there')

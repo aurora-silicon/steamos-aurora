@@ -27,7 +27,7 @@ world() { # KIT_SOURCE
   mount -t proc proc real
   rmdir proc/self; ln -s /real/self proc/self; ln -s /real/self/fd dev/fd
   for name in null zero random urandom; do : > "dev/$name"; mount --bind "/dev/$name" "dev/$name"; done
-  ln -s null dev/watchdog
+  : > dev/watchdog
   : > dev/console; : > dev/dri/renderD128; : > dev/snd/pcmC0D0p; chmod 0 dev/snd/pcmC0D0p
   echo closed > proc/asound/card0/pcm0p/sub0/status
   : > proc/asound/cards; : > proc/asound/pcm; echo 'MemTotal: 33554432 kB' > proc/meminfo; cat /proc/sys/kernel/random/uuid > proc/sys/kernel/random/uuid; : > proc/sysrq-trigger
@@ -65,7 +65,9 @@ world() { # KIT_SOURCE
   stand_in findmnt <<< 'echo "/dev/loop9 /"'
   stand_in udevadm <<< 'echo UDISKS_SYSTEM=1'
   stand_in lsblk <<< 'echo sda'
-  stand_in switch_root <<< 'echo "the first-boot system starts"'
+  # The next program opens the watchdog at once, which only works if nobody has it.
+  stand_in nobody_feeds <<< '! ls -l /real/[0-9]*/fd 2> /dev/null | grep -q /dev/watchdog || echo "somebody still has the watchdog"'
+  stand_in switch_root <<< 'echo "the first-boot system starts$(nobody_feeds)"'
   for name in systemctl pgrep wpctl vulkaninfo glxinfo gamescopectl mount umount mountpoint steamos-bootconf modprobe swapoff chroot chvt sync; do
     stand_in "$name" <<< ''
   done
@@ -167,6 +169,8 @@ start() { # STEP STARTS WHAT IS BROKEN: after that step of the plan
   done
   echo 'ram zram1' > kit/disk; echo "$1" > kit/step; echo "$2" > kit/starts
   stand_in mountpoint <<< 'exit 1'
+  # The one that feeds the watchdog sleeps as long as it says.
+  stand_in sleep <<< '[[ $1 != infinity ]] || kill -9 "$PPID"; [[ -e /report/summary.txt ]] || exec /realbin/sleep "$1"'
   mkdir -p sys/firmware/devicetree/base/chosen
   # A disk that starts what the plan expects.
   in_kit test-disk <<< 'echo /dev/sda'
@@ -174,7 +178,7 @@ start() { # STEP STARTS WHAT IS BROKEN: after that step of the plan
   in_kit fill-run <<< 'mkdir -p "$1"/{udev/rules.d,systemd/system}'
   in_kit boot-disk <<'DISK'
 step=$(< /kit/step) plan=(- firstboot A A B A A A B)
-[[ $1 == unpack ]] || { echo "RESULT step $step starts" > /report/started; exit; }
+[[ $1 == unpack ]] || { echo "RESULT step $step starts$(nobody_feeds)" > /report/started; exit; }
 mkdir "$3"; uname -r > "$3/kernel"; echo quiet > "$3/cmdline"; echo "${plan[step]}"
 DISK
   "${3:-:}"
@@ -192,7 +196,7 @@ init() { # WHAT IS BROKEN
   # How long it waits after a stop, and whether the watchdog is fed until then:
   # by the first program's other child.
   stand_in sleep <<< '[[ $1 != infinity ]] || kill -9 "$PPID"
-    (( $1 >= 60 )) || exec /realbin/sleep 0.1; fed "$PPID" "waits $1 s"'
+    (( $1 >= 60 )) || exec /realbin/sleep "$1"; fed "$PPID" "waits $1 s"'
   stand_in fed <<< 'read -ra children < "/real/$1/task/$1/children"; shift
     if (( ${#children[@]} > 1 )); then echo "$*, the watchdog is fed"; else echo "$*, nobody feeds the watchdog"; fi >> /dev/console'
   "${@:-:}"
@@ -205,7 +209,7 @@ no_copy() { stand_in cp <<< '[[ $* != */kit/lib\ * ]] || exit 1; exec /realbin/c
 no_mount() { stand_in mount <<< "[[ \" \$* \" != *'$1'* ]]"; }
 hangs() { # A program of the kit's, for longer than it feeds the watchdog.
   sed -i 's/SECONDS < 900/SECONDS < 1/' init
-  stand_in chroot <<< '/realbin/sleep 2; fed "$PPID" it hangs; exec sleep infinity'
+  stand_in chroot <<< '/realbin/sleep 7; fed "$PPID" it hangs; exec sleep infinity'
 }
 no_disk() { stand_in chroot <<< '[[ $* != *create* ]]'; }
 modules() { # WHAT IS BROKEN
@@ -283,7 +287,7 @@ cases=(
   'the end after failed checks, all is well|^RESULT FAIL .2\. A: checks, 4\. B: checks-and-back.$|fails="2 4"|start 4 4'
   'the end, all is well|^RESULT PASS, without the update||start 2 2'
   '  how many starts there are is not known|^RESULT STOPPED: how many starts||start 2 ""'
-  'the first program, all is well|the first-boot system starts||init'
+  'the first program, all is well|the first-boot system starts $||init'
   '  no kernel arguments|STOPPED: the kernel arguments could not.* waits 60 s, nobody feeds the watchdog||init no_cmdline'
   '  a kit with --audio|STOPPED: a kit with --audio.* waits 80 s, nobody feeds the watchdog|echo kit.audio=1 > proc/cmdline|init'
   "  the Mac's storage could be reached|STOPPED: this Mac's own.* waits 100 s, nobody feeds the watchdog||init no_guard"
