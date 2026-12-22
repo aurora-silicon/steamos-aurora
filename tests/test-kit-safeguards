@@ -27,7 +27,12 @@ world() { # KIT_SOURCE
   mount -t proc proc real
   rmdir proc/self; ln -s /real/self proc/self; ln -s /real/self/fd dev/fd
   for name in null zero random urandom; do : > "dev/$name"; mount --bind "/dev/$name" "dev/$name"; done
-  ln -s null dev/watchdog
+  : > dev/watchdog
+  # A screen on HDMI, and what the firmware showed before it.
+  mkdir -p sys/class/drm/card{0-Unknown-1,1-HDMI-A-1} sys/firmware/devicetree/base/{chosen,display-subsystem}
+  echo connected | tee sys/class/drm/card{0-Unknown-1,1-HDMI-A-1}/status > /dev/null
+  printf 'desktop\0' > sys/firmware/devicetree/base/chassis-type
+  printf 'apple,display-subsystem\0' > sys/firmware/devicetree/base/display-subsystem/compatible
   : > dev/console; : > dev/dri/renderD128; : > dev/snd/pcmC0D0p; chmod 0 dev/snd/pcmC0D0p
   echo closed > proc/asound/card0/pcm0p/sub0/status
   : > proc/asound/cards; : > proc/asound/pcm; echo 'MemTotal: 33554432 kB' > proc/meminfo; cat /proc/sys/kernel/random/uuid > proc/sys/kernel/random/uuid; : > proc/sysrq-trigger
@@ -65,7 +70,9 @@ world() { # KIT_SOURCE
   stand_in findmnt <<< 'echo "/dev/loop9 /"'
   stand_in udevadm <<< 'echo UDISKS_SYSTEM=1'
   stand_in lsblk <<< 'echo sda'
-  stand_in switch_root <<< 'echo "the first-boot system starts"'
+  # The next program opens the watchdog at once, which only works if nobody has it.
+  stand_in nobody_feeds <<< '! ls -l /real/[0-9]*/fd 2> /dev/null | grep -q /dev/watchdog || echo "somebody still has the watchdog"'
+  stand_in switch_root <<< 'echo "the first-boot system starts$(nobody_feeds)"'
   for name in systemctl pgrep wpctl vulkaninfo glxinfo gamescopectl mount umount mountpoint steamos-bootconf modprobe swapoff chroot chvt sync; do
     stand_in "$name" <<< ''
   done
@@ -82,14 +89,23 @@ checks() { # TASK
   mkdir "report/5-$1"; echo "A $1" > run/kit-task
   [[ $gate == none ]] || echo "$gate" > "report/5-$1/sound-gate-failures.txt"
   echo '{"partitiontable": {"device": "/dev/sda", "partitions": [{"node": "/dev/sda1"}]}}' > "report/5-$1/disk.json"
+  inside bash /kit/screen
   inside bash /kit/checks
   ended "5-$1"
 }
 ended() { # STEP: its result on one line, and what the test does after it
   local result
   mapfile -t result < "report/$1/result"
-  echo "RESULT ${result[*]}, $(if [[ -e report/$1/goes-on ]]; then echo 'the test goes on'; else echo 'the test stops'; fi)"
+  echo "RESULT ${result[*]}, $(if [[ -e report/$1/goes-on ]]; then echo 'the test goes on'; else echo 'the test stops'; fi)$([[ ! -e run/kit-no-screen ]] || echo ', without Game Mode')"
 }
+# Nothing of a session answers then.
+no_session() { stand_in systemctl <<< '[[ $* != *--user* ]]'; stand_in pw-dump <<< 'exit 1'; stand_in pgrep <<< 'exit 1'; }
+no_screen() { # and what else differs
+  no_session
+  printf 'disabled\0' > sys/firmware/devicetree/base/display-subsystem/status
+  rm -r sys/class/drm/card1-HDMI-A-1
+}
+no_cable() { no_session; echo disconnected > sys/class/drm/card1-HDMI-A-1/status; }
 failed_unit() { stand_in systemctl <<< '[[ $* != "--failed "* ]] || echo "x.service loaded failed failed X"'; }
 kernel_says() { printf '%s\n' 'asahi: a GPU' "$@" > messages; stand_in dmesg <<< 'cat /messages'; checks checks; }
 first_boot() { # THE REPORT'S LAST LINE, WHAT IS BROKEN
@@ -167,6 +183,8 @@ start() { # STEP STARTS WHAT IS BROKEN: after that step of the plan
   done
   echo 'ram zram1' > kit/disk; echo "$1" > kit/step; echo "$2" > kit/starts
   stand_in mountpoint <<< 'exit 1'
+  # The one that feeds the watchdog sleeps as long as it says.
+  stand_in sleep <<< '[[ $1 != infinity ]] || kill -9 "$PPID"; [[ -e /report/summary.txt ]] || exec /realbin/sleep "$1"'
   mkdir -p sys/firmware/devicetree/base/chosen
   # A disk that starts what the plan expects.
   in_kit test-disk <<< 'echo /dev/sda'
@@ -174,7 +192,7 @@ start() { # STEP STARTS WHAT IS BROKEN: after that step of the plan
   in_kit fill-run <<< 'mkdir -p "$1"/{udev/rules.d,systemd/system}'
   in_kit boot-disk <<'DISK'
 step=$(< /kit/step) plan=(- firstboot A A B A A A B)
-[[ $1 == unpack ]] || { echo "RESULT step $step starts" > /report/started; exit; }
+[[ $1 == unpack ]] || { echo "RESULT step $step starts$(nobody_feeds)" > /report/started; exit; }
 mkdir "$3"; uname -r > "$3/kernel"; echo quiet > "$3/cmdline"; echo "${plan[step]}"
 DISK
   "${3:-:}"
@@ -183,7 +201,13 @@ DISK
   cat dev/console
 }
 stop() { rm report/2-checks/goes-on; }
+nothing_seen() {
+  local step
+  for step in 1-install 2-checks; do echo 'PASS, not tried: Game Mode (no screen);Wi-Fi (no firmware in the kit)' > report/$step/result; done
+  echo 'no screen: Game Mode was not tried' | tee report/{1-install,2-checks}/screen.txt
+}
 broke_off() { rm report/2-checks/*; }
+watchdog_taken() { rm dev/watchdog; mkdir dev/watchdog; }
 other_slot() { sed -i 's/"\${plan\[step\]}"/B/' kit/boot-disk; }
 no_guard() { in_kit storage-guard <<< 'exit 1'; }
 init() { # WHAT IS BROKEN
@@ -192,7 +216,7 @@ init() { # WHAT IS BROKEN
   # How long it waits after a stop, and whether the watchdog is fed until then:
   # by the first program's other child.
   stand_in sleep <<< '[[ $1 != infinity ]] || kill -9 "$PPID"
-    (( $1 >= 60 )) || exec /realbin/sleep 0.1; fed "$PPID" "waits $1 s"'
+    (( $1 >= 60 )) || exec /realbin/sleep "$1"; fed "$PPID" "waits $1 s"'
   stand_in fed <<< 'read -ra children < "/real/$1/task/$1/children"; shift
     if (( ${#children[@]} > 1 )); then echo "$*, the watchdog is fed"; else echo "$*, nobody feeds the watchdog"; fi >> /dev/console'
   "${@:-:}"
@@ -205,19 +229,28 @@ no_copy() { stand_in cp <<< '[[ $* != */kit/lib\ * ]] || exit 1; exec /realbin/c
 no_mount() { stand_in mount <<< "[[ \" \$* \" != *'$1'* ]]"; }
 hangs() { # A program of the kit's, for longer than it feeds the watchdog.
   sed -i 's/SECONDS < 900/SECONDS < 1/' init
-  stand_in chroot <<< '/realbin/sleep 2; fed "$PPID" it hangs; exec sleep infinity'
+  stand_in chroot <<< '/realbin/sleep 7; fed "$PPID" it hangs; exec sleep infinity'
 }
 no_disk() { stand_in chroot <<< '[[ $* != *create* ]]'; }
 modules() { # WHAT IS BROKEN
   mkdir -p tmp/{modules,files}
   echo 'alias of:N*T*Capple,t8103-nvme-ans2 nvme_apple' > tmp/modules/modules.alias
   echo 'kernel/fs/ext4/ext4.ko' > tmp/modules/modules.builtin
+  printf '%s\0' 'ext4.license=GPL' 'nvme.alias=pci:v*d*sv*sd*bc01sc08i02*' 'apple_nvmem.alias=of:N*T*Capple,spmi-nvmemC*' > tmp/modules/modules.builtin.modinfo
   : > tmp/files/loop.ko
   ( cd tmp; eval "$1" )
   inside bash /kit/check-modules /tmp/modules /tmp/files && echo RESULT PASS
 }
 inside() { chroot . /realbin/env -i PATH=/usr/bin HOME=/ TERM=linux "$@" < /dev/null; }
 
+# Lines of a Mac on which all is well, with the words of one that is not.
+# shellcheck disable=SC2034                   # (a case uses them)
+healthy=(
+  'pmp-thermal 1.pmp: the fan cools the CPU and the GPU (a fault of a power rail still limits them)'
+  'aurora-g16 1.gpu: the place for the log of a firmware crash is mapped at 0x1000'
+  'asahi 1.gpu: the hang check waits 500 ms, a timeout 5 s'
+  'asahi 1.gpu: GPU work of a client failed (ECANCELED, status 0)'
+)
 # NAME, what the log must have, how the system differs, what runs in it.
 cases=(
   'checks, all is well|^RESULT PASS, the test goes on$||checks checks'
@@ -238,12 +271,31 @@ cases=(
   '  what the test disk is, is not known|test disk is could not be read|: > kit/disk|checks checks'
   '  what is mounted is not known|mounted could not be read|stand_in findmnt <<< "exit 1"|checks checks'
   "  the test disk is mounted for Steam|sda1 is mounted below /run/media.*, the test goes on$|stand_in findmnt <<< 'echo \"/dev/sda1 /run/media/x\"'|checks checks"
-  'kernel messages without a fault|^RESULT PASS, the test goes on$||kernel_says "asahi: gpu: the default has changed" "DEBUG: 1" "usb 1-1: timed out"'
+  '  Game Mode does not start|gamescope-session is not running.*, the test goes on$|stand_in systemctl <<< "[[ \$* != *gamescope-session* ]]"|checks checks'
+  '  the display has no driver|the display controller is on .*, but has no output .*gamescope-session is not running|no_screen; rm sys/firmware/devicetree/base/display-subsystem/status|checks checks'
+  "  a MacBook's screen is not there|a screen of its own .laptop. shows nothing .*gamescope-session is not running|no_screen; echo laptop > sys/firmware/devicetree/base/chassis-type|checks checks"
+  '  whether it has one of its own is not known|a screen of its own .its kind is not known. .*gamescope-session is not running|no_screen; rm sys/firmware/devicetree/base/chassis-type|checks checks'
+  '  nobody looked for a screen|whether there is a screen is not known.*, the test goes on$|in_kit screen <<< "$dies"|checks checks'
+  'no screen, all is well|^RESULT PASS, not tried: Game Mode .no screen., the test goes on, without Game Mode$|no_screen|checks checks'
+  '  a screen comes later|a screen came too late for Game Mode: card1-HDMI-A-1.*, the test goes on|no_screen; mkdir sys/class/drm/card1-HDMI-A-1; echo "echo connected > /sys/class/drm/card1-HDMI-A-1/status" >> kit/slot-checks|checks checks'
+  '  the user can open a sound device|user can open /dev/snd/pcmC0D0p.*, the test stops|no_screen; chmod 600 dev/snd/pcmC0D0p|checks checks'
+  '  a unit failed|x.service failed .failed-units.txt., the test goes on|failed_unit; rm -r sys/class/drm/card1-HDMI-A-1; echo disabled > sys/firmware/devicetree/base/display-subsystem/status|checks checks'
+  'no cable in its outputs, all is well|^RESULT PASS, not tried: Game Mode .no screen., the test goes on, without Game Mode$|no_cable|checks checks-and-cut'
+  'an update without a screen, all is well|^RESULT PASS, the test goes on, without Game Mode$|no_screen|checks update'
+  'kernel messages without a fault|^RESULT PASS, the test goes on$||kernel_says "asahi: gpu: the default has changed" "DEBUG: 1" "usb 1-1: timed out" "${healthy[@]}"'
   '  a bug|kernel reports a fault.*, the test stops$||kernel_says "BUG: Bad page state in process x"'
   '  an oops|kernel reports a fault.*, the test stops$||kernel_says "Internal error: Oops: 0000000096000004 [#1]"'
   '  a GPU fault|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: GPU fault nya~!!!!!"'
   '  a GPU timeout|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: ** GPU timeout nya~!!!!! **"'
   "  the GPU's firmware|kernel reports a fault.*, the test stops$||kernel_says 'asahi 1.gpu: GPU firmware crashed, failing all jobs'"
+  '  a job of a program|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: GPU work of a client failed (EIO, status 2)"'
+  '  a render that hangs, M1|kernel reports a fault.*, the test stops$||kernel_says "asahi 1.gpu: GPU: render timed out: TA retired=false fragment retired=false"'
+  '  a GPU fault, M4|kernel reports a fault.*, the test stops$||kernel_says "aurora-g16 1.gpu: G16: fault bank 1: status 0x3"'
+  '  a restart of the GPU, M4|kernel reports a fault.*, the test stops$||kernel_says "aurora-g16 1.gpu: M4 GPU recovery generation 1 resumed"'
+  '  a restart of the GPU, M5|kernel reports a fault.*, the test stops$||kernel_says "aurora 1.gpu: G17P GPU recovery gen=1"'
+  '  a list without a text|drivers.* texts for a fault could not be read, the test stops$|printf "# a comment\\n\\n" > kit/gpu-faults|checks checks'
+  '  no list|drivers.* texts for a fault could not be read, the test stops$|rm kit/gpu-faults|checks checks'
+  '  a list that cannot be searched for|messages could not be searched, the test stops$|echo "GPU (" > kit/gpu-faults|checks checks'
   'refused updates, all is well|^RESULT PASS, the test goes on$||checks checks-and-back'
   '  the check dies|kit/slot-refused broke off.*, the test stops$|in_kit slot-refused <<< "$dies"|checks checks-and-back'
   '  the check finds something|refused .*: it says so; and more, the test stops$|in_kit slot-refused <<< "echo it says so; echo and more; exit 1"|checks checks-and-back'
@@ -276,14 +328,18 @@ cases=(
   '  the step broke off|^2\. A: checks *FAIL: the system ended before|fails="2"|start 2 8 broke_off'
   "  the disk starts another slot|^3\. A: update *FAIL: the disk starts 'B', not A||start 2 8 other_slot"
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached$||start 2 8 no_guard"
+  '  the watchdog does not open|^RESULT STOPPED: the watchdog could not be opened$||start 2 8 watchdog_taken'
   'after a step whose checks failed, all is well|^RESULT step 3 starts$|fails="2"|start 2 8'
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached .failed before: 2\. A: checks.$|fails=2|start 2 8 no_guard"
   'after a cut-off update, all is well|^RESULT step 6 starts$||start 5 8'
   "  the disk starts another slot|after this step's update, the disk starts 'B', not A$|fails=5|start 5 8 other_slot"
   'the end after failed checks, all is well|^RESULT FAIL .2\. A: checks, 4\. B: checks-and-back.$|fails="2 4"|start 4 4'
   'the end, all is well|^RESULT PASS, without the update||start 2 2'
+  'the end without a screen, all is well|^RESULT PASS, without the update and slot B, not tried: Game Mode .no screen., Wi-Fi .no firmware in the kit.$||start 2 2 nothing_seen'
+  'the summary without a screen, all is well|^no screen: Game Mode was not tried$||start 2 2 nothing_seen'
+  '  with a screen|^RESULT PASS, without the update and slot B$||start 2 2'
   '  how many starts there are is not known|^RESULT STOPPED: how many starts||start 2 ""'
-  'the first program, all is well|the first-boot system starts||init'
+  'the first program, all is well|the first-boot system starts $||init'
   '  no kernel arguments|STOPPED: the kernel arguments could not.* waits 60 s, nobody feeds the watchdog||init no_cmdline'
   '  a kit with --audio|STOPPED: a kit with --audio.* waits 80 s, nobody feeds the watchdog|echo kit.audio=1 > proc/cmdline|init'
   "  the Mac's storage could be reached|STOPPED: this Mac's own.* waits 100 s, nobody feeds the watchdog||init no_guard"
@@ -301,6 +357,11 @@ cases=(
   '  a driver built in|a driver built in||modules "echo kernel/drivers/mtd/spi-nor/spi-nor.ko >> modules/modules.builtin"'
   '  no list of aliases|modules.alias||modules "rm modules/modules.alias"'
   '  another driver for storage|other drivers for internal storage||modules "echo alias of:N*T*Capple,t9-nvme nvme_new >> modules/modules.alias"'
+  '  another one, built in|other drivers for internal storage||modules "echo nvme_new.alias=of:N*T*Capple,t9-nvme >> modules/modules.builtin.modinfo"'
+  '  another driver for PCI NVMe|other drivers for PCI NVMe||modules "echo alias pci:v*d*sv*sd*bc01sc08i02* nvme_new >> modules/modules.alias"'
+  '  another one, built in|other drivers for PCI NVMe||modules "echo nvme_new.alias=pci:v*d*sv*sd*bc01sc08i02* >> modules/modules.builtin.modinfo"'
+  '  no list of what those are for|modules.builtin.modinfo||modules "rm modules/modules.builtin.modinfo"'
+  '  an empty one|what the built-in drivers are for||modules ": > modules/modules.builtin.modinfo"'
   '  an initramfs that is not there|files||modules "rm -r files"'
   '  one without a module|has no modules||modules "rm files/loop.ko"'
   '  one with a driver|must not have||modules ": > files/nvme-apple.ko"'

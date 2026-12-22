@@ -1,0 +1,57 @@
+# What the kernel's GPU drivers print when the GPU faults, a command times out,
+# or the GPU is restarted for either: extended regular expressions, for the
+# kernel's messages. One of these ends the kit's test (kit/lib). They are the
+# drivers' own texts, not words such as "fault" or "crash": healthy starts have
+# lines with those too. tests/test-gpu-faults looks each one up in the source of
+# the layer's kernel, drivers/gpu/drm/{asahi,aurora}, below the files' names.
+
+# asahi/{gpu,g14_v27_2,g17/mod,g17/status,queue/mod}.rs, aurora/fw.rs
+GPU firmware (\(.*\) )?crashed
+GPU runtime stopped, device lost
+GPU work of a client failed \((EIO|ENODEV|ETIMEDOUT)
+Job timed out on the DRM scheduler
+
+# asahi/gpu.rs
+GPU (timeout|fault) nya~
+suppressed GPU fault/timeout reports
+
+# asahi/{g14_v27_2,g14_v27_2_render}.rs, asahi/gpu/v27_2.rs
+GPU: device lost
+GPU: (render|compute command) timed out
+GPU: .* timed out (at Fender performance state|with no recovery round open)
+GPU: (render )?recovery
+GPU: recovered \(
+GPU firmware timed out a command
+GPU firmware reported a GPU fault
+
+# asahi/g15/recovery.rs, asahi/m3/{m3_rtkit,m3_runtime,t8122_start}.rs
+hung submission of ctx
+compute hang of ctx
+recovered: ctx .* submission failed with
+: event type .* raw .*; recovering
+M3 GPU recover(y|ed)
+M3 G15S: firmware crashed
+M3 G15G verdict: (job-faulted|initdata-rejected|firmware-running-check-failed)
+
+# asahi/g16/{poll,recovery}.rs
+G16: fault bank .*: status
+M4 GPU recovery( generation| exceeded| storm|: render pair)
+M4 recovery (event generation mismatch|invalid phase)
+M4 GPU administrative command deadline exceeded
+
+# asahi/g17/{recovery,queue/render,runtime/events}.rs, aurora/{fw,v27_2_rt}.rs
+G17: GPU recovery
+G17: recovery gen
+G17: render timeout slot
+GPU MMU fault:
+G17P (GPU )?recovery gen
+GPU recovery (gen=|timed out)
+kick timeout site=
+recovery gen=.* blamed_qid=
+Tier 3 (ChannelError|fw event|recovery)
+
+# asahi/g18/boot/{mod,recovery,session}.rs, asahi/m5/live_boot.rs
+G18_(CRASHLOG|RECOVERY_REQUEST|RECOVERY_HALT|RECOVERY_FAIL|JOB_WATCHDOG|APP_JOB_FAILED)
+G18 .*firmware (crashed|posted a recovery event)
+G18 fault:
+M5 firmware crashed

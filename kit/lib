@@ -57,14 +57,18 @@ closed_to_user() {
 }
 
 # Nothing that the kernel does after one of these says much. Its log has all of
-# the kit's starts, but the test does not go on after the first.
+# the kit's starts, but the test does not go on after the first. What the GPU's
+# drivers print for a fault, a timeout or a restart is in gpu-faults. Lines that
+# only have such words are for whoever reads the report: a healthy start has some.
 kernel_faults='\b(BUG|Oops)\b|Internal error: |Unable to handle kernel|Kernel panic|SError Interrupt'
-gpu_faults='\b(asahi|agx|gpu)\b.*\b(faults?|faulted|time-?outs?|timed out|hangs?|hung|crash(ed)?|panic(ked)?)\b'
+gpu_words='\b(asahi|agx|gpu)\b.*\b(faults?|faulted|time-?outs?|timed out|hangs?|hung|crash(ed)?|panic(ked)?)\b'
 kernel_check() {
-  local status=0
+  local status=0 gpu_faults
+  gpu_faults=$(grep -v '^#\|^$' "$kit/gpu-faults") || { stop "the GPU drivers' texts for a fault could not be read"; return; }
   dmesg > "$out/dmesg.txt" && [[ -s $out/dmesg.txt ]] || { stop "the kernel's messages could not be read"; return; }
   { grep -E "$kernel_faults" "$out/dmesg.txt"; (( $? < 2 )) || status=2
-    grep -iE "$gpu_faults" "$out/dmesg.txt"; (( $? < 2 )) || status=2; } > "$out/kernel-faults.txt"
+    grep -E "$gpu_faults" "$out/dmesg.txt"; (( $? < 2 )) || status=2; } > "$out/kernel-faults.txt"
+  grep -iE "$gpu_words" "$out/dmesg.txt" > "$out/gpu-words.txt" || rm "$out/gpu-words.txt"
   (( status == 0 )) || stop "the kernel's messages could not be searched"
   [[ ! -s $out/kernel-faults.txt ]] || stop "the kernel reports a fault (kernel-faults.txt): $(head -n 1 "$out/kernel-faults.txt")"
 }

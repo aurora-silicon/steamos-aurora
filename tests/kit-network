@@ -199,8 +199,16 @@ def initramfs(machine, kit, target):
         put(first / 'usr/lib/steamos-aurora/network', root / 'firstboot/network', mode=0o755)
         put(first / 'usr/lib/steamos-aurora/firstboot', STANDINS / 'firstboot', mode=0o755)
         put(first / 'usr/lib/systemd/system/steamos-firstboot.service', root / 'firstboot/units/steamos-firstboot.service')
+        # Why it did not run, if systemd could not even start it.
+        put(first / 'usr/lib/systemd/system/steamos-firstboot.service.d/10-kit-network.conf', text='[Unit]\nOnFailure=kit-network-failed.service\n')
+        put(first / 'usr/lib/systemd/system/kit-network-failed.service',
+            text='[Service]\nType=oneshot\nExecStart=/usr/bin/systemctl status --no-pager --full steamos-firstboot.service\nStandardOutput=journal+console\n')
         put(first / 'usr/lib/kit-network/iwd', STANDINS / 'iwd', mode=0o755)
         put(first / 'usr/lib/systemd/system/iwd.service', text='[Service]\nType=dbus\nBusName=net.connman.iwd\nExecStart=/usr/lib/kit-network/iwd\n')
+        put(both / 'usr/lib/kit-network/journal', STANDINS / 'journal', mode=0o755)
+        put(both / 'usr/lib/systemd/system/kit-network-journal.service',
+            text='[Unit]\nDefaultDependencies=no\n[Service]\nExecStart=-/usr/lib/kit-network/journal\n')
+        link(both / 'etc/systemd/system/sysinit.target.wants/kit-network-journal.service', '/usr/lib/systemd/system/kit-network-journal.service')
         wants = first / 'etc/systemd/system/multi-user.target.wants'
         for unit in 'steamos-firstboot', 'systemd-networkd', 'systemd-resolved', 'iwd':
             link(wants / f'{unit}.service', f'/usr/lib/systemd/system/{unit}.service')
@@ -233,6 +241,9 @@ def console_command(work, command):
         return wire.recv(4096)[12:].rstrip(b'\0').decode(errors='replace')
 
 
+# What systemd sends a terminal beside text: sequences, and strings such as what
+# runs on it, which come right before a program's first line.
+CONTROL = re.compile(r'\x1b[\]P].*?(?:\x07|\x1b\\)|\x1b\[[0-9;?!]*[a-zA-Z]|\x1b[78]|[\x00-\x08\x0b-\x1f]')
 NETWORK = 'vec0:transport=tap,ifname=tap0,depth=64'
 
 
@@ -258,10 +269,16 @@ def play(name, machine, kit, work, memory, limit):
     }
     due, waiting = [], list(case.get('events', ()))
     (work / 'uml').mkdir()
+    # The console and the terminal the installer takes both write to the screen,
+    # each to a file descriptor of its own: a second terminal cannot open one.
+    screen, console = os.pipe()
+    terminal = os.dup(console)
     machine_runs = subprocess.Popen(
         [machine / 'linux', 'mem=900M', 'noreboot', 'umid=kit', f'uml_dir={work}/uml/', f'initrd={work.parent}/kit-network.img', 'rdinit=/first',
-         f'test.bundle={machine}', 'con=null', 'con0=null,fd:1', 'con1=null,fd:1', 'console=tty0', 'loglevel=4', *arguments],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, 'TMPDIR': str(memory)})
+         f'test.bundle={machine}', f'test.journal={work}', 'con=null', 'con0=null,fd:1', f'con1=null,fd:{terminal}', 'console=tty0', 'loglevel=4', *arguments],
+        stdin=subprocess.DEVNULL, stdout=console, stderr=subprocess.STDOUT, pass_fds=[terminal], env={**os.environ, 'TMPDIR': str(memory)})
+    os.close(console)
+    os.close(terminal)
     started, menu = time.monotonic(), False
     killer = threading.Timer(limit, machine_runs.kill)
     killer.start()
@@ -275,9 +292,9 @@ def play(name, machine, kit, work, memory, limit):
                 actions[one[1]]()
             time.sleep(0.2)
     threading.Thread(target=clock, daemon=True).start()
-    with open(work / 'screen.log', 'w') as log:
-        for raw in machine_runs.stdout:
-            line = re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]|[\x00-\x08\x0b-\x1f]', '', raw.decode(errors='replace')).strip()
+    with open(work / 'screen.log', 'w') as log, open(screen, 'rb') as output:
+        for raw in output:
+            line = CONTROL.sub('', raw.decode(errors='replace')).strip()
             now = time.monotonic() - started
             print(f'{now:6.1f} {line}', file=log, flush=True)
             lines.append((now, line))
@@ -329,6 +346,8 @@ def check(case, work, lines, menu, took, limit):
     # The watchdog, 30 seconds as on a Mac, is fed at every moment that lasts.
     if 'Initiating system reboot' in text:
         wrong.append('the watchdog restarted the machine')
+    if '/dev/watchdog: ' in text:
+        wrong.append('the watchdog could not be opened')
     # The kernel's own /dev has no /dev/fd: what needs it looks at nothing.
     if '/dev/fd/' in text:
         wrong.append('something needs /dev/fd before it is there')
@@ -364,6 +383,10 @@ def check(case, work, lines, menu, took, limit):
         for step in case['alive']:
             if f'alive: step {step}-' not in alive:
                 wrong.append(f'no sign of life in step {step}')
+            # This machine has no screen, and the first sign of a slot says so.
+            first = next((line for line in alive.splitlines() if f'alive: step {step}-' in line), '')
+            if step > 1 and not first.endswith('; no screen: Game Mode was not tried'):
+                wrong.append(f'the first sign of life in step {step} does not say that there is no screen')
     return wrong
 
 

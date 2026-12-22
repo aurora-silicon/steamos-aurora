@@ -24,9 +24,13 @@
 # The kit is told that the machine has the memory of a 24 GB Mac, or it would
 # leave the update out. What the two slots really take shows in memory.log.
 #
-# usage: kit-boot [--failed-check] KIT_DIR WORK CACHE [DRIVE]
+# usage: kit-boot [--failed-check|--no-screen] KIT_DIR WORK CACHE [DRIVE]
 #   --failed-check  one check fails in step 2: the test must go on, and say so
 #                   at its end
+#   --no-screen     only the picture the firmware left, as on a Mac mini alone:
+#                   the kit leaves Game Mode out and says so. Without this, the
+#                   machine needs a screen, and Game Mode, which has no GPU
+#                   here, ends and starts again for as long as the system runs
 #   KIT_DIR  kit/build-kit's output
 #   WORK     new directory: console.log, memory.log and the report
 #   CACHE    Valve's files, for tools/valve-mirror
@@ -41,9 +45,12 @@ set -euo pipefail
 trap 'echo "kit-boot failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
-failed_check=
-if [[ ${1:-} == --failed-check ]]; then failed_check=1; shift; fi
-(( $# == 3 || $# == 4 )) || { echo "usage: kit-boot [--failed-check] KIT_DIR WORK CACHE [DRIVE]" >&2; exit 2; }
+failed_check='' no_screen=''
+case ${1:-} in
+  --failed-check) failed_check=1; shift ;;
+  --no-screen) no_screen=1; shift ;;
+esac
+(( $# == 3 || $# == 4 )) || { echo "usage: kit-boot [--failed-check|--no-screen] KIT_DIR WORK CACHE [DRIVE]" >&2; exit 2; }
 kit=$(realpath "$1") work=$(realpath -m "$2") cache=$(realpath -m "$3") serial=${4:-} drive=
 [[ $(uname -m) == aarch64 && $(id -u) == 0 ]] || { echo "kit-boot: needs root on arm64" >&2; exit 2; }
 [[ ! -e $work ]] || { echo "$work exists" >&2; exit 2; }
@@ -111,6 +118,11 @@ sed 's/^MemTotal:.*/MemTotal:       24200000 kB/' /proc/meminfo > "$root_only/me
 for name in loop{0..15} zram{0..3}; do ln -s "../devices/virtual/block/$name" "$root_only/sys/block/$name"; done
 if [[ -n $drive ]]; then ln -s "..$(realpath "/sys/block/$drive" | sed 's|^/sys||')" "$root_only/sys/block/$drive"; fi
 printf 'aurora,test\0' > "$root_only/sys/firmware/devicetree/base/compatible"
+printf 'desktop\0' > "$root_only/sys/firmware/devicetree/base/chassis-type"
+if [[ -n $no_screen ]]; then
+  mkdir -p "$root_only/sys/class/drm/card0-Unknown-1"
+  echo connected > "$root_only/sys/class/drm/card0-Unknown-1/status"
+fi
 # A login on /dev/console, which systemd starts only in a container.
 mkdir -p "$files/run/systemd/system"
 ln -s /dev/null "$files/run/systemd/system/console-getty.service"
@@ -224,17 +236,19 @@ sleep 1
 tail -c 6000 "$log" | tr -d '\r'
 ls -l "$work/report"
 # Every step, each passed: a run that ended early may have failed nothing.
-second=PASS result=PASS
+checked=PASS result=PASS
+[[ -z $no_screen ]] || checked='PASS, not tried: Game Mode (no screen)' result=$checked
+second=$checked
 [[ -z $failed_check ]] || second='FAIL: kit-boot-fails.service failed (failed-units.txt)' result='FAIL (2. A: checks)'
 cat > "$work/expected.txt" <<STEPS
 1. firstboot: install        PASS
 2. A: checks                 $second
 3. A: update                 PASS
-4. B: checks-and-back        PASS
-5. A: checks-and-cut         PASS
+4. B: checks-and-back        $checked
+5. A: checks-and-cut         $checked
 6. A: cut-before-starts      PASS
 7. A: update                 PASS
-8. B: checks-after-cuts      PASS
+8. B: checks-after-cuts      $checked
 RESULT: $result
 STEPS
 tr -d '\r' < "$log" | sed -n '/^1\. firstboot: /,/^RESULT: /p' > "$work/steps.txt"
@@ -246,4 +260,16 @@ last=$(find "$work/report" -name '*-8-summary.tar.gz')
 [[ -n $last ]] || { echo "kit-boot: FAIL: the last report did not arrive" >&2; exit 1; }
 tar -xOf "$last" ./8-checks-after-cuts/next-start.txt | grep '^the disk starts A,' \
   || { echo "kit-boot: FAIL: the last report does not say what the disk starts" >&2; exit 1; }
-echo "kit-boot: the kit ran all of its steps"
+# Without a screen the first sign of life in step 2 says so, the summary too, and
+# no session has started. With one, it has, and it was no reason to stop.
+words='no screen: Game Mode was not tried'
+tar -xOf "$last" ./2-checks/journal.txt > "$work/journal-2.txt"
+sessions=$(grep -c 'Started Session .* of User steamos' "$work/journal-2.txt" || :)
+if [[ -n $no_screen ]]; then
+  { tar -xOf "$last" ./summary.txt | grep -qx "$words" && grep -m 1 'alive: step 2-' "$work/report/alive.txt" | grep -q "; $words\$" \
+    && ! grep -q 'sddm\[' "$work/journal-2.txt"; } || { echo "kit-boot: FAIL: it does not say that there is no screen, or Game Mode started" >&2; exit 1; }
+else
+  { grep -q 'sddm\[' "$work/journal-2.txt" && ! tar -xOf "$last" ./summary.txt | grep -q "$words"; } \
+    || { echo "kit-boot: FAIL: Game Mode did not start on a machine with a screen" >&2; exit 1; }
+fi
+echo "kit-boot: the kit ran all of its steps ($sessions sessions in step 2)"

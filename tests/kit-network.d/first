@@ -16,6 +16,7 @@ for name in watchdog watchdog0; do [[ ${watchdog##*/} == "$name" ]] || ln -sf "$
 mount -t tmpfs tmpfs /sys/firmware
 mkdir -p /sys/firmware/devicetree/base/chosen
 printf 'aurora,test\0' > /sys/firmware/devicetree/base/compatible
+printf 'desktop\0' > /sys/firmware/devicetree/base/chassis-type
 umount -l /dev /proc
 export -n PATH PWD OLDPWD SHLVL
 exec /init

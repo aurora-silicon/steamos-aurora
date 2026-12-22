@@ -11,13 +11,16 @@ report=/report
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
 
 # How long the summary stays. Nothing else here takes nearly as long as 15
-# minutes: after that, the watchdog is no longer fed.
+# minutes: after that, the watchdog is no longer fed. Only the feeder has it open
+# (kit/init says why).
 wait=$(( $(argument wait) + 0 ))
 (( wait )) || wait=600
-exec {watchdog}> /dev/watchdog
-( while (( SECONDS < wait + 900 )) && echo >&"$watchdog"; do sleep 5; done ) &
+watchdog=1
+exec 9> /dev/watchdog || watchdog=
+( while (( SECONDS < wait + 900 )) && echo >&9; do sleep 5 9>&-; done ) &
 feeder=$!
-release() { kill "$feeder"; wait "$feeder" 2> /dev/null; exec {watchdog}>&-; }
+exec 9>&-
+release() { kill "$feeder"; wait "$feeder" 2> /dev/null; }
 
 # What the last system left mounted, its kernel arguments first.
 while mountpoint -q /proc/cmdline; do umount /proc/cmdline; done
@@ -54,7 +57,7 @@ to_drive() {
 }
 
 finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
-  local result=$1 failed='' outcome number=0 line out end saved=''
+  local result=$1 failed='' skipped outcome number=0 line out end saved=''
   dmesg > "$report/dmesg.txt"
   tail -n +1 /sys/block/zram*/mm_stat > "$report/ram-disk.txt" 2> /dev/null
   {
@@ -63,6 +66,8 @@ finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
     echo "Test disk: $(< /kit/disk), $(( $(< /kit/memory) / 1024 ** 3 )) GiB of RAM"
     grep -hE 'steamos-partsets: (try |gave up)' "$report"/*/partsets.txt > "$report/lost-reloads.txt" 2> /dev/null \
       && echo "udev lost a reload; tries that failed: $(grep -c 'partsets: try ' "$report/lost-reloads.txt") (lost-reloads.txt)"
+    # kit/screen's words, once for all the starts it was so in.
+    grep -hx 'no screen: .*' "$report"/*/screen.txt 2> /dev/null | sort -u
     for line in "${plan[@]}"; do
       number=$(( number + 1 ))
       out=$report/$number-${line#* }/result
@@ -74,7 +79,9 @@ finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
     if [[ $result == STOPPED* ]]; then result+="${failed:+ (failed before: ${failed#, })}"
     elif [[ -n $failed || $result != PASS ]]; then result="FAIL (${failed#, })"; fi
     [[ $result != PASS ]] || (( starts == ${#plan[@]} )) || result='PASS, without the update and slot B'
-    [[ $result != PASS* ]] || ! grep -q 'not tried' "$report"/*/result || result+=', but not everything was tried (above)'
+    # What the steps could not try, each thing once.
+    skipped=$(sed -n 's/^PASS, not tried: //p' "$report"/*/result | tr ';' '\n' | sort -u | paste -sd ';')
+    [[ $result != PASS* || -z $skipped ]] || result+=", not tried: ${skipped//;/, }"
     echo "RESULT: $result"
   } > "$report/summary.txt"
   # As kit/lib does, for what a start left that did not get to its end.
@@ -99,6 +106,9 @@ finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
   echo b > /proc/sysrq-trigger
   sleep infinity
 }
+
+# It restarts the Mac within a minute then.
+[[ -n $watchdog ]] || finish "STOPPED: the watchdog could not be opened"
 
 # The start that ended: its task leaves a result, or it did not get to one.
 if (( step > 0 )); then
