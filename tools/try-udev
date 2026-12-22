@@ -1,10 +1,15 @@
 #!/usr/bin/python3
-"""Repeat a slot's start up to its partition set names, and show udev's view when one is missing.
+"""Repeat a slot's start up to its partition set names, with the steamos-partsets
+from tools/try-udev.d, and count the starts in which udev made a name missing.
 
-usage: try-udev BUNDLE WORK    as test-encrypted-install, whose code this runs
+usage: try-udev BUNDLE WORK old|new COUNT [forced]
+    BUNDLE and WORK as for test-encrypted-install, whose code this runs
 """
 import glob
+import signal
 import sys
+which, plain, forced = sys.argv[3], int(sys.argv[4]), sys.argv[5:] == ['forced']
+del sys.argv[3:]
 from pathlib import Path
 source = (Path(__file__).resolve().parent / 'test-encrypted-install').read_text()
 definitions, rest = source.split("\nwork.mkdir(parents=True, exist_ok=True)\n")
@@ -33,120 +38,132 @@ rootfs = Path(device('rootfs-A')).resolve()
 number = output('lsblk', '-dno', 'MAJ:MIN', rootfs).strip()
 nodes = {name: device(name) for name in ('var-A', 'var-B', 'home')}
 uuids = {name: part_uuid(name) for name in nodes}
-debug_log = work / 'udevd.log'
-
-
-def debug_udevd(self):
-    self.udevd = subprocess.Popen(self.command('/usr/lib/systemd/systemd-udevd', '--debug'),
-                                  stdout=debug_log.open('w'), stderr=subprocess.STDOUT)
-    for _ in range(100):
-        if (self.run_directory / 'udev/control').exists():
-            break
-        time.sleep(0.05)
-    self('udevadm', 'trigger', '--type=subsystems', '--action=add')
-    self('udevadm', 'trigger', '--type=devices', '--action=add')
-    self('udevadm', 'settle', '--timeout=60')
+udevd_log = work / 'udevd.log'
+extra = Path(__file__).resolve().parent / 'try-udev.d'
+script = '/usr/lib/steamos-aurora/initrd/steamos-partsets'
+run('install', '-m', '755', extra / which, f'{initramfs}{script}')
+run('gcc', '-Wall', '-O2', '-shared', '-fPIC', '-o', initramfs / 'lose-reload.so', extra / 'lose-reload.c')
+# An udevadm that does nothing for the first reloads and triggers.
+(initramfs / 'skip').mkdir()
+(initramfs / 'skip/udevadm').write_text("""#!/bin/bash
+if [[ $1 == control || $1 == trigger ]]; then
+  read -r count < /skip/count
+  if (( count > 0 )); then echo $(( count - 1 )) > /skip/count; exit 0; fi
+fi
+exec /usr/bin/udevadm "$@"
+""")
+(initramfs / 'skip/udevadm').chmod(0o755)
+DROPPED = 'Invalid sender uid'
 
 
 def mains():
     return int(output('bash', '-c', 'pgrep -xc systemd-udevd || :'))
 
 
-class OwnNetwork(System):
-    """No other udevd hears this one's events, and this one hears no other's."""
-
-    def command(self, *command):
-        return ['nsenter', '--net=/run/netns/try', *super().command(*command)]
-
-
-def udevds():
-    return output('bash', '-c', 'for p in $(pgrep -f "systemd-udevd|udev-worker"); do echo "$p $(ps -o ppid=,lstart=,args= -p $p) root=$(readlink /proc/$p/root)"; done')
-
-
-shown = 0
+def made(name, directory):
+    """Whether udev made this name: the link, and udev's own record of it."""
+    link = links / name
+    if not link.is_symlink() or not link.exists():
+        return False
+    status = link.resolve().stat()
+    data = directory / f'udev/data/b{os.major(status.st_rdev)}:{os.minor(status.st_rdev)}'
+    return f'S:disk/by-partsets/{name}\n' in data.read_text()
 
 
-def start(number_, prepare, debug, system):
-    """One start: how many udevds ran, and whether self/rootfs is there."""
-    global shown
+def start(lose, skip, stop):
+    """One start: the missing names, the messages udevd dropped, the script's result, and how many udevds ran."""
     directory = new_run()
-    initrd = system(initramfs, directory, cmdline)
-    (debug_udevd if debug else System.start_udevd)(initrd)
-    events = (work / 'events').open('w+')
-    monitor = subprocess.Popen(['udevadm', 'monitor', '--kernel', '--udev', '--subsystem-match=block'], stdout=events)
-    time.sleep(0.1)
-    initrd('/usr/lib/steamos-aurora/initrd/steamos-partsets')
-    good = (links / 'self/rootfs').resolve() == rootfs
+    initrd = System(initramfs, directory, cmdline)
+    preload = 'export LD_PRELOAD=/lose-reload.so; ' if lose else ''
+    with udevd_log.open('w') as log:
+        udevd = subprocess.Popen(initrd.command('/bin/bash', '-c', preload + 'export SYSTEMD_LOG_TARGET=console; '
+                                                'exec /usr/lib/systemd/systemd-udevd'), stdout=log, stderr=log)
+    while not (directory / 'udev/control').exists():
+        time.sleep(0.01)
+    initrd('udevadm', 'trigger', '--type=subsystems', '--action=add')
+    initrd('udevadm', 'trigger', '--type=devices', '--action=add')
+    initrd('udevadm', 'settle', '--timeout=60')
+    before = udevd_log.read_text().count(DROPPED)
+    (initramfs / 'skip/count').write_text(f'{skip}\n')
+    if stop:
+        udevd.send_signal(signal.SIGSTOP)
+    begin = time.time()
+    result = initrd('/bin/bash', '-c', preload + ('export PATH=/skip:$PATH; ' if skip else '') + 'exec ' + script,
+                    capture_output=True, check=False)
+    seconds = time.time() - begin
+    if stop:
+        udevd.send_signal(signal.SIGCONT)
     daemons = mains()
-    if not good:
-        # First what is there, without waking udev.
-        print(f'\n===== start {number_}: no self/rootfs', flush=True)
-        print(f'by-partuuid: {sorted(p.name for p in Path("/dev/disk/by-partuuid").iterdir())}')
+    names = [name for line in (directory / 'udev/rules.d').glob('*.rules')
+             for name in re.findall(r'disk/by-partsets/([^"]+)', line.read_text())]
+    assert len(names) > 10, names
+    missing = [name for name in names if not made(name, directory)]
+    log = udevd_log.read_text()
+    dropped = log.count(DROPPED) - before
+    if missing and not dropped and not skip and not stop:
+        print(f'\n===== {len(missing)} of {len(names)} names missing, no dropped message: {missing}\n{log}\n{result.stderr}')
         for node in [loop, *sorted(glob.glob(f'{loop}p*'))]:
             print(initrd('udevadm', 'info', '--query=all', f'--name={node}', capture_output=True, check=False).stdout)
-        for wait in (0, 1, 5):
-            time.sleep(wait)
-            print(f'after {wait} s more: {sorted(str(p.relative_to(links)) for p in links.rglob("*") if p.is_symlink())}')
-        print(udevds())
-        for file in sorted((directory / 'udev/data').glob('b*')):
-            print(file.name, file.read_text().replace('\n', ' '))
-        print(output('bash', '-c', 'ls -la --time-style=full-iso "$1"; wc -l "$1"/*', '_', directory / 'udev/rules.d'))
-        monitor.terminate(); monitor.wait()
-        events.seek(0)
-        print(events.read())
-        if debug:
-            if not shown:
-                print(output('bash', '-c', 'wc -l "$1"; grep -avE "(sound|input|tty|vtcon|platform|pci)" "$1" | head -n 6000', '_', debug_log))
-            shown += 1
-        print(initrd('udevadm', 'test', '--action=change', f'/sys/class/block/{rootfs.name}', capture_output=True, check=False).stdout[-6000:])
-    else:
-        monitor.terminate(); monitor.wait()
-    if prepare:
-        for name, node in nodes.items():
-            run('cryptsetup', 'open', '--key-file=-', '--key-slot=0', node, f'luks-{uuids[name]}', input=recovery)
-        run('mount', links / 'self/rootfs', work / 'top') if good else None
-        run('umount', work / 'top') if good else None
+        print(output('bash', '-c', 'ls -la --time-style=full-iso "$1"', '_', directory / 'udev/rules.d'), flush=True)
+    udevd.terminate()
+    udevd.wait()
     initrd.stop_udevd()
     initrd.close()
-    if prepare:
-        run('cryptsetup', 'luksKillSlot', '--batch-mode', '--key-file=-', nodes['home'], '1', input=recovery)
-        (work / 'new').write_text(SECOND)
-        run('cryptsetup', 'luksAddKey', '--batch-mode', '--key-file=-', '--key-slot=1', nodes['home'], work / 'new', input=recovery)
-    return daemons, good
+    return missing, len(names), dropped, result, daemons, seconds
 
 
-(work / 'top').mkdir()
-run('ip', 'netns', 'add', 'try')
-bad = 0
-results = []
+results, wrong = [], []
 
 
-def repeat(title, count, limit=230, prepare=False, debug=False, system=System):
-    global bad
-    step(title)
-    print(udevds(), flush=True)
-    begin, tried, missing, others = time.time(), 0, 0, 0
-    while tried < count and missing < 3 and time.time() - begin < limit:
-        tried += 1
-        daemons, good = start(tried, prepare, debug, system)
-        missing += not good
+def repeat(title, count, lose=False, skip=0, stop=False, limit=600):
+    step(f'{which}: {title}')
+    begin, n, misses, seen = time.time(), 0, 0, []
+    all_missing = with_line = line_only = others = again = failed = 0
+    longest, examples = 0, []
+    while n < count and time.time() - begin < limit:
+        n += 1
+        missing, names, dropped, result, daemons, seconds = start(lose, skip, stop)
+        misses += bool(missing)
+        all_missing += len(missing) == names
+        with_line += bool(missing) and dropped > 0
+        line_only += not missing and dropped > 0
         others += daemons > 1
-    bad += missing
-    results.append(f'{title}: {missing} of {tried} starts without self/rootfs, {others} with a second udevd, '
-                   f'{(time.time() - begin) / tried:.1f} s each')
+        again += 'try 1:' in result.stderr
+        failed += result.returncode != 0
+        longest = max(longest, seconds)
+        if (missing or dropped or result.stderr) and len(examples) < 2:
+            examples.append(f'start {n}: {len(missing)} of {names} names missing, exit status {result.returncode}, {seconds:.1f} s\n'
+                            f'  udevd: {[line for line in udevd_log.read_text().splitlines() if DROPPED in line][-1:]}\n'
+                            f'  steamos-partsets: {result.stderr.strip()}')
+    print('\n'.join(examples))
+    results.append(f'{which}: {title}: {n} starts, {misses} with a name missing ({all_missing} with all of them); '
+                   f'udevd dropped a message in {with_line} of these and in {line_only} others; '
+                   f'{again} tried again, {failed} failed; {others} with a second udevd; longest {longest:.1f} s')
     print(results[-1], flush=True)
+    if longest > 25:
+        wrong.append(f'{title}: {longest:.1f} s')
+    return n, misses, again, failed
 
 
-repeat('as the test does it', 200)
-repeat('as the test does it, with udev logging', 200, debug=True)
-repeat('with the containers opened and a new key in between', 30, prepare=True)
-units = ['systemd-udevd-control.socket', 'systemd-udevd-kernel.socket', 'systemd-udevd.service']
-run('systemctl', 'mask', '--runtime', '--now', *units)
-repeat("with the runner's udev masked", 200)
-repeat("with the runner's udev masked, with udev logging", 200, debug=True)
-repeat('in its own network namespace', 200, system=OwnNetwork)
+n, misses, again, failed = repeat('as it is', plain)
+if which == 'new' and (misses or failed):
+    wrong.append('a normal start')
+if forced:
+    n, misses, again, failed = repeat('every message to udevd dropped', 20, lose=True)
+    if (misses, failed) != ((n, 0) if which == 'old' else (0, 0)):
+        wrong.append('every message dropped')
+    n, misses, again, failed = repeat('the first reload and trigger do nothing', 20, skip=2)
+    if (misses, again, failed) != ((n, 0, 0) if which == 'old' else (0, n, 0)):
+        wrong.append('the first does nothing')
+    n, misses, again, failed = repeat('no reload and trigger does anything', 3, skip=1000)
+    if (misses, failed) != ((n, 0) if which == 'old' else (n, n)):
+        wrong.append('none does anything')
+    if which == 'new':
+        n, misses, again, failed = repeat('udevd does not answer', 2, stop=True)
+        if failed != n:
+            wrong.append('udevd does not answer')
 step('Results')
 print('\n'.join(results))
 new_run()
 drop_disk()
-raise SystemExit(bad > 0)
+raise SystemExit(f'not as expected: {wrong}' if wrong else 0)

@@ -18,6 +18,11 @@ env:
 jobs:
   # Why a start once had no partition set names; goes again once that is known.
   udev:
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [old, new]
+        part: ['500 forced', '500']
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -36,7 +41,7 @@ jobs:
       - name: Repeat a start up to the partition set names
         run: |
           sudo apt-get install -y -qq kbd squashfs-tools dosfstools cryptsetup-bin > /dev/null
-          sudo tools/try-udev "$WORK/image/bundle" "$WORK/test"
+          sudo tools/try-udev "$WORK/image/bundle" "$WORK/test" ${{ matrix.script }} ${{ matrix.part }}
   install:
     # Not again before the cause is known.
     if: false

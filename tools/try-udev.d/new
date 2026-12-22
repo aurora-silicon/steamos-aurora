@@ -1,0 +1,51 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Name SteamOS's partitions by partition set (/dev/disk/by-partsets/self/rootfs
+# and so on) from the SteamOS/partsets files on the efi partition the kernel
+# command line names, as SteamOS's own partsets initramfs hook does. The rules
+# stay in /run, so the booted system keeps the same names.
+set -euo pipefail
+efi=
+for word in $(< /proc/cmdline); do
+  [[ $word == steamos.efi=PARTUUID=* ]] && efi=${word#steamos.efi=PARTUUID=}
+done
+[[ $efi =~ ^[0-9a-f-]{36}$ ]] || { echo "steamos-partsets: no steamos.efi=PARTUUID= on the command line" >&2; exit 1; }
+device=/dev/disk/by-partuuid/$efi
+udevadm wait --timeout=60 "$device"
+mkdir -p /run/steamos-efi /run/udev/rules.d
+mount -t vfat -o ro "$device" /run/steamos-efi
+trap 'umount /run/steamos-efi' EXIT
+names=()
+for partset in /run/steamos-efi/SteamOS/partsets/*; do
+  name=${partset##*/}
+  # The other slot's partitions stay out of file managers, as in SteamOS.
+  ignore=0
+  [[ $name == other ]] && ignore=1
+  while read -r link partuuid; do
+    printf 'ENV{ID_PART_ENTRY_SCHEME}=="gpt", ENV{ID_PART_ENTRY_UUID}=="%s", SYMLINK+="disk/by-partsets/%s/%s", ENV{UDISKS_IGNORE}="%s"\n' \
+      "$partuuid" "$name" "$link" "$ignore"
+    names+=("$name/$link $partuuid")
+  done < "$partset" > "/run/udev/rules.d/90-steamos-partsets-$name.rules"
+done
+# A reload can get lost: udevd drops a message that arrives just before it asks
+# for its sender's credentials, and udevadm reports no error. A trigger then
+# still runs the old rules, because udevd looks for changed ones by itself only
+# every 3 seconds. So repeat both until every partition has its names. Nothing
+# here waits without a limit: six tries take at most 24 seconds, and systemd
+# gives up on the root device after 90.
+for try in {1..6}; do
+  udevadm control --reload --timeout=2 || :
+  udevadm trigger --subsystem-match=block || :
+  links=()
+  for name in "${names[@]}"; do
+    read -r link partuuid <<< "$name"
+    # The other slot may lack a partition; this one needs all of its own.
+    [[ $link != self/* && ! -e /dev/disk/by-partuuid/$partuuid ]] || links+=("/dev/disk/by-partsets/$link")
+  done
+  ! udevadm wait --timeout=2 "${links[@]}" || exit 0
+  missing=()
+  for link in "${links[@]}"; do [[ -e $link ]] || missing+=("$link"); done
+  echo "steamos-partsets: try $try: udev has not made ${missing[*]:-every name}" >&2
+done
+echo "steamos-partsets: gave up: SteamOS cannot start without these names" >&2
+exit 1
