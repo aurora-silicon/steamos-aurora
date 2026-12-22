@@ -1,0 +1,62 @@
+#!/usr/bin/python3 -I
+# dev: a full layer from another run's, with this commit's layer/files.
+# usage: full-layer split FULL STANDIN STAGE_USR | full-layer compare FULL RESULT CHANGED
+import filecmp, json, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+repo = Path(__file__).resolve().parents[2]
+generated = {'usr/lib/steamos-aurora/layer-key.pub', 'usr/lib/extension-release.d/extension-release.steamos-aurora'}
+
+
+def unpack(layer):
+    manifest = json.loads((layer / 'layer.json').read_text())
+    archive = layer / manifest['archive']
+    digest = subprocess.run(['sha256sum', archive], check=True, capture_output=True, text=True).stdout.split()[0]
+    assert digest == manifest['sha256'], f'{archive} is not what its layer.json says'
+    subprocess.run(['openssl', 'pkeyutl', '-verify', '-pubin', '-inkey', layer / 'layer-key.pub', '-rawin',
+                    '-in', layer / 'layer.json', '-sigfile', layer / 'layer.json.sig'], check=True)
+    tree = Path(tempfile.mkdtemp(dir='/work'))
+    subprocess.run(['tar', '-I', 'zstd', '-xf', archive, '-C', tree], check=True)
+    return manifest, tree
+
+
+def files(tree):
+    return {str(p.relative_to(tree)) for p in tree.rglob('*') if p.is_symlink() or not p.is_dir()}
+
+
+def same(a, b):
+    if a.is_symlink() or b.is_symlink():
+        return a.is_symlink() and b.is_symlink() and os.readlink(a) == os.readlink(b)
+    return a.stat().st_mode == b.stat().st_mode and filecmp.cmp(a, b, shallow=False)
+
+
+def built(manifest):
+    return {key: manifest[key] for key in ('kernel', 'steamos_build_id', 'packages', 'sources', 'patches')}
+
+
+mode, full, other, last = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+manifest, old = unpack(full)
+other_manifest, new = unpack(other)
+assert built(manifest) == built(other_manifest), 'the two layers are from other packages, sources or patches'
+ours = {str(p.relative_to(repo / 'layer/files')) for p in (repo / 'layer/files').rglob('*') if p.is_symlink() or not p.is_dir()}
+if mode == 'split':
+    missing = files(new) - files(old) - ours
+    assert not missing, f'the full layer lacks {sorted(missing)}'
+    count = size = 0
+    for name in sorted(files(old) - ours - generated):
+        if os.path.lexists(new / name) and same(old / name, new / name):
+            continue
+        target = last / name.removeprefix('usr/')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old / name, target, follow_symlinks=False)
+        count += 1
+        size += 0 if target.is_symlink() else target.stat().st_size
+    print(f'{count} compiled files, {size >> 20} MiB, from {manifest["version"]}')
+else:
+    names = files(old) | files(new)
+    differ = {n for n in names if not (os.path.lexists(old / n) and os.path.lexists(new / n) and same(old / n, new / n))}
+    changed = {line.removeprefix('layer/files/') for line in last.read_text().split()}
+    print(f'{len(names)} files; these differ from {manifest["version"]}:', *sorted(differ), sep='\n  ')
+    assert differ == changed | generated, f'not what this commit changes: {sorted(differ ^ (changed | generated))}'
+shutil.rmtree(old)
+shutil.rmtree(new)

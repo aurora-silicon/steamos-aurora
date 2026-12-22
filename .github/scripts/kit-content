@@ -1,0 +1,47 @@
+#!/bin/bash
+# dev: what is in a kit, read from the kit itself. usage: kit-content KIT PINS
+set -euo pipefail
+trap 'echo "kit-content failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+kit=$(realpath "$1"); pins=$(realpath "$2"); repo=$PWD
+( cd "$kit" && sha256sum --strict -c --quiet SHA256SUMS )
+look=$(mktemp -d -p /work); cd "$look"
+zstd -dcf "$kit/initramfs.img" | bsdtar -xf -
+[[ ! -e kit/other-kernel ]]
+grep -q 'snd_soc_macaudio' "$kit/cmdline"
+if grep -q 'kit.audio' "$kit/cmdline"; then echo 'a kit with --audio'; exit 1; fi
+for file in "$repo"/kit/*; do
+  name=${file##*/}
+  case $name in build-kit|cmdline|init|load|receive-report|README.md) continue ;; esac
+  diff -r "$file" "kit/$name"
+done
+echo "the kit's own files are this commit's: $(cat kit/version)"
+debugfs -R 'dump /steamos/layer/layer.json layer.json' kit/bundle/boot.img 2> /dev/null
+archive=$(jq -r .archive layer.json)
+debugfs -R "dump /steamos/layer/$archive layer.tar.zst" kit/bundle/boot.img 2> /dev/null
+[[ $(sha256sum < layer.tar.zst) == "$(jq -r .sha256 layer.json)  -" ]]
+mkdir layer && tar -I zstd -xf layer.tar.zst -C layer
+source "$pins"
+while IFS='=' read -r name value; do
+  [[ $(jq -r ".sources.$name" layer.json) == "$value" ]] || { echo "$name is not $value"; exit 1; }
+done < <(grep -E '^[A-Z0-9_]+=' "$pins")
+echo "layer $(jq -r .version layer.json), $(( $(stat -c %s layer.tar.zst) >> 20 )) MiB, $(du -sm layer | cut -f1) MiB unpacked: all $(grep -cE '^[A-Z0-9_]+=' "$pins") pins are #1's"
+kernel=$(jq -r .kernel layer.json)
+cmp "layer/usr/lib/modules/$kernel/vmlinuz" "$kit/vmlinuz"
+echo "kernel: $(grep -aoE -m1 'Linux version 7[^(]*' "$kit/vmlinuz" | head -1), $(jq -r '.packages["linux-aurora"]' layer.json)"
+for driver in usr/lib/libvulkan_aurora.so usr/share/guestos/fex-mesa/usr/lib/libvulkan_aurora.so usr/share/guestos/fex-mesa/usr/lib32/libvulkan_aurora.so; do
+  grep -qaF "(git-${MESA_COMMIT:0:10})" "layer/$driver"
+  echo "Mesa: $driver has git-${MESA_COMMIT:0:10}"
+done
+for program in FEX FEXServer; do
+  grep -qaF "$FEX_DESCRIBE" "layer/usr/share/steam/compatibilitytools.d/fex-aurora/usr/bin/$program"
+  echo "FEX: $program has $FEX_DESCRIBE"
+done
+[[ -x layer/usr/bin/gamescope ]] && echo "gamescope: $(stat -c %s layer/usr/bin/gamescope) bytes, from ${GAMESCOPE_COMMIT:0:9}"
+[[ -f layer/usr/lib/systemd/system/aurora-peripherals.service.d/50-steamos-aurora.conf ]] && echo "the /esp fix is in it"
+cmp "$repo/layer/files/usr/lib/steamos-aurora/steam" layer/usr/lib/steamos-aurora/steam && grep -q STEAM_COMPAT_DATA_PATH layer/usr/lib/steamos-aurora/steam && echo "the launcher's FEX fix is in it"
+rule=usr/share/wireplumber/wireplumber.conf.d/60-steamos-aurora-speakers-off.conf
+cmp "$repo/layer/files/$rule" "layer/$rule" && grep -q 'alsa\.id' "layer/$rule" && echo "the layer hides the speakers in every profile"
+grep -qx 'layer=/var/boot/steamos-aurora/layer' layer/usr/lib/rauc/post-install.sh && echo "each slot keeps its own layer"
+for unit in speakerguardd-v2 aurora-speaker-upgrade; do [[ $(readlink "kit/run/systemd/system/$unit.service") == /dev/null ]]; done && echo "both speaker units are masked"
+strings=$(LC_ALL=C grep -aoP '##aura_ver##\K[!-~]+' "$kit/aura.bin"); echo "aura: $strings"
+cd /; rm -rf -- "${look:?}"
