@@ -1,0 +1,88 @@
+#!/usr/bin/python3 -I
+"""The brightness keys, for kit/panel.
+
+usage: panel-keys press [shift] up|down   from a keyboard that is only software
+       panel-keys watch FILE              note them, and what the lights then do
+
+watch reads every keyboard but writes down only these keys and whether Shift was
+held: nothing else a person types is kept.
+"""
+import fcntl
+import glob
+import os
+import select
+import struct
+import sys
+import time
+
+EV_SYN, EV_KEY = 0, 1
+SHIFT = {42, 54}
+KEYS = {224: 'down', 225: 'up', 228: 'light-toggle', 229: 'light-down', 230: 'light-up'}
+EVENT = struct.Struct('llHHi')
+# linux/uinput.h
+UI_DEV_CREATE, UI_DEV_DESTROY, UI_DEV_SETUP = 0x5501, 0x5502, 0x405c5503
+UI_SET_EVBIT, UI_SET_KEYBIT = 0x40045564, 0x40045565
+
+
+def press(names):
+    codes = [next(iter(SHIFT)) if n == 'shift' else {v: k for k, v in KEYS.items()}[n] for n in names]
+    device = os.open('/dev/uinput', os.O_WRONLY)
+    fcntl.ioctl(device, UI_SET_EVBIT, EV_KEY)
+    # A whole keyboard's keys, or gamescope may not take it for one.
+    for code in [*range(1, 120), *KEYS]:
+        fcntl.ioctl(device, UI_SET_KEYBIT, code)
+    fcntl.ioctl(device, UI_DEV_SETUP, struct.pack('HHHH80sI', 3, 0, 0, 1, b'Aurora kit keyboard', 0))
+    fcntl.ioctl(device, UI_DEV_CREATE)
+    time.sleep(2)
+    for value, order in ((1, codes), (0, codes[::-1])):
+        for code in order:
+            os.write(device, EVENT.pack(0, 0, EV_KEY, code, value) + EVENT.pack(0, 0, EV_SYN, 0, 0))
+            time.sleep(0.05)
+    time.sleep(0.5)
+    fcntl.ioctl(device, UI_DEV_DESTROY)
+
+
+def watch(path):
+    keyboards, held, start = {}, set(), time.monotonic()
+    lights = {name: file for name, pattern in (('light', '/sys/class/leds/*kbd_backlight/brightness'), ('screen', '/sys/class/backlight/*/brightness'))
+              for file in sorted(glob.glob(pattern))[:1]}
+    levels = {}
+    with open(path, 'a', buffering=1) as notes:
+        def note(*words):
+            print(f'{time.monotonic() - start:.2f}', *words, file=notes)
+        while True:
+            for device in set(glob.glob('/dev/input/event*')) - set(keyboards.values()):
+                try:
+                    keyboards[os.open(device, os.O_RDONLY | os.O_NONBLOCK)] = device
+                except OSError:
+                    pass
+            ready, _, _ = select.select(list(keyboards), [], [], 0.1)
+            for device in ready:
+                try:
+                    data = os.read(device, EVENT.size * 64)
+                except OSError:  # a keyboard that went away
+                    os.close(device)
+                    del keyboards[device]
+                    continue
+                for *_, kind, code, value in EVENT.iter_unpack(data):
+                    if kind != EV_KEY:
+                        continue
+                    if code in SHIFT:
+                        (held.add if value else held.discard)(code)
+                    elif code in KEYS and value == 1:
+                        note('key', ('shift+' if held else '') + KEYS[code])
+            for name, file in lights.items():
+                with open(file) as f:
+                    level = f.read().strip()
+                if levels.setdefault(name, level) != level:
+                    note(name, levels[name], level)
+                    levels[name] = level
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 2 and sys.argv[1] == 'press':
+        press(sys.argv[2:])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'watch':
+        watch(sys.argv[2])
+    else:
+        sys.exit(__doc__)

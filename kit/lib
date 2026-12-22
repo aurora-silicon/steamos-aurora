@@ -43,6 +43,14 @@ closed_to_user() {
     'for node in /dev/snd/*C[0-9]*; do if [[ -r $node || -w $node ]]; then echo "$node"; fi; done')
 }
 
+# The report so far, to the computer that waits for it (kit/receive-report).
+send_report() { # NAME
+  local url
+  url=$(argument report)
+  [[ -n $url ]] || return 0
+  tar -C "$report" -cz . | curl -sSf --max-time 120 -T - "${url%/}/$1.tar.gz" || echo "kit: the report could not be sent"
+}
+
 finish_step() {
   "$kit/storage-guard" /sys /proc > "$out/storage-guard.txt" || fail "$(tail -n 1 "$out/storage-guard.txt")"
   journalctl -b --no-pager > "$out/journal.txt" 2>&1
@@ -54,12 +62,7 @@ finish_step() {
   else
     echo PASS > "$out/result"
   fi
-  # The report so far, to the computer that waits for it (kit/receive-report).
-  local url
-  url=$(argument report)
-  if [[ -n $url ]]; then
-    tar -C "$report" -cz . | curl -sSf --max-time 120 -T - "${url%/}/$(< "$kit/step")-$task.tar.gz" || echo "kit: the report could not be sent"
-  fi
+  send_report "$(< "$kit/step")-$task"
   sync
   systemctl --no-block reboot
 }

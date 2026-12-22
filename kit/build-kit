@@ -115,7 +115,7 @@ umount -l "$system"/{tmp,run,sys,proc,dev}
 
 kit=$work/files/kit
 mkdir -p "$kit/bundle"
-cp -r "$root"/kit/{start,test-disk,boot-disk,lay-out-disk,storage-guard,slot-checks,slot-update,slot-starts,slot-refused,slot-cut,after-firstboot,checks,partsets,ended-early,games,lib,failed-units,install.conf,fill-run,run,sound,sound-gate,speakers,audio} "$kit/"
+cp -r "$root"/kit/{start,test-disk,boot-disk,lay-out-disk,storage-guard,slot-checks,slot-update,slot-starts,slot-refused,slot-cut,after-firstboot,checks,partsets,ended-early,games,panel,panel-keys,lib,failed-units,install.conf,fill-run,run,sound,sound-gate,speakers,audio} "$kit/"
 cp "$root/tests/check-removal" "$kit/"
 cp "$root/releases/$(jq -r .steamos_release "$bundle/image.json")" "$kit/release"
 echo "$(git -C "$root" rev-parse --short=12 HEAD 2> /dev/null || echo unknown) with image $(jq -r .image_version "$bundle/image.json")" > "$kit/version"

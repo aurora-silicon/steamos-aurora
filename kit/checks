@@ -26,9 +26,29 @@ hardware() {
   session
   graphics
   sound ''
+  if [[ $task == checks ]]; then
+    # A size the panel does not take could stop the Mac: what there is, first.
+    send_report "$(< "$kit/step")-$task-before-sizes"
+    panel sizes
+    panel keys
+  fi
+}
+
+# A MacBook's screen and keyboard: kit/panel's results. A Mac without them only
+# gets a note.
+panel() {
+  local word rest
+  while read -r word rest; do
+    case $word in
+      ok) pass "$rest" ;;
+      FAIL) fail "$rest" ;;
+      *) echo "kit: $word $rest"; echo "$rest" >> panel-notes.txt ;;
+    esac
+  done < <(bash "$kit/panel" "$1" "$out/panel" "${@:2}" 2>> panel-errors.txt)
 }
 
 session() {
+  local line
   # Game Mode: gamescope on the screen and Steam's client in it.
   for _ in $(seq 180); do
     pgrep -x gamescope > /dev/null && pgrep -x steam > /dev/null && break
@@ -41,6 +61,7 @@ session() {
   as_user journalctl --user -b --no-pager > user-journal.txt 2>&1
   if as_user systemctl --user is-active --quiet gamescope-session.service; then pass "Game Mode runs"; else fail "Game Mode's gamescope-session is not running"; fi
   pgrep -x steam > /dev/null && pass "Steam runs" || fail "Steam is not running"
+  while read -r line; do fail "gamescope: ${line#*drm: }"; done < <(grep -F 'The driver refused' user-journal.txt)
   coredumpctl --no-pager --no-legend list > coredumps.txt 2>&1
   if grep -qE 'gamescope|steam|Xwayland|FEX' coredumps.txt; then fail "a program of Game Mode crashed (coredumps.txt)"; fi
   # What is on the screen, for the report.
@@ -136,11 +157,26 @@ case $task in
     hold=$(( $(argument hold) + 0 ))
     if [[ $task == checks ]] && (( hold )); then
       echo "kit: holding for $hold minutes, or until /run/kit-continue exists"
+      # On a MacBook at the smallest size, with a note of what the brightness
+      # keys do. With kit.sleep= it sleeps after two minutes, until someone
+      # wakes it.
+      panel save
+      bash "$kit/panel" watch "$out/panel" 2>> panel-errors.txt &
+      watcher=$!
+      if [[ -n $(argument sleep) ]]; then
+        sleep 120
+        send_report "$(< "$kit/step")-$task-before-sleep"
+        panel sleep "$(argument sleep)"
+      fi
       for (( i = 0; i < hold * 6; i++ )); do [[ -e /run/kit-continue ]] && break; sleep 10; done
+      kill "$watcher"
+      panel person
       bash /run/initramfs/kit/games > games.txt 2>&1 || fail "$(tail -n 1 games.txt)"
       [[ -e $kit/other-kernel ]] || sound -after-games
     fi
     failed_units
+    # The next start is with a size saved.
+    if [[ $task == checks && ! -e $kit/other-kernel ]]; then panel save; fi
     [[ $task != checks-and-cut ]] || cut_update ;;
   update)
     bash /run/initramfs/kit/slot-update "$out" "$(rauc_url)"
@@ -153,7 +189,7 @@ case $task in
       && touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/kit-updated /mnt/boot/steamos-aurora/layer/kit-updated \
       || fail "slot B's layer is not in its /var/boot"
     umount /mnt
-    [[ -e $kit/other-kernel ]] || sound ''
+    [[ -e $kit/other-kernel ]] || { sound ''; panel saved; }
     failed_units ;;
   checks-and-back)
     slot_checks

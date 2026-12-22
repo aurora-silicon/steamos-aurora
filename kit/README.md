@@ -73,6 +73,7 @@ These may follow the device tree:
 | `kit.stages=install` | end after the first checks in slot A |
 | `kit.stages=all` | update into slot B as well, whatever the memory |
 | `kit.hold=MINUTES` | after the first checks, leave Game Mode to a person for so long |
+| `kit.sleep=s2idle` or `deep` | with `kit.hold`: sleep once in this way, until someone wakes the Mac |
 | `kit.wait=SECONDS` | how long the summary stays on the screen (600) |
 
 No partition, boot entry or file on the Mac is needed, and none may be made for it.
@@ -108,6 +109,16 @@ It holds the Mac's serial numbers and network addresses, its Wi-Fi networks' nam
 `partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so only a `KITREPORT` drive keeps that report, or a photo its summary. Do not just start the kit again: the report is what shows why a link was missing.
 
 `refused/` in slot B's step has the updates that must stop before they change slot A: `no-layer` (Aurora has no layer for the build) and `no-count` (slot A's count of starts can't be written). `refused.txt` says what held; the files beside it have what was written to slot A's partitions, its starts and the timers, before and after. `cut/` in the last step has the update that was stopped in the middle of writing slot B. It is stopped by killing SteamOS's updater, not by a loss of power, so it does not show that the count of starts survives one.
+
+## A MacBook's screen and keyboard
+
+A MacBook's display controller scales other sizes to the panel, and gamescope offers them to Steam. The first checks in slot A choose each size as Steam does, look at what the kernel then shows, and go back to the panel's own ([panel](panel)). Each stays for 15 seconds: does the picture fill the panel? A size the panel does not show leaves the screen dark for only that long. Then a test window at the smallest size gets a frame limit of 60. The next start is with that size saved, and after it the panel's own is back.
+
+The keyboard's light is tried with a keyboard that is only software: Shift with the brightness keys must change the light and not the screen.
+
+With a person at the Mac, `kit.hold=MINUTES` waits after that at the smallest size and notes what the brightness keys do. It writes down no other key. `kit.sleep=s2idle` then also puts the Mac to sleep after two minutes. Everything of the kit stays in RAM, so it needs no disk for that. In `deep` sleep the Mac wakes through its own installed boot object, which the kit neither brings nor checks: if that does not know this way back, the Mac starts its own system and the kit is gone. Wake it with the power button; if it stays dark, hold the button until it is off. The watchdog stands still while a Mac sleeps, so it does not help there. The report is sent before the sizes and before the sleep.
+
+A MacBook's trackpad and light sensor need the Mac's own firmware, as Wi-Fi does (see above). Without it the keyboard works, but its light does not follow the room.
 
 ## Games
 
