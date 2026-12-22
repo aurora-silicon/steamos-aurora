@@ -48,7 +48,8 @@ def main():
     HOST.write_text(f'0 {host.fileno()} 0 {HIGH_SPEED}\n')
     for _ in range(300):
         name = drive(serial)
-        if name and int(Path(f'/sys/block/{name}/size').read_text()):
+        # The node comes last, once the disk can be used.
+        if name and Path(f'/dev/{name}').is_block_device():
             print(f'/dev/{name}')
             return
         time.sleep(0.1)
