@@ -13,7 +13,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
 - `tools/test-mac-settings`: check which computer name and time zone the first boot gives SteamOS.
 - `tools/test-macos-wifi`: check the Wi-Fi networks from macOS that the first boot gives iwd.
-- `tools/test-disk-encryption`: check the first boot's, the initramfs's and the password tool's key handling with real LUKS2 containers in files.
+- `tools/test-disk-encryption`: check the first boot's, the initramfs's and the password tool's key handling with real LUKS2 containers in files, and the console's keyboard tables in one (`tools/console-keys.c`).
 - `tools/test-boot-menu [GRUB_EMU]`: run a slot's GRUB configuration in GRUB's emulator: failed starts, the other slot, recovery.
 - `tools/test-reinstall`: run the first-boot installer over a finished install, plain and encrypted, with stand-ins for the disk and the network, and stop it at every step.
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.

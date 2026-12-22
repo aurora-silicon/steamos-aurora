@@ -167,10 +167,10 @@ menuentry "SteamOS (slot @OTHER_SLOT@)" --id other {
   fi
 }
 
-# aurora/recovery is there when the first-boot system asks before it changes
-# anything; an older one would install SteamOS again without a question.
+# aurora/steamos-installed is there when the first-boot system asks before it
+# changes anything; an older one would install SteamOS again without a question.
 menuentry "Recovery" --id recovery {
-  find_partition @ESP@ /aurora/recovery
+  find_partition @ESP@ /aurora/steamos-installed
   if [ -n "$found" ]; then
     set root="$found"
     chainloader "($found)/aurora/firstboot.efi"

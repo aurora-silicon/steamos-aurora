@@ -5,8 +5,10 @@
 # same step SteamOS runs at each boot), or else one chosen from a menu.
 #
 # usage: keyboard [ESP_MOUNT]
+# Leaves the layout's name in /run/steamos-aurora/keyboard/name.
 set -uo pipefail
 esp=${1:-}
+run=/run/steamos-aurora/keyboard
 models=/usr/share/systemd/kbd-model-map
 names=/usr/share/X11/xkb/rules/base.lst
 
@@ -20,8 +22,9 @@ rows() {
   awk '!/^#/ && NF {split($2, l, ","); split($4, v, ","); print $1, l[1], (v[1] == "" ? "-" : v[1])}' "$models" \
     | while read -r map layout variant; do [[ -n ${loadable[$map]:-} ]] && echo "$map $layout $variant"; done
 }
-apply() {
+apply() { # KEYMAP HOW NAME
   if loadkeys -q -C /dev/tty "$1"; then
+    mkdir -p "$run" && echo "$3" > "$run/name"
     echo "keyboard: $1 ($2)"
     exit 0
   fi
@@ -29,7 +32,10 @@ apply() {
 }
 
 if [[ -n $esp ]]; then
-  /usr/lib/steamos-aurora/keyboard-setup "$esp/omarchy/install.conf" /dev/tty /run/steamos-aurora/keyboard && exit 0
+  # macOS's name for it is the end of its ID: com.apple.keylayout.Belgian.
+  id=$(sed -n '/^keyboard=/{s///p;q}' "$esp/omarchy/install.conf")
+  id=${id##*.}
+  /usr/lib/steamos-aurora/keyboard-setup "$esp/omarchy/install.conf" /dev/tty "$run" && { echo "${id:-macOS}" > "$run/name"; exit 0; }
 fi
 
 # Every layout the console can load, by its XKB name: arrow keys and Enter
@@ -61,5 +67,6 @@ while :; do
   (( status == 255 )) && continue  # Esc: the menu again
   (( status == 0 )) || { echo "keyboard: FAIL the layout menu could not open on this console" >&2; exit 1; }
   clear > /dev/tty
-  apply "$map" "chosen on this Mac"
+  for (( i = 0; i < ${#items[@]}; i += 2 )); do [[ ${items[i]} != "$map" ]] || name=${items[i+1]% (*}; done
+  apply "$map" "chosen on this Mac" "$name"
 done
