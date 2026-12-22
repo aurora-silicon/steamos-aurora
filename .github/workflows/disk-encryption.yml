@@ -1,0 +1,72 @@
+name: Disk encryption
+# Installs SteamOS on a loop disk of the runner, unencrypted and encrypted.
+# SteamOS never leaves the runner: no artifact, cache or log holds any of it.
+on:
+  push:
+    branches: ['ci-dev/disk-encryption']
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: disk-encryption
+  cancel-in-progress: true
+env:
+  RELEASE: 0.4.5
+  WORK: /home/runner/steamos-aurora
+jobs:
+  install:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # The first-boot image and the layer in it: Aurora's part only.
+      - name: Reuse the first-boot image
+        id: bundle
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /home/runner/steamos-aurora/image/bundle
+          key: disk-encryption-bundle-v1-${{ hashFiles('layer/**', 'firstboot/**', 'image/**', 'lib/**', 'releases/*', 'tools/build-image', 'tools/assemble-layer') }}
+      - name: Build the builder container
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: mkdir -p "$WORK" && .github/scripts/builder builder
+      - name: Fetch SteamOS from Valve and check its signature
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
+            bash -c 'tools/fetch-steamos "$1" /work/steamos > /work/fetch.log 2>&1 || { tail -n 40 /work/fetch.log; exit 1; }; tail -n 1 /work/fetch.log' _ "$RELEASE"
+          sudo mkdir "$WORK/rootfs"
+          sudo mount -t btrfs -o ro,loop "$WORK/steamos/rootfs.img" "$WORK/rootfs"
+      # Without the compiled packages (Mesa, gamescope, FEX): nothing here draws.
+      - name: Assemble the layer and build the first-boot image
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder bash -euo pipefail -c '
+              openssl genpkey -algorithm ed25519 -out /tmp/key.pem
+              mkdir -p /work/cache /work/build/stage/{mesa,gamescope,alsa-lib,fex,mesa-x86}/usr
+              tools/assemble-layer /work/rootfs /work/build /work/cache /tmp/key.pem /work/layer
+              tools/build-image "$1" /work/layer /work/image > /work/image.log 2>&1 || { tail -n 80 /work/image.log; exit 1; }
+              tail -n 1 /work/image.log' _ "$RELEASE"
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/image/bundle"
+          sudo umount "$WORK/rootfs"
+          sudo rm -rf "$WORK/steamos" "$WORK/cache" "$WORK/build"
+      - name: Keep the first-boot image for the next push
+        if: steps.bundle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /home/runner/steamos-aurora/image/bundle
+          key: disk-encryption-bundle-v1-${{ hashFiles('layer/**', 'firstboot/**', 'image/**', 'lib/**', 'releases/*', 'tools/build-image', 'tools/assemble-layer') }}
+      - name: Install, unlock, update and roll back
+        run: |
+          sudo apt-get install -y -qq kbd squashfs-tools dosfstools cryptsetup-bin > /dev/null
+          df -h "$WORK"; uname -r
+          sudo tools/test-encrypted-install "$WORK/image/bundle" "$WORK/test"
+      - name: The machine's state
+        if: failure()
+        run: |
+          sudo dmesg | tail -n 60
+          sudo losetup -a; lsblk; ls -l /dev/mapper; ls -lR /dev/disk/by-partsets || :

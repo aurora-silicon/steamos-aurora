@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Check an installer payload from tools/assemble-payload against the image
+bundle it was made from: the archive is whole and holds the bundle's
+filesystems and ESP byte for byte, and the metadata asks the installer for
+SteamOS's layout with room for both slots. Then the installer's own generator
+must accept it for a catalog.
+
+usage: check-payload PAYLOAD_DIR BUNDLE INSTALLER_CHECKOUT
+"""
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+if len(sys.argv) != 4:
+    sys.exit('usage: check-payload PAYLOAD_DIR BUNDLE INSTALLER_CHECKOUT')
+payload_dir, bundle, installer = (Path(a).resolve() for a in sys.argv[1:])
+METADATA = 'installer-data-steamos-gamemode.json'
+
+
+def fail(message):
+    sys.exit(f'check-payload: {message}')
+
+
+def digest(stream):
+    return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+image = json.loads((bundle / 'image.json').read_text())
+delivery = json.loads((payload_dir / 'delivery.json').read_text())
+if delivery['installation_profile'] != 'steamos-gamemode' or delivery['release_id'] != image['image_version']:
+    fail('delivery.json is for another profile or image')
+for name, record in delivery['artifacts'].items():
+    path = payload_dir / name
+    with path.open('rb') as stream:
+        if path.stat().st_size != record['bytes'] or digest(stream) != record['sha256']:
+            fail(f'{name} is not the one delivery.json records')
+
+entry, = json.loads((payload_dir / METADATA).read_text())['os_list']
+if entry['installation_profile'] != 'steamos-gamemode' or entry['layout_kind'] != 'steamos-ab-v1':
+    fail('the metadata is for another profile')
+partitions = {partition['name']: partition for partition in entry['partitions']}
+if list(partitions) != ['EFI', 'Boot', 'Root']:
+    fail(f'the metadata lists {list(partitions)}')
+if partitions['Root']['size'] != f'{image["root_bytes"]}B' or not partitions['Root'].get('expand'):
+    fail('the metadata does not reserve root_bytes for Root')
+if partitions['EFI']['volume_id'] != '0x' + image['efi_volume_id']:
+    fail('the metadata gives the ESP another volume ID')
+
+# Every byte of the bundle; reading a member to its end also checks its CRC.
+payload = payload_dir / entry['package']
+expected = {f'{name}.img': bundle / f'{name}.img' for name in ('boot', 'root')}
+expected |= {f'esp/{path.relative_to(bundle / "esp").as_posix()}': path
+             for path in (bundle / 'esp').rglob('*') if path.is_file()}
+with zipfile.ZipFile(payload) as archive:
+    missing = sorted(set(expected) - set(archive.namelist()))
+    if missing:
+        fail(f'the payload lacks {missing}')
+    for name in archive.namelist():
+        with archive.open(name) as stream:
+            observed = digest(stream)
+        if name in expected:
+            with expected[name].open('rb') as stream:
+                if digest(stream) != observed:
+                    fail(f"the payload's {name} is not the bundle's")
+        elif not name.startswith('esp/') and name != 'aurora-volume.icns':
+            fail(f'the payload holds {name}')
+
+# An unsigned catalog, with inputs that name no release: only the generator's
+# checks of the payload, the metadata and the Macs matter here.
+models = json.loads((installer / 'macOS/scripts/supported-models.json').read_text())
+inputs = {
+    'schema_version': 5, 'installation_profile': 'steamos-gamemode',
+    'payload_name': payload.name, 'metadata_name': METADATA, 'evidence_revision': 'check',
+    'asahi_installer_tag': 'v0.0.0', 'asahi_installer_revision': '0' * 40,
+    'asahi_installer_data_revision': '0' * 40, 'downstream_revision': '0' * 40,
+    'device_identifiers': models['supported'] if isinstance(models, dict) else models,
+    'installer': {'minimum_version': '0.0.0', 'latest_version': '0.0.0',
+                  'download_url': 'https://aurorasilicon.org/'},
+}
+with tempfile.TemporaryDirectory() as directory:
+    (Path(directory) / 'inputs.json').write_text(json.dumps(inputs))
+    catalog = Path(directory) / 'catalog.json'
+    subprocess.run([sys.executable, str(installer / 'macOS/scripts/make-unsigned-catalog.py'),
+                    '--base-url', 'https://aurorasilicon.org/steamos-aurora/check', '--assets-dir', str(payload_dir),
+                    '--inputs', str(Path(directory) / 'inputs.json'), '--output', str(catalog)],
+                   check=True, stdout=subprocess.DEVNULL)
+    macs = len(json.loads(catalog.read_text())['models'])
+if not re.fullmatch(r'steamos-gamemode-.+\.zip', payload.name):
+    fail(f'unexpected payload name {payload.name}')
+print(f'check-payload: {payload.name} ({payload.stat().st_size // 1048576} MiB) for {macs} Macs: ok')

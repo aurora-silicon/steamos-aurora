@@ -1,0 +1,76 @@
+#!/bin/bash
+# Check a first-boot image bundle from tools/build-image: its images are the
+# ones image.json records, Boot holds this repository's first-boot installer,
+# the release and Valve's CA as they are here and a layer the image's own key
+# verifies, and nothing in it is Valve's software. Needs no root.
+#
+# usage: check-image BUNDLE
+set -euo pipefail
+trap 'echo "check-image failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+(( $# == 1 )) || { echo "usage: check-image BUNDLE" >&2; exit 2; }
+bundle=$(realpath "$1")
+fail() { echo "check-image: $*" >&2; exit 1; }
+field() { jq -er "$1" "$bundle/image.json"; }
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+[[ $(field .installation_profile) == steamos-gamemode && $(field .layout_kind) == steamos-ab-v1 ]] \
+  || fail "image.json is not for steamos-gamemode"
+for image in boot root; do
+  file=$bundle/$image.img
+  [[ $(stat -c %s "$file") == "$(field ".images[\"$image.img\"].bytes")" ]] || fail "$image.img's size is not image.json's"
+  [[ $(sha256sum < "$file" | cut -d' ' -f1) == "$(field ".images[\"$image.img\"].sha256")" ]] || fail "$image.img is not image.json's"
+  e2fsck -fn "$file" > "$work/e2fsck.log" 2>&1 || { cat "$work/e2fsck.log" >&2; fail "$image.img has errors"; }
+  [[ $(dumpe2fs -h "$file" 2> /dev/null | sed -n 's/^Filesystem UUID: *//p') == "$(field ".${image}_uuid")" ]] \
+    || fail "$image.img's filesystem UUID is not image.json's"
+done
+
+# Boot, unpacked: the kernel, its initramfs, GRUB's menu and steamos/.
+mkdir "$work/boot"
+debugfs -R "rdump / $work/boot" "$bundle/boot.img" > /dev/null 2>&1
+for file in vmlinuz-linux-aurora initramfs-steamos-firstboot.img grub/grub.cfg steamos/system.sqfs; do
+  [[ -s $work/boot/$file ]] || fail "Boot has no $file"
+done
+steam=$work/boot/steamos
+cmp "$steam/release" "$root/releases/$(field .steamos_release)"
+cmp "$steam/valve-steamos-ca.pem" "$root/keys/valve-steamos-ca.pem"
+
+# The first-boot system: this repository's scripts, and the layout of the
+# partitions the installer writes.
+unsquashfs -q -no-xattrs -d "$work/system" "$steam/system.sqfs" usr/lib/steamos-aurora usr/share/steamos-aurora \
+  etc/systemd/system > /dev/null
+lib=$work/system/usr/lib/steamos-aurora
+for file in firstboot/firstboot firstboot/install-steamos firstboot/network firstboot/keyboard firstboot/partitions.conf \
+  lib/valve-bundle.sh layer/files/usr/lib/steamos-aurora/slot-setup layer/files/usr/lib/steamos-aurora/keyboard-setup; do
+  cmp "$root/$file" "$lib/${file##*/}"
+done
+grep -qx "BOOT_UUID=$(field .boot_uuid)" "$lib/layout"
+grep -qx "ROOT_UUID=$(field .root_uuid)" "$lib/layout"
+[[ -x $lib/desync ]] || fail "the first-boot system has no desync"
+[[ -L $work/system/etc/systemd/system/multi-user.target.wants/steamos-firstboot.service ]] \
+  || fail "the first-boot installer is not enabled"
+
+# The layer, as slot-setup checks it before an install.
+manifest=$steam/layer/layer.json
+openssl pkeyutl -verify -pubin -inkey "$lib/layer-key.pub" -rawin -in "$manifest" -sigfile "$manifest.sig" > /dev/null \
+  || fail "the image's key does not verify its layer"
+archive=$steam/layer/$(jq -er .archive "$manifest")
+[[ $(sha256sum < "$archive" | cut -d' ' -f1) == "$(jq -er .sha256 "$manifest")" ]] || fail "the layer is not its manifest's"
+[[ $(jq -er .steamos_build_id "$manifest") == "$(source "$steam/release" && echo "$BUILD_ID")" ]] \
+  || fail "the layer is for another SteamOS build"
+
+# The ESP: aura, its device trees and U-Boot, GRUB for arm64.
+for file in m1n1/boot.bin aurora/stage1.bin aurora/stage1.macho EFI/BOOT/BOOTAA64.EFI EFI/BOOT/grub.cfg; do
+  [[ -s $bundle/esp/$file ]] || fail "the ESP has no $file"
+done
+[[ $(od -An -tx2 -j $(( $(od -An -tu4 -j60 -N4 "$bundle/esp/EFI/BOOT/BOOTAA64.EFI") + 4 )) -N2 \
+  "$bundle/esp/EFI/BOOT/BOOTAA64.EFI" | tr -d ' ') == aa64 ]] || fail "BOOTAA64.EFI is not for arm64"
+
+# Nothing of Valve's: the Mac downloads SteamOS itself. And no private key.
+{ unsquashfs -ls "$steam/system.sqfs"; zstd -dc "$archive" | tar -t; find "$work/boot" "$bundle/esp" -type f; } > "$work/files"
+if grep -E '(\.raucb|\.caibx|\.cacnk|/steamcl\.efi|/steamos-atomupd|/steam\.tar\.zst|/bootstraplinux[^/]*|/private-keys-v1\.d/.+)$' "$work/files"; then
+  fail "the image holds the files above"
+fi
+echo "check-image: $(field .image_version) for SteamOS $(field .steamos_release): ok"

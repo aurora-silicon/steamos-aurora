@@ -1,0 +1,501 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Install SteamOS from an image bundle on a loop disk, unencrypted and
+# encrypted, without a VM: the first-boot system, the slot's initramfs and
+# SteamOS each run in a chroot with their own udevd, on real LUKS2 containers.
+# Passwords are typed on a virtual console. For a machine that may be thrown
+# away: it stops the host's udevd. Needs root, arm64 and dm-crypt.
+#
+# usage: test-encrypted-install BUNDLE WORK
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import termios
+import time
+import uuid
+from pathlib import Path
+
+bundle, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+image = json.loads((bundle / 'image.json').read_text())
+disk = work / 'disk.img'
+PASSWORD = 'Correct horse 42'
+SECOND = 'battery Staple 43'
+MARKER = 'home-marker-5f0c'
+passed = []
+
+
+def step(text):
+    print(f'\n== {text}  [{time.strftime("%H:%M:%S")}]', flush=True)
+
+
+def check(condition, text):
+    print(('ok    ' if condition else 'FAIL  ') + text, flush=True)
+    if not condition:
+        raise SystemExit(f'test-encrypted-install: {text}')
+    passed.append(text)
+
+
+def run(*command, **options):
+    options.setdefault('check', True)
+    options.setdefault('text', True)
+    return subprocess.run([str(c) for c in command], **options)
+
+
+def output(*command, **options):
+    return run(*command, capture_output=True, **options).stdout.strip()
+
+
+def shell(script, *arguments, **options):
+    return run('bash', '-euo', 'pipefail', '-c', script, '_', *arguments, **options)
+
+
+class Console:
+    """A virtual console: what is on it, and typing on it."""
+
+    def __init__(self, number):
+        self.tty, self.vcs = f'/dev/tty{number}', f'/dev/vcs{number}'
+        self.number = number
+
+    def text(self):
+        try:
+            raw = Path(self.vcs).read_bytes().decode('cp437')
+        except OSError:
+            return ''
+        return re.sub(r'\s+', ' ', re.sub(r'[^\x20-\x7e]', ' ', raw))
+
+    def wait(self, text, process=None, seconds=120):
+        end = time.monotonic() + seconds
+        while text not in self.text():
+            if process and process.poll() is not None:
+                raise SystemExit(f'ended with {process.returncode} before "{text}": {self.text()}')
+            if time.monotonic() > end:
+                raise SystemExit(f'no "{text}" on {self.tty}: {self.text()}')
+            time.sleep(0.2)
+        time.sleep(0.5)
+
+    def type(self, text):
+        with open(self.tty, 'rb+', buffering=0) as tty:
+            for byte in text.encode():
+                fcntl.ioctl(tty, termios.TIOCSTI, bytes([byte]))
+                time.sleep(0.01)
+
+
+class System:
+    """A root directory run as the Mac would: /dev and /sys, a /run, a udevd."""
+
+    def __init__(self, root, run_directory, cmdline='quiet', sys_firmware=None):
+        self.root, self.run_directory = Path(root), run_directory
+        self.mounts = []
+        for name in ('dev', 'sys', 'proc', 'run', 'tmp'):
+            if not (self.root / name).is_dir():
+                (self.root / name).mkdir()
+        for name in ('dev', 'sys'):
+            run('mount', '--rbind', '--make-rslave', f'/{name}', self.root / name)
+            self.mounts.append(self.root / name)
+        self.mount('-t', 'proc', 'proc', 'proc')
+        (work / 'cmdline').write_text(cmdline + '\n')
+        self.mount('--bind', str(work / 'cmdline'), 'proc/cmdline')
+        self.mount('--bind', str(run_directory), 'run')
+        self.mount('-t', 'tmpfs', 'tmpfs', 'tmp')
+        # A Mac's firmware is a device tree and has no EFI variables.
+        self.mount('-t', 'tmpfs', 'tmpfs', 'sys/firmware')
+        if sys_firmware:
+            chosen = self.root / 'sys/firmware/devicetree/base/chosen'
+            chosen.mkdir(parents=True)
+            (chosen / 'asahi,efi-system-partition').write_bytes(sys_firmware.encode() + b'\0')
+
+    def mount(self, *arguments):
+        *options, target = arguments
+        run('mount', *options, self.root / target)
+        self.mounts.append(self.root / target)
+
+    def command(self, *command):
+        return ['env', '-i', 'PATH=/usr/bin:/usr/sbin', 'TERM=linux', 'LANG=C.UTF-8', 'HOME=/root',
+                'SYSTEMD_IGNORE_CHROOT=1', 'chroot', str(self.root), *map(str, command)]
+
+    def __call__(self, *command, **options):
+        return run(*self.command(*command), **options)
+
+    def on_console(self, console, *command, log):
+        subprocess.run(['deallocvt', str(console.number)], capture_output=True)
+        return subprocess.Popen(['openvt', '-f', '-c', str(console.number), '-w', '--', 'bash', '-c',
+                                 '"$@"; status=$?; echo "$status" > ' + str(log), '_', *self.command(*command)])
+
+    def start_udevd(self):
+        self('/usr/lib/systemd/systemd-udevd', '--daemon')
+        self('udevadm', 'trigger', '--type=subsystems', '--action=add')
+        self('udevadm', 'trigger', '--type=devices', '--action=add')
+        self('udevadm', 'settle', '--timeout=60')
+
+    def stop_udevd(self):
+        subprocess.run(['pkill', '-x', 'systemd-udevd'])
+        for _ in range(50):
+            if subprocess.run(['pgrep', '-x', 'systemd-udevd'], capture_output=True).returncode:
+                return
+            time.sleep(0.1)
+        subprocess.run(['pkill', '-9', '-x', 'systemd-udevd'])
+
+    def close(self):
+        for mount in reversed(self.mounts):
+            subprocess.run(['umount', '-R', '-l', str(mount)], capture_output=True)
+        self.mounts = []
+
+
+def new_run():
+    """A reboot: no /run, no partition set names, no opened container."""
+    directory = work / 'run'
+    subprocess.run(['umount', '-R', '-l', str(directory)], capture_output=True)
+    directory.mkdir(exist_ok=True)
+    for name in Path('/dev/mapper').glob('luks-*'):
+        run('dmsetup', 'remove', '--retry', '--noudevsync', name.name)
+    for name in Path('/dev/mapper').glob('luks-*'):
+        name.unlink()
+    shutil.rmtree('/dev/disk/by-partsets', ignore_errors=True)
+    run('mount', '-t', 'tmpfs', '-o', 'mode=755', 'tmpfs', directory)
+    for name in ('systemd/resolve', 'lock', 'udev'):
+        (directory / name).mkdir(parents=True)
+    shutil.copy('/etc/resolv.conf', directory / 'systemd/resolve/stub-resolv.conf')
+    return directory
+
+
+def partitions():
+    return json.loads(output('sfdisk', '-J', loop))['partitiontable']['partitions']
+
+
+def device(name):
+    return next(p['node'] for p in partitions() if p.get('name') == name)
+
+
+def part_uuid(name):
+    return next(p['uuid'] for p in partitions() if p.get('name') == name).lower()
+
+
+def make_disk(encrypt):
+    global loop, esp_uuid
+    disk.unlink(missing_ok=True)
+    with disk.open('wb') as file:
+        file.truncate(64 << 30)
+    esp_uuid = str(uuid.uuid4())
+    # As tools/vm-test: another system, then the ESP, Boot and Root, which
+    # starts off a MiB boundary.
+    esp_start = 2048 + 2097152 + 1120
+    boot_start = esp_start + image['efi_bytes'] // 512
+    root_start = boot_start + (bundle / 'boot.img').stat().st_size // 512
+    linux = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
+    run('sfdisk', '-q', disk, input=f'''label: gpt
+start=2048, size=1GiB, type=7C3457EF-0000-11AA-AA11-00306543ECAC, name="Another system"
+start={esp_start}, size={image['efi_bytes'] // 512}, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid={esp_uuid}
+start={boot_start}, size={(bundle / 'boot.img').stat().st_size // 512}, type={linux}
+start={root_start}, size={image['root_bytes'] // 512 + 8 * 2097152}, type={linux}
+''')
+    loop = output('losetup', '-f', '-P', '--show', disk)
+    for _ in range(50):
+        if Path(f'{loop}p4').exists():
+            break
+        time.sleep(0.1)
+    run('mkfs.vfat', '-F', '32', '-i', image['efi_volume_id'], f'{loop}p2', stdout=subprocess.DEVNULL)
+    run('dd', f'if={bundle}/boot.img', f'of={loop}p3', 'bs=4M', 'conv=sparse', 'status=none')
+    run('dd', f'if={bundle}/root.img', f'of={loop}p4', 'bs=4M', 'status=none')
+    with mounted(f'{loop}p2') as esp:
+        run('cp', '-r', f'{bundle}/esp/.', esp)
+        (esp / 'omarchy').mkdir()
+        (esp / 'omarchy/install.conf').write_text(
+            f'format=1\nencrypt={encrypt}\nlane=stable\nkeyboard=com.apple.keylayout.Belgian\n'
+            'keymap=2:26,31,,b4 16:61,41,e6,c6 41:40,23,2022,178\n'
+            'hostname=aurora-test\ntimezone=Europe/Brussels\n')
+
+
+class mounted:
+    count = 0
+
+    def __init__(self, source, *options):
+        self.source, self.options = source, options
+
+    def __enter__(self):
+        mounted.count += 1
+        self.target = work / f'mnt{mounted.count}'
+        self.target.mkdir()
+        run('mount', *self.options, self.source, self.target)
+        return self.target
+
+    def __exit__(self, *_):
+        run('umount', self.target)
+        self.target.rmdir()
+
+
+def drop_disk():
+    for name in Path('/dev/mapper').glob('luks-*'):
+        run('dmsetup', 'remove', '--retry', '--noudevsync', name.name)
+    run('losetup', '-d', loop)
+
+
+def first_boot(answer=None, name='firstboot'):
+    """The first-boot installer, as on the Mac, on console 8."""
+    system = System(firstboot_root, new_run(), 'console=tty0 loglevel=4', esp_uuid)
+    system.start_udevd()
+    console, log = Console(8), work / f'{name}.status'
+    log.unlink(missing_ok=True)
+    process = system.on_console(console, '/usr/lib/steamos-aurora/firstboot', log=log)
+    typed = answer(console, process) if answer else None
+    try:
+        process.wait(timeout=1500)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f'the first boot hangs: {console.text()}')
+    leftover = [p.name for p in Path('/dev/mapper').glob('luks-*')]
+    keys = (work / 'run/steamos-firstboot/keys').exists()
+    with mounted(f'{loop}p2', '-o', 'ro') as esp:
+        report = (esp / 'aurora/steamos-firstboot-report.txt').read_text()
+    (work / f'{name}-report.txt').write_text(report)
+    system.stop_udevd()
+    system.close()
+    if 'RESULT: SteamOS installed' not in report:
+        print(report)
+        raise SystemExit('the first boot did not install SteamOS')
+    check(not leftover and not keys, 'the first boot leaves no container open and no key files')
+    return typed, report
+
+
+class Slot:
+    """A SteamOS slot started as its initramfs does."""
+
+    def __init__(self, letter, answer=None):
+        self.letter, self.efi = letter, part_uuid(f'efi-{letter}')
+        with mounted(device(f'efi-{letter}'), '-o', 'ro') as efi:
+            config = (efi / 'EFI/steamos/grub.cfg').read_text()
+            shutil.copy(efi / 'aurora/initramfs.img', work / 'initramfs.img')
+        cmdline = next(l for l in config.splitlines() if l.startswith('linux ')).split(None, 2)[2]
+        check(f'steamos.efi=PARTUUID={self.efi}' in cmdline, f'slot {letter} boots its own efi partition')
+        # Unpacked with the first-boot system's mkinitcpio, run with nothing else.
+        initramfs = work / 'initramfs'
+        shutil.rmtree(initramfs, ignore_errors=True)
+        initramfs.mkdir()
+        tools = System(firstboot_root, work / 'run')
+        for name, target in (('initramfs', 'mnt'),):
+            tools.mount('--bind', str(work / name), target)
+        shutil.copy(work / 'initramfs.img', initramfs / '.image')
+        tools('sh', '-c', 'cd /mnt && lsinitcpio -x .image > /dev/null && rm .image')
+        tools.close()
+        self.files = {str(p.relative_to(initramfs)) for p in initramfs.rglob('*')}
+        self.run = new_run()
+        self.initrd = System(initramfs, self.run, cmdline)
+        self.initrd.start_udevd()
+        self.initrd('/usr/lib/steamos-aurora/initrd/steamos-partsets')
+        self.links = Path('/dev/disk/by-partsets')
+        check((self.links / 'self/rootfs').resolve() == Path(device(f'rootfs-{letter}')).resolve(),
+              f'slot {letter}: self/rootfs is rootfs-{letter}')
+        if answer:
+            check(not any((self.links / l).is_symlink() for l in ('self/var', 'other/var', 'shared/home')),
+                  f'slot {letter}: no var or home link before it is unlocked')
+            self.unlock(answer)
+        other = 'B' if letter == 'A' else 'A'
+        for link, name in (('self/var', f'var-{letter}'), ('other/var', f'var-{other}'), ('shared/home', 'home')):
+            real = (self.links / link).resolve()
+            want = Path(f'/dev/mapper/luks-{part_uuid(name)}' if answer else device(name)).resolve()
+            check(real == want, f'slot {letter}: {link} is {want}')
+
+    def unlock(self, answer):
+        """The unlock service, with systemd's own console agent on console 9."""
+        console = Console(9)
+        shell('exec 3<> "$1"; stty sane < "$1"; printf "\\033c" > "$1"', console.tty)
+        agent = subprocess.Popen(self.initrd.command(
+            'systemd-tty-ask-password-agent', '--watch', f'--console={console.tty}'), start_new_session=True)
+        process = subprocess.Popen(self.initrd.command(
+            '/usr/lib/steamos-aurora/initrd/steamos-aurora-unlock', '/run/steamos-aurora/partsets', '/dev/disk'))
+        console.wait('Disk password for SteamOS:', process)
+        answer(console, process)
+        check(process.wait(timeout=120) == 0, f'slot {self.letter}: unlocked')
+        agent.terminate()
+        agent.wait()
+
+    def start(self):
+        """SteamOS on the unlocked slot, as its initramfs and units mount it."""
+        root = work / 'slot'
+        root.mkdir(exist_ok=True)
+        links = self.links
+        run('mount', '-o', 'ro', links / 'self/rootfs', root)
+        self.mounts = [root]
+        run('mount', '-t', 'ext4', links / 'self/var', root / 'var')
+        run('mkdir', '-p', root / 'var/lib/overlays/etc/upper', root / 'var/lib/overlays/etc/work')
+        run('mount', '-t', 'overlay', 'overlay', '-o',
+            f'index=off,metacopy=off,lowerdir={root}/etc,upperdir={root}/var/lib/overlays/etc/upper,'
+            f'workdir={root}/var/lib/overlays/etc/work', root / 'etc')
+        run('mount', '-t', 'overlay', 'overlay', '-o',
+            f'ro,lowerdir={root}/var/lib/extensions/steamos-aurora/usr:{root}/usr', root / 'usr')
+        run('mount', links / 'self/efi', root / 'efi')
+        run('mount', links / 'shared/esp', root / 'esp')
+        run('mount', '-t', 'ext4', links / 'shared/home', root / 'home')
+        self.system = System(root, self.run, Path(work / 'cmdline').read_text().strip())
+        return self.system
+
+    def stop(self):
+        if hasattr(self, 'system'):
+            self.system.close()
+            subprocess.run(['umount', '-R', str(self.mounts[0])], check=True)
+            del self.system
+        self.initrd.stop_udevd()
+        self.initrd.close()
+
+
+def scan(secrets):
+    """Which secrets the raw disk holds anywhere, holes skipped."""
+    found = set()
+    with disk.open('rb') as file:
+        size, position = disk.stat().st_size, 0
+        while position < size:
+            try:
+                position = os.lseek(file.fileno(), position, os.SEEK_DATA)
+            except OSError:
+                break
+            block = os.pread(file.fileno(), 16 << 20, position)
+            found |= {s for s in secrets if s.encode() in block}
+            if position + len(block) >= size:
+                break
+            position += len(block) - 64
+    return found
+
+
+def choose_password(console, process):
+    """What an owner does: two typing mistakes, then the password."""
+    console.wait('Choose the password that unlocks SteamOS', process, 300)
+    console.type(PASSWORD + '\r')
+    console.wait('Type the same password again', process)
+    console.type('something else\r')
+    console.wait('The two passwords differ', process)
+    console.type(PASSWORD + '\r')
+    console.wait('Type the same password again', process)
+    console.type(PASSWORD + '\r')
+    console.wait('I wrote it down', process)
+    key = re.search(r'(?:[A-HJ-NP-Z2-9]{4}-){5}[A-HJ-NP-Z2-9]{4}', console.text())
+    check(key, 'the recovery key is on the screen')
+    console.type('\r')  # Not yet, the default
+    time.sleep(1)
+    console.wait(key.group(), process)
+    console.type('\t\r')
+    return key.group()
+
+
+work.mkdir(parents=True, exist_ok=True)
+run('modprobe', 'dm-crypt')
+run('modprobe', 'btrfs')
+subprocess.run(['systemctl', 'stop', 'systemd-udevd-control.socket', 'systemd-udevd-kernel.socket',
+                'systemd-udevd-varlink.socket', 'systemd-udevd.service'], capture_output=True)
+
+step('The first-boot system from the bundle')
+firstboot_root = work / 'firstboot-root'
+with mounted(bundle / 'boot.img', '-o', 'ro,loop') as boot:
+    run('unsquashfs', '-q', '-n', '-d', firstboot_root, boot / 'steamos/system.sqfs')
+# The host has the network up already and must not restart.
+for name in ('usr/bin/systemctl', 'usr/lib/systemd/systemd-networkd-wait-online'):
+    (firstboot_root / name).unlink()
+    (firstboot_root / name).write_text('#!/bin/sh\nexit 0\n')
+    (firstboot_root / name).chmod(0o755)
+
+step('An install with encrypt=0')
+make_disk(0)
+_, report = first_boot(name='plain')
+print(report)
+types = {n: output('blkid', '-p', '-o', 'value', '-s', 'TYPE', device(n)) for n in ('var-A', 'var-B', 'home', 'rootfs-A')}
+check(types == {'var-A': 'ext4', 'var-B': 'ext4', 'home': 'ext4', 'rootfs-A': 'btrfs'}, f'encrypt=0: {types}')
+slot = Slot('A')
+unlocking = [f for f in slot.files if re.search(r'cryptsetup$|ask-password|unlock|dm-crypt|luks', f)]
+check(not unlocking, f'encrypt=0: nothing to unlock in the initramfs {unlocking}')
+system = slot.start()
+check(not (work / 'slot/var/lib/steamos-aurora/unlock.keymap').exists(), 'encrypt=0: no saved keymap')
+answer = system('steamos-aurora-disk-password', input='', capture_output=True, check=False)
+check(answer.returncode == 1 and 'not encrypted' in answer.stderr, 'encrypt=0: the password tool says it is not encrypted')
+slot.stop()
+new_run()
+drop_disk()
+
+step('An install with encrypt=1')
+make_disk(1)
+recovery, report = first_boot(choose_password, 'encrypted')
+print(report)
+bare = recovery.replace('-', '')
+check(PASSWORD not in report and recovery not in report, 'neither secret is in the report')
+types = {n: output('blkid', '-p', '-o', 'value', '-s', 'TYPE', device(n)) for n in ('var-A', 'var-B', 'home', 'rootfs-A')}
+check(types == {'var-A': 'crypto_LUKS', 'var-B': 'crypto_LUKS', 'home': 'crypto_LUKS', 'rootfs-A': 'btrfs'}, f'encrypt=1: {types}')
+print(output('cryptsetup', 'luksDump', device('home')))
+
+
+def wrong_then_recovery(console, process):
+    console.type('not it\r')
+    console.wait("That didn't unlock it", process)
+    console.type(bare.lower() + '\r')
+
+
+def password(text):
+    return lambda console, process: console.type(text + '\r')
+
+
+step('Slot A starts: a wrong password, then the recovery key in lower case')
+slot = Slot('A', wrong_then_recovery)
+system = slot.start()
+root = work / 'slot'
+check(system('cat', '/etc/hostname', capture_output=True).stdout == 'aurora-test\n', "slot A has the Mac's name")
+check((root / 'var/lib/steamos-aurora/unlock.keymap').stat().st_size > 1000, 'the keymap is saved')
+check(system('steamos-bootconf', 'this-image', capture_output=True).stdout.strip() == 'A', 'SteamOS names slot A')
+(root / 'home/marker').write_text(MARKER)
+(root / 'var/lib/steamos-aurora/marker').write_text(MARKER)
+
+step("SteamOS's update into slot B, with its own tools and the layer's post-install handler")
+run('dd', f'if={slot.links}/self/rootfs', f'of={slot.links}/other/rootfs', 'bs=16M', 'conv=sparse', 'status=none')
+(slot.run / 'bundle').mkdir()
+shutil.copy(root / 'var/lib/steamos-atomupd/rootfs.caibx', slot.run / 'bundle/rootfs.img.caibx')
+system('env', 'RAUC_BUNDLE_MOUNT_POINT=/run/bundle', '/usr/lib/rauc/post-install.sh')
+check(output('blkid', '-p', '-o', 'value', '-s', 'TYPE', device('var-B')) == 'crypto_LUKS', 'var-B is still encrypted')
+check((root / 'esp/SteamOS/conf/B.conf').exists(), 'slot B is marked to boot')
+slot.stop()
+
+step('Slot B starts with the password')
+slot = Slot('B', password(PASSWORD))
+system = slot.start()
+check((root / 'home/marker').read_text() == MARKER, 'slot B has the same home')
+check((root / 'var/lib/steamos-aurora/marker').read_text() == MARKER, "slot B's var came from slot A")
+check(system('cat', '/etc/hostname', capture_output=True).stdout == 'aurora-test\n', "slot B has the Mac's name")
+check(system('steamos-bootconf', 'this-image', capture_output=True).stdout.strip() == 'B', 'SteamOS names slot B')
+
+step('The password changes in slot B')
+answer = system('steamos-aurora-disk-password', input=f'{PASSWORD}\n{SECOND}\n{SECOND}\n', capture_output=True, check=False)
+print(answer.stdout, answer.stderr)
+check(answer.returncode == 0, 'the password tool changed it')
+for name in ('var-A', 'var-B', 'home'):
+    opens = [subprocess.run(['cryptsetup', 'open', '--test-passphrase', '--key-file=-', device(name)],
+                            input=secret.encode(), capture_output=True).returncode == 0
+             for secret in (PASSWORD, SECOND, recovery)]
+    check(opens == [False, True, True], f'{name}: the new password and the recovery key open it, the old one does not')
+slot.stop()
+
+step('Back to slot A with the new password')
+slot = Slot('A', password(SECOND))
+slot.start()
+check((root / 'home/marker').read_text() == MARKER, 'slot A has the same home')
+slot.stop()
+
+
+def reinstall(console, process):
+    console.wait('already has an encrypted SteamOS', process, 300)
+    console.type(PASSWORD + '\r')
+    console.wait('That did not unlock it', process)
+    console.type(bare.lower() + '\r')
+
+
+step('SteamOS is installed again, with the recovery key')
+_, report = first_boot(reinstall, 'again')
+print(report)
+slot = Slot('A', password(SECOND))
+slot.start()
+check((root / 'home/marker').read_text() == MARKER, 'the second install kept home')
+check(not (root / 'var/lib/steamos-aurora/marker').exists(), 'and made a new var')
+slot.stop()
+new_run()
+
+step('No secret on the raw disk')
+found = scan({PASSWORD, SECOND, recovery, bare, bare.lower(), MARKER})
+check(not found, 'no password, recovery key or home file is readable on the disk')
+drop_disk()
+print(f'\ntest-encrypted-install: passed, {len(passed)} checks')
