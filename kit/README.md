@@ -83,7 +83,7 @@ For Wi-Fi and Bluetooth, and a MacBook's trackpad, append the firmware the Auror
 mkdir kit && cp firmware.cpio kit/ && printf 'kit\nkit/firmware.cpio\n' | cpio -o -H newc >> initramfs.img
 ```
 
-With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on, each only if the Mac's device tree has it. Without it, `results.txt` says that they were not tried. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
+With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and so does the end result. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
 
 ## What you see
 
@@ -103,13 +103,13 @@ It lives in RAM, so take it off before the Mac restarts, one of these ways:
 - A USB drive with a FAT or ext4 file system labelled `KITREPORT`: the kit writes an archive to it at the end. It may be plugged in as late as that, while the summary is on the screen.
 - A photo of the summary, if nothing else worked.
 
-It holds the Mac's serial numbers and network addresses, its Wi-Fi networks' names, and the account's name if someone signed in to Steam. Do not post it in public.
+It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody chose one, and the account's name if someone signed in to Steam. Hardware addresses are taken out. Do not post it in public.
 
 `summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` and `speakers.txt` too with `--audio`), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
 
 `partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so only a `KITREPORT` drive keeps that report, or a photo its summary. Do not just start the kit again: the report is what shows why a link was missing.
 
-`results.txt` has every check of a step, also the ones that passed, and what could not be tried (`note`). `peripherals/` has the Mac's input devices, network interfaces and Bluetooth.
+`results.txt` has every check of a step, also the ones that passed, and what was not tried. `peripherals/` has the Mac's input devices, network interfaces and Bluetooth.
 
 `refused/` in slot B's step has the updates that must stop before they change slot A: `no-layer` (Aurora has no layer for the build), `mounted` (slot A is mounted) and `no-count` (slot A's count of starts can't be written). `refused.txt` says what held; the files beside it have what was written to slot A's partitions, its starts and the timers, before and after. 
 

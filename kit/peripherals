@@ -10,8 +10,11 @@
 #                              trackpad send; what it is, is not kept
 #        peripherals used DIR   stop that, and say how much it was
 #
-# Prints a line for each result: "ok ...", "FAIL ...", or "note ..." for what
-# could not be tried here. Runs as root.
+# Prints a line for each result: "ok ...", "FAIL ...", "skip ..." for what could
+# not be tried here, or "note ...". Runs as root.
+#
+# It looks for Wi-Fi networks and Bluetooth devices, but joins none, and names
+# none: it only counts them.
 out=$2
 mkdir -p "$out"
 sys=${KIT_SYS:-/sys} dev=${KIT_DEV:-/dev}
@@ -31,27 +34,36 @@ built_in() { # keyboard or trackpad
   return 1
 }
 
+# Whether a node of the device tree and all that it is a part of are switched on.
+enabled() {
+  local node=$1
+  while [[ $node == "$tree"/* ]]; do
+    [[ ! -e $node/status || $(tr -d '\0' < "$node/status") == ok?(ay) ]] || return 1
+    node=${node%/*}
+  done
+}
+
 check() {
   local firmware=$1 node path net='' count what
-  { cat /proc/bus/input/devices; ip -brief link; lsmod; bluetoothctl show; } > "$out/devices.txt" 2>&1
-  # A MacBook has a node for its keyboard and trackpad; other Macs of the same
-  # chip have it switched off.
+  # (Uniq is a serial number.)
+  { grep -v '^U: ' /proc/bus/input/devices; ls "$sys/class/net" "$sys/class/bluetooth"; lsmod; } > "$out/devices.txt" 2>&1
+  # A Mac mini's chip has this node as well, in a part that is switched off.
   while read -r node; do
     node=${node%/compatible}
-    [[ ! -e $node/status || $(tr -d '\0' < "$node/status") == okay ]] || continue
+    enabled "$node" || continue
     for what in keyboard trackpad; do
       if path=$(built_in "$what"); then echo "ok the built-in $what is there (${path##*/})"
-      elif [[ $what == trackpad && ! -s $firmware ]]; then echo "note no built-in trackpad, which may need the Mac's firmware; the kit has none"
+      elif [[ $what == trackpad && ! -s $firmware ]]; then echo "skip the trackpad (no firmware in the kit)"
       else echo "FAIL the Mac has a built-in $what, but SteamOS does not"; fi
     done
   done < <(grep -rlzxE --include=compatible 'apple,(dockchannel-hid|spi-hid-transport)' "$tree")
 
-  if [[ ! -s $firmware ]]; then echo "note Wi-Fi and Bluetooth not tried: the kit has no firmware"; return; fi
-  if [[ -e $tree/aliases/wifi0 ]]; then
+  if [[ ! -s $firmware ]]; then echo "skip Wi-Fi and Bluetooth (no firmware in the kit)"; return; fi
+  if [[ ! -e $tree/aliases/wifi0 ]]; then echo "skip Wi-Fi (not in the device tree)"
+  else
     for node in "$sys"/class/net/*/phy80211; do if [[ -e $node ]]; then node=${node%/*}; net=${node##*/}; fi; done
     count=0
     if [[ -n $net ]]; then
-      # Only the signals: the networks' names are nobody's business.
       for _ in $(seq 6); do
         count=$(nmcli -g SIGNAL device wifi list ifname "$net" --rescan yes 2>> "$out/devices.txt" | grep -c .)
         (( ! count )) || break
@@ -62,12 +74,12 @@ check() {
     elif (( count )); then echo "ok Wi-Fi finds networks ($net: $count)"
     else echo "FAIL Wi-Fi finds no network ($net)"; fi
   fi
-  if [[ -e $tree/aliases/bluetooth0 ]]; then
+  if [[ ! -e $tree/aliases/bluetooth0 ]]; then echo "skip Bluetooth (not in the device tree)"
+  else
     for _ in $(seq 6); do
       if [[ $(busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>> "$out/devices.txt") == 'b true' ]]; then
-        count=$(timeout 40 bluetoothctl --timeout 20 scan on 2>&1 | grep -c 'NEW.*Device ')
         # There may be no Bluetooth device in reach.
-        echo "ok Bluetooth is on (devices found: $count)"
+        echo "ok Bluetooth is on (devices found: $(timeout 40 bluetoothctl --timeout 20 scan on 2>&1 | grep -c 'NEW.*Device '))"
         return
       fi
       sleep "${KIT_WAIT:-10}"

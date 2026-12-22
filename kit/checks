@@ -29,13 +29,15 @@ hardware() {
   results peripherals check "$out/peripherals" "$kit/firmware.cpio"
 }
 
-# A script of the kit that prints "ok ...", "FAIL ..." and "note ..." lines.
+# A script of the kit that prints "ok ...", "FAIL ...", "skip ..." and "note ..."
+# lines.
 results() { # SCRIPT ARGUMENT...
   local word rest
   while read -r word rest; do
     case $word in
       ok) pass "$rest" ;;
       FAIL) fail "$rest" ;;
+      skip) skip "$rest" ;;
       *) note "$rest" ;;
     esac
   done < <(bash "$kit/$1" "${@:2}" 2>> "$1-errors.txt")

@@ -52,7 +52,7 @@ to_drive() {
 finish() {
   local result=$1 number=0 line out wait=$(( $(argument wait) + 0 )) end saved=''
   (( wait )) || wait=600
-  dmesg > "$report/dmesg.txt"
+  dmesg | sed -E 's/([0-9a-f]{2}[:_]){5}[0-9a-f]{2}/[address]/gI' > "$report/dmesg.txt"
   tail -n +1 /sys/block/zram*/mm_stat > "$report/ram-disk.txt" 2> /dev/null
   {
     echo "Aurora kit $(< /kit/version), kernel $(uname -r)"
@@ -66,6 +66,7 @@ finish() {
       printf '%-28s %s\n' "$number. ${line/ /: }" "$(cat "$out" 2> /dev/null || echo 'not run')"
     done
     [[ $result != PASS ]] || (( starts == ${#plan[@]} )) || result='PASS, without the update and slot B'
+    [[ $result != PASS* ]] || ! grep -q 'not tried' "$report"/*/result || result+=', but not everything was tried (above)'
     echo "RESULT: $result"
   } > "$report/summary.txt"
   modprobe -a usb_storage uas 2> /dev/null

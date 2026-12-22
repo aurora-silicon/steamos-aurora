@@ -60,6 +60,9 @@ $bluetooth"
 mac; node soc/mtp/input@8000 apple,dockchannel-hid; printf 'disabled\0' > "$tree/soc/mtp/input@8000/status"
 expect "a keyboard that this Mac has switched off" <<< "$wifi
 $bluetooth"
+mac; node soc/fifo@394b14000/input@0 apple,dockchannel-hid; printf 'disabled\0' > "$tree/soc/fifo@394b14000/status"
+expect "a keyboard in a part that this Mac has switched off" <<< "$wifi
+$bluetooth"
 keys='ok the built-in keyboard is there (event3)' pad='ok the built-in trackpad is there (event4)'
 macbook; expect "a MacBook" <<< "$keys
 $pad
@@ -70,13 +73,14 @@ FAIL the Mac has a built-in trackpad, but SteamOS does not
 $wifi
 $bluetooth"
 macbook; rm "$KIT_SYS/class/input/event4" "$work/firmware"; expect "a MacBook in a kit without its firmware" <<< "$keys
-note no built-in trackpad, which may need the Mac's firmware; the kit has none
-note Wi-Fi and Bluetooth not tried: the kit has no firmware"
+skip the trackpad (no firmware in the kit)
+skip Wi-Fi and Bluetooth (no firmware in the kit)"
 mac; rm -r "$KIT_SYS/class/net/wlan0"; echo 'b false' > "$work/powered"; expect "no Wi-Fi interface, Bluetooth off" <<< "FAIL the Mac has Wi-Fi, but SteamOS has no such interface
 FAIL the Mac has Bluetooth, but SteamOS has it not turned on"
 mac; : > "$work/signals"; expect "no network in reach" <<< "FAIL Wi-Fi finds no network (wlan0)
 $bluetooth"
-mac; rm "$tree"/aliases/*; expect "a Mac with neither radio in its device tree" < /dev/null
+mac; rm "$tree"/aliases/*; expect "a Mac with neither radio in its device tree" <<< "skip Wi-Fi (not in the device tree)
+skip Bluetooth (not in the device tree)"
 
 # What a person does while the kit holds.
 macbook
