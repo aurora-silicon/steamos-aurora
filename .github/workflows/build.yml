@@ -36,6 +36,8 @@ jobs:
           git grep -lE '^#!/usr/bin/(env )?python3' | while read -r script; do
             python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$script"
           done
+      - name: The sign of an installed SteamOS
+        run: .github/scripts/check-installed-marker
       - name: Steam's default compatibility tool
         run: tools/test-steam-compat-default
       - name: The partitions' names in the initramfs
