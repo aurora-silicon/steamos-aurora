@@ -16,35 +16,7 @@ env:
   RELEASE: 0.4.5
   WORK: /home/runner/steamos-aurora
 jobs:
-  # Why a start once had no partition set names; goes again once that is known.
-  udev:
-    strategy:
-      fail-fast: false
-      matrix:
-        script: [old, new]
-        part: ['500 forced', '500']
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - id: key
-        run: |
-          trees=$(git rev-parse HEAD:layer HEAD:firstboot HEAD:image HEAD:lib HEAD:releases HEAD:tools/build-image HEAD:tools/assemble-layer)
-          echo "key=$(sha256sum <<< "$trees" | cut -c1-40)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: /home/runner/steamos-aurora/image/bundle
-          key: disk-encryption-bundle-v1-${{ steps.key.outputs.key }}
-          fail-on-cache-miss: true
-      - name: Repeat a start up to the partition set names
-        run: |
-          sudo apt-get install -y -qq kbd squashfs-tools dosfstools cryptsetup-bin > /dev/null
-          sudo tools/try-udev "$WORK/image/bundle" "$WORK/test" ${{ matrix.script }} ${{ matrix.part }}
   install:
-    # Not again before the cause is known.
-    if: false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
