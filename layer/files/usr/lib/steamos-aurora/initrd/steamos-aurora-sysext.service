@@ -10,6 +10,13 @@ Before=initrd-fs.target initrd-cleanup.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# The slot's layer is in /var/boot, which SteamOS's updater leaves to each slot
+# (slot-setup). sysext does not look there and follows no link below --root, so
+# it gets the layer in /run/extensions, where it still is once SteamOS runs.
+ExecStart=/usr/bin/mkdir -p /run/extensions/steamos-aurora
+ExecStart=/usr/bin/mount --bind /sysroot/var/boot/steamos-aurora/extension /run/extensions/steamos-aurora
+ExecStart=/usr/bin/mount --rbind --make-rslave /run /sysroot/run
 ExecStart=/usr/bin/systemd-sysext merge --root=/sysroot
+ExecStart=/usr/bin/umount --recursive /sysroot/run
 # merge succeeds when no extension fits the release.
 ExecStart=/usr/bin/test -e /sysroot/usr/lib/extension-release.d/extension-release.steamos-aurora

@@ -82,7 +82,7 @@ cp "$RAUC_BUNDLE_MOUNT_POINT/rootfs.img.caibx" /mnt/var/lib/steamos-atomupd/root
 # The Aurora layer for the new build: the one this slot runs if the build is
 # the same, otherwise Aurora's, downloaded. slot-setup checks its signature.
 build=$(. /mnt/usr/lib/os-release && echo "$BUILD_ID")
-layer=/var/lib/steamos-aurora/layer
+layer=/var/boot/steamos-aurora/layer
 if [[ $(jq -r .steamos_build_id "$layer/layer.json" 2> /dev/null) != "$build" ]]; then
   layer=$work/layer
   mkdir "$layer"

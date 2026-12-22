@@ -9,6 +9,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/check-layer ROOTFS CACHE PACKAGE...`: which `[aurora]` packages run on a SteamOS release as built.
 - `tools/build-layer ROOTFS MESA GAMESCOPE FEX DIR`: rebuild the packages that don't (Mesa for arm64 and for x86 games, FEX, alsa-lib, lsp-plugins) and the patched gamescope inside the release, with its toolchain.
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
+- `tools/test-slot-layers ROOTFS`: update two small slots with different layers, with SteamOS's own scripts, and go back.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
 - `tools/test-mac-settings`: check which computer name and time zone the first boot gives SteamOS.
 - `tools/test-macos-wifi`: check the Wi-Fi networks from macOS that the first boot gives iwd.

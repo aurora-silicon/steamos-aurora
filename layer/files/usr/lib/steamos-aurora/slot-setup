@@ -37,24 +37,30 @@ build=$(. "$rootfs/usr/lib/os-release" && echo "$BUILD_ID")
   || fail "$archive does not match its manifest"
 
 # The extension, replaced whole. The initramfs merges it into the slot's /usr.
-extensions=$var/lib/extensions
-mkdir -p "$extensions"
-rm -rf -- "$extensions/.steamos-aurora.new"
-mkdir "$extensions/.steamos-aurora.new"
-zstd -dc "$archive" | tar -x -C "$extensions/.steamos-aurora.new"
-release=$extensions/.steamos-aurora.new/usr/lib/extension-release.d/extension-release.steamos-aurora
+# It has to stay in this slot, with the kernel it belongs to: at the restart
+# after an update SteamOS copies the old slot's /var over the new one's once
+# more, all but a few folders. /var/boot is one of these, for what a slot boots
+# with; /var/lib/extensions is not.
+own=$var/boot/steamos-aurora
+mkdir -p "$own"
+rm -rf -- "$own/extension.new"
+mkdir "$own/extension.new"
+zstd -dc "$archive" | tar -x -C "$own/extension.new"
+release=$own/extension.new/usr/lib/extension-release.d/extension-release.steamos-aurora
 [[ $(. "$release" && echo "$STEAMOS_BUILD_ID") == "$build" ]] || fail "the archive's extension is not for $build"
-rm -rf -- "$extensions/steamos-aurora"
-mv -- "$extensions/.steamos-aurora.new" "$extensions/steamos-aurora"
-ext=$extensions/steamos-aurora
+rm -rf -- "$own/extension"
+mv -- "$own/extension.new" "$own/extension"
+ext=$own/extension
 # The signed layer stays with the slot: an update to the same SteamOS build
-# reuses it, and holo-sync-var carries it to the other slot.
-kept=$var/lib/steamos-aurora/layer
+# reuses it for the other one.
+kept=$own/layer
 if [[ $(realpath -m "$layer") != "$(realpath -m "$kept")" ]]; then
   rm -rf -- "$kept"
   mkdir -p "$kept"
   cp "$manifest" "$manifest.sig" "$archive" "$kept/"
 fi
+# Where both were in slots set up before they moved to /var/boot.
+rm -rf -- "$var/lib/extensions/steamos-aurora" "$var/lib/steamos-aurora/layer"
 kernels=("$ext"/usr/lib/modules/*/vmlinuz)
 (( ${#kernels[@]} == 1 )) || fail "the layer must carry exactly one kernel"
 kver=$(basename "$(dirname "${kernels[0]}")")
