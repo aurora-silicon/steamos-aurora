@@ -22,6 +22,7 @@ from pathlib import Path
 bundle, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 image = json.loads((bundle / 'image.json').read_text())
 disk = work / 'disk.img'
+repo = Path(__file__).resolve().parent.parent
 PASSWORD = 'Correct horse 42'
 SECOND = 'battery Staple 43'
 MARKER = 'home-marker-5f0c'
@@ -235,7 +236,7 @@ def drop_disk():
     run('losetup', '-d', loop)
 
 
-def first_boot(answer=None, name='firstboot'):
+def first_boot(answer=None, name='firstboot', installs=True):
     """The first-boot installer, as on the Mac, on console 8."""
     system = System(firstboot_root, new_run(), 'console=tty0 loglevel=4', esp_uuid)
     system.start_udevd()
@@ -254,11 +255,27 @@ def first_boot(answer=None, name='firstboot'):
     (work / f'{name}-report.txt').write_text(report)
     system.stop_udevd()
     system.close()
-    if 'RESULT: SteamOS installed' not in report:
+    if ('RESULT: SteamOS installed' in report) != installs:
         print(report)
-        raise SystemExit('the first boot did not install SteamOS')
+        raise SystemExit(f'the first boot {"did not install" if installs else "installed"} SteamOS')
     check(not leftover and not keys, 'the first boot leaves no container open and no key files')
     return typed, report
+
+
+def starts(letter, number=None):
+    """The count of starts in the slot's grubenv; set as its GRUB does before Linux."""
+    with mounted(device(f'efi-{letter}')) as efi:
+        file = efi / 'EFI/steamos/grubenv'
+        if number is not None:
+            run('bash', repo / 'layer/files/usr/lib/steamos-aurora/grubenv', file, f'tries={number}')
+        return ''.join(re.findall(r'^tries=(.*)$', file.read_text(), re.M))
+
+
+def esp_files():
+    """Everything on the ESP but the report."""
+    with mounted(f'{loop}p2', '-o', 'ro') as esp:
+        return {str(p.relative_to(esp)): p.read_bytes() for p in esp.rglob('*')
+                if p.is_file() and p.name != 'steamos-firstboot-report.txt'}
 
 
 class Slot:
@@ -269,7 +286,7 @@ class Slot:
         with mounted(device(f'efi-{letter}'), '-o', 'ro') as efi:
             config = (efi / 'EFI/steamos/grub.cfg').read_text()
             shutil.copy(efi / 'aurora/initramfs.img', work / 'initramfs.img')
-        cmdline = next(l for l in config.splitlines() if l.startswith('linux ')).split(None, 2)[2]
+        cmdline = next(l for l in config.splitlines() if l.split()[:1] == ['linux']).split(None, 2)[2]
         check(f'steamos.efi=PARTUUID={self.efi}' in cmdline, f'slot {letter} boots its own efi partition')
         # Unpacked with the first-boot system's mkinitcpio, run with nothing else.
         initramfs = work / 'initramfs'
@@ -290,9 +307,12 @@ class Slot:
         check((self.links / 'self/rootfs').resolve() == Path(device(f'rootfs-{letter}')).resolve(),
               f'slot {letter}: self/rootfs is rootfs-{letter}')
         if answer:
+            starts(letter, 2)
             check(not any((self.links / l).is_symlink() for l in ('self/var', 'other/var', 'shared/home')),
                   f'slot {letter}: no var or home link before it is unlocked')
             self.unlock(answer)
+            if answer == 'off':
+                return
         other = 'B' if letter == 'A' else 'A'
         for link, name in (('self/var', f'var-{letter}'), ('other/var', f'var-{other}'), ('shared/home', 'home')):
             real = (self.links / link).resolve()
@@ -308,8 +328,16 @@ class Slot:
         process = subprocess.Popen(self.initrd.command(
             '/usr/lib/steamos-aurora/initrd/steamos-aurora-unlock', '/run/steamos-aurora/partsets', '/dev/disk'))
         console.wait('Disk password for SteamOS:', process)
+        check(starts(self.letter) == '1', f'slot {self.letter}: this start is not counted at the prompt')
+        if answer == 'off':
+            process.kill()
+            process.wait()
+            agent.kill()
+            agent.wait()
+            return
         answer(console, process)
         check(process.wait(timeout=120) == 0, f'slot {self.letter}: unlocked')
+        check(starts(self.letter) == '2', f'slot {self.letter}: this start is counted after it')
         agent.terminate()
         agent.wait()
 
@@ -434,6 +462,10 @@ def password(text):
     return lambda console, process: console.type(text + '\r')
 
 
+step('The Mac is switched off at the password')
+Slot('A', 'off').stop()
+check(starts('A') == '1', 'switching off at the password is no failed start')
+
 step('Slot A starts: a wrong password, then the recovery key in lower case')
 slot = Slot('A', wrong_then_recovery)
 system = slot.start()
@@ -479,12 +511,36 @@ check((root / 'home/marker').read_text() == MARKER, 'slot A has the same home')
 slot.stop()
 
 
-def reinstall(console, process):
+def choose_reinstall(console, process):
+    console.wait('SteamOS is installed on this Mac', process, 300)
+    console.type('\x1b[B\r')
+    console.wait('SteamOS is downloaded and installed again', process)
+    console.type('\t\r')
     console.wait('already has an encrypted SteamOS', process, 300)
+
+
+def reinstall_then_stop(console, process):
+    choose_reinstall(console, process)
+    console.type('\t\t\r')
+
+
+def reinstall(console, process):
+    choose_reinstall(console, process)
     console.type(PASSWORD + '\r')
     console.wait('That did not unlock it', process)
     console.type(bare.lower() + '\r')
 
+
+step('Install SteamOS again, then Stop at the password')
+before = esp_files()
+_, report = first_boot(reinstall_then_stop, 'stopped', installs=False)
+print(report)
+after = esp_files()
+check(before == after, f'the ESP is as it was: {sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))}')
+slot = Slot('A', password(SECOND))
+slot.start()
+check((root / 'var/lib/steamos-aurora/marker').read_text() == MARKER, 'slot A is as it was')
+slot.stop()
 
 step('SteamOS is installed again, with the recovery key')
 _, report = first_boot(reinstall, 'again')
