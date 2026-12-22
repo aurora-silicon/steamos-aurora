@@ -144,6 +144,8 @@ else
 fi
 
 if [[ -n $espdir ]]; then
+  # tee may still have the last lines.
+  for _ in {1..50}; do grep -q '^RESULT: ' "$report" && break; sleep 0.1; done
   cp "$report" "$espdir/aurora/steamos-firstboot-report.txt"
   sync
   umount "$work/boot" 2>/dev/null || :
