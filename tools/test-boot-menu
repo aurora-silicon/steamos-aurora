@@ -42,6 +42,10 @@ TABLE
     mkfs.vfat --offset $(( start * 2048 )) "$disk" 8192 > /dev/null 2>&1
   done
   echo "(hd0) $disk" > "$work/device.map"
+  # The Aurora installer's folder is there before SteamOS, as on every Mac.
+  mkdir -p "$work/esp/aurora/recovery/Aurora Installer.app/Contents"
+  echo '{}' > "$work/esp/aurora/recovery/omarchy-recovery-app.json"
+  mcopy -s -i "$(at esp)" "$work/esp/aurora" ::/
 }
 at() { case $1 in esp) echo "$disk@@1M" ;; A) echo "$disk@@17M" ;; B) echo "$disk@@25M" ;; esac; }
 
@@ -124,10 +128,9 @@ slot() { # SLOT
   mcopy -s -o -i "$(at "$1")" "$dir/aurora" "$dir/EFI" "$dir/SteamOS" ::/
 }
 recovery_system() { # as the first-boot system leaves it
-  mmd -i "$(at esp)" ::/aurora
   echo "Aurora's GRUB" | mcopy -i "$(at esp)" - ::/aurora/firstboot.efi
 }
-asks_first() { echo | mcopy -i "$(at esp)" - ::/aurora/recovery; }
+asks_first() { echo | mcopy -i "$(at esp)" - ::/aurora/steamos-installed; }
 gone() { mdel -i "$(at "$1")" "::/$2"; } # PARTITION FILE
 refuse() { echo | mcopy -i "$(at "$1")" - "::/$2.refused"; } # PARTITION FILE
 tries() { # SLOT [NAME=VALUE]...: write its grubenv as SteamOS does

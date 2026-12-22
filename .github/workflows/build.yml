@@ -40,6 +40,8 @@ jobs:
           ref: ${{ env.INSTALLER_COMMIT }}
           path: installer
           persist-credentials: false
+      - name: The sign of an installed SteamOS
+        run: .github/scripts/check-installed-marker
       - name: Build the builder container
         run: .github/scripts/builder builder
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

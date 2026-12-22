@@ -9,6 +9,9 @@
 # Installing again promises that games and files stay: home has to come through
 # it as it was, and one that cannot be read has to stop it, not be formatted.
 #
+# The ESP has the Aurora installer's folder, aurora/recovery/, from the start, as
+# on every Mac: it is no sign that SteamOS is installed.
+#
 # firstboot, recovery and install-steamos are the real ones. The disk, the
 # network, the console, slot-setup and Valve's files are stand-ins: the
 # partitions are directories. Only home's holds a real file system, in a file,
@@ -177,11 +180,18 @@ truncate -s 2M "$homes/nothing"
 { printf 'LUKS\xba\xbe\0\1aes\0'; head -c 4096 /dev/urandom; } > "$homes/luks"
 truncate -s 2M "$homes/luks"
 
+# What the Aurora installer leaves on the ESP for macOS's recovery.
+installer=$work/installer
+mkdir -p "$installer/Aurora Installer.app/Contents/MacOS"
+echo app > "$installer/Aurora Installer.app/Contents/MacOS/OmarchyRecovery"
+echo '{}' > "$installer/omarchy-recovery-app.json"
+
 uuid() { printf '%08x-0000-4000-8000-000000000000' "$1"; }
 new_mac() { # DIR KIND: SteamOS installed, or a first install that has its partitions
   local mac=${1:?} number=0 name
-  mkdir -p "$mac"/{lib,dt/chosen,by-partuuid,labels,dev/disk} "$mac"/dev/esp/{EFI/BOOT,aurora,omarchy} "$mac/dev/boot/steamos"
+  mkdir -p "$mac"/{lib,dt/chosen,by-partuuid,labels,dev/disk} "$mac"/dev/esp/{EFI/BOOT,aurora/recovery/,omarchy} "$mac/dev/boot/steamos"
   cp "$code"/* "$mac/lib/"
+  cp -r "$installer/." "$mac/dev/esp/aurora/recovery/"
   printf 'IMAGE_VERSION=test\nBOOT_UUID=boot\nROOT_UUID=root\n' > "$mac/lib/layout"
   printf 'BUILD_ID=1\nROOTFS_BYTES=1048576\nBUNDLE_URL=bundle\nSTORE_URL=store\n' > "$mac/dev/boot/steamos/release"
   for name in esp boot efi-A rootfs-A var-A efi-B rootfs-B var-B home; do
@@ -200,7 +210,7 @@ new_mac() { # DIR KIND: SteamOS installed, or a first install that has its parti
   mkdir -p "$mac/dev/esp/SteamOS/conf"
   mv "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI" "$mac/dev/esp/aurora/firstboot.efi"
   echo steamcl > "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI"
-  touch "$mac/dev/esp/EFI/BOOT/steamcl-restricted" "$mac/dev/esp/aurora/recovery"
+  touch "$mac/dev/esp/EFI/BOOT/steamcl-restricted" "$mac/dev/esp/aurora/steamos-installed"
   echo "slot A as it was" > "$mac/dev/esp/SteamOS/conf/A.conf"
   for name in efi-A rootfs-A var-A efi-B rootfs-B var-B; do echo "$name as it was" > "$mac/dev/$name/system"; done
   cp "$homes/home" "$mac/dev/home/filesystem"
@@ -230,13 +240,15 @@ check() { # WHAT COMMAND...: the command must succeed
   shift
   if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fi
 }
+not() { ! "$@"; }
 is() { [[ -f $1 && $(< "$1") == "$2" ]]; } # FILE CONTENT
 holds() { cmp -s "$1/dev/home/filesystem" "$homes/$2"; } # DIR KIND: home is as it was
 new_home() { [[ $("$BLKID" -p -o value -s TYPE -s LABEL "$1/dev/home/filesystem") == $'home\next4' ]]; }
 complete() { # DIR KIND: a finished install, with recovery and home as they
   # should be: KIND is new_mac's, or what an installed one's home held
   local mac=$1 esp=$1/dev/esp
-  [[ $(starts "$mac") == SteamOS && -e $esp/aurora/recovery && ! -e $esp/EFI/BOOT/BOOTAA64.EFI.new ]] || return 1
+  [[ $(starts "$mac") == SteamOS && -f $esp/aurora/steamos-installed && ! -e $esp/EFI/BOOT/BOOTAA64.EFI.new ]] || return 1
+  diff -r "$installer" "$esp/aurora/recovery/" || return 1
   is "$esp/aurora/firstboot.efi" "Aurora's GRUB" || return 1
   is "$esp/SteamOS/conf/A.conf" "--image A set-mode reboot" || return 1
   is "$mac/dev/rootfs-A/system" "new SteamOS" || return 1
@@ -353,6 +365,7 @@ record() { # KIND: one whole install, with the disk before each command
   mkdir "$cuts"
   run "$mac" BASH_ENV="$work/cuts.sh" CUTS="$cuts"
   check "$1: complete, $(stat -c %s "$cuts/commands") commands" finishes "$mac" "$1"
+  [[ $1 == installed ]] || check "  without a question" not asked "$mac"
 }
 
 # Each on its own Mac, several at a time; their results in order.
@@ -382,7 +395,7 @@ for kind in installed first; do
 done
 wait
 cat "$work"/result-* | tee "$work/results"
-expected=$(( 2 + 2 * 2 + 3 * 6 + 4 + 2 * 3 + 2 * 2 * 18 + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
+expected=$(( 3 + 2 * 2 + 3 * 6 + 4 + 2 * 3 + 2 * 2 * 18 + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
 passed=$(grep -c '^ok ' "$work/results" || :)
 (( passed == expected && $(wc -l < "$work/results") == expected )) \
   || { echo "test-reinstall: $passed of $expected checks passed" >&2; exit 1; }
