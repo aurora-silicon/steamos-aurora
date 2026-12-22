@@ -311,11 +311,10 @@ sed -i -e "s/ -shared / -Wl,-O1,--as-needed\0/g" libtool
 make -j "$JOBS"
 make check
 make DESTDIR=/build/alsa-root install
-install -d /out/alsa-lib/usr/lib /out/alsa-lib/usr/share/alsa /out/alsa-lib/usr/share/licenses/steamos-aurora/alsa-lib
+install -d /out/alsa-lib/usr/lib /out/alsa-lib/usr/share/alsa
 cp -a /build/alsa-root/usr/lib/libasound.so* /out/alsa-lib/usr/lib/
 cp -a /build/alsa-root/usr/share/alsa/alsa.conf /build/alsa-root/usr/share/alsa/cards \
   /build/alsa-root/usr/share/alsa/ctl /build/alsa-root/usr/share/alsa/pcm /out/alsa-lib/usr/share/alsa/
-install -m644 COPYING /out/alsa-lib/usr/share/licenses/steamos-aurora/alsa-lib/
 '
 
 # FEX as the Steam compatibility tool "FEX (Aurora)", as fex-emu-steam builds
@@ -404,23 +403,30 @@ rm -rf /out/mesa-x86$g/usr/include /out/mesa-x86$g/usr/lib/pkgconfig /out/mesa-x
 (( ${#failed[@]} == 0 )) || { echo "build-layer: failed: ${failed[*]}" >&2; exit 1; }
 
 # The licence texts and copyright notices of what each build compiled, going by
-# the files ninja read: the project's own and those of everything it brings
-# along. A BUILD is a build directory, or DIRECTORY:TARGET.
+# the files it read: the project's own and those of everything it brings along.
 licences() {
-  local package=$1 source=$2 build
-  shift 2
+  local package=$1 source=$2
+  cat > "$out/work/$package.files"
+  "$root/tools/source-licenses" "$sysroot" "$source" "$root/layer/licenses/$package" \
+    "$out/stage/$package/usr/share/licenses/steamos-aurora/$package" < "$out/work/$package.files"
+}
+# What ninja read. A BUILD is a build directory, or DIRECTORY:TARGET.
+ninja_read() {
+  local build
   for build; do
     [[ $build == *:* ]] || build+=:all
     inside "ninja -C ${build%:*} -t deps | sed -n 's/^    //p'; ninja -C ${build%:*} -t inputs ${build#*:}" \
       | sed "/^ninja: /d; s|^|${build%:*} |"
-  done > "$out/work/$package.files"
-  "$root/tools/source-licenses" "$sysroot" "$source" "$root/layer/licenses/$package" \
-    "$out/stage/$package/usr/share/licenses/steamos-aurora/$package" < "$out/work/$package.files"
+  done
 }
-licences mesa /src/mesa /build/mesa
-licences mesa-x86 /src/mesa /build/mesa-x86_64 /build/mesa-i686
-licences gamescope /src/gamescope /build/gamescope
-licences fex /src/fex /build/fex /build/fex-arm64ec:arm64ecfex /build/fex-wow64:wow64fex
+ninja_read /build/mesa | licences mesa /src/mesa
+ninja_read /build/mesa-x86_64 /build/mesa-i686 | licences mesa-x86 /src/mesa
+ninja_read /build/gamescope | licences gamescope /src/gamescope
+ninja_read /build/fex /build/fex-arm64ec:arm64ecfex /build/fex-wow64:wow64fex | licences fex /src/fex
+# alsa-lib has make, and libtool's list for each object of the library.
+alsa=/build/$(basename "$ALSA_LIB_URL" .tar.bz2)
+(cd "$sysroot$alsa" && grep -roE --include='*.Plo' '[^ ]+\.[ch]\b' src) \
+  | sed "s|/\.deps/[^:]*:| |; s|^|$alsa/|" | sort -u | licences alsa-lib "$alsa"
 # The DLLs also have LLVM's C++ library and the MinGW-w64 runtime linked in.
 mingw=$out/stage/fex/usr/share/licenses/steamos-aurora/fex/llvm-mingw
 mkdir "$mingw"

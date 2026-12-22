@@ -14,7 +14,14 @@ from pathlib import Path
 from unittest import mock
 
 repo = Path(__file__).resolve().parent.parent
-MIT = 'Copyright Somebody\nPermission is hereby granted\n'
+MIT = ('Copyright Somebody\nPermission is hereby granted, free of charge, to any person obtaining a copy\n'
+       'of this software to deal in it without restriction.\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY.\n')
+GPL = 'GNU GENERAL PUBLIC LICENSE\n  Version 2, June 1991\n' + 'its terms ' * 9 + '\nEND OF TERMS AND CONDITIONS\n'
+
+
+def text(title):
+    """A licence text of no licence there is."""
+    return f'{title}\n' + 'you may do this and that ' * 5 + '\n'
 
 
 def write(path, text):
@@ -28,11 +35,11 @@ class SourceLicenses(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
         source = self.source = self.work / 'root/src/project'
-        write(source / 'LICENSE', 'the project\n')
+        write(source / 'LICENSE', text('the project'))
         write(source / '.gitmodules', '[submodule "x"]\n\tpath = src/module\n\turl = https://example.org/x\n')
         write(source / 'src/main.c', '// Copyright A\n// All rights reserved.\n#include "x.h"\n/* a comment */\nint main;\n')
         write(source / 'src/other.c', '/* Copyright A\n * All rights reserved.\n */\n')
-        write(source / 'src/module/COPYING', 'the submodule\n')
+        write(source / 'src/module/COPYING', text('the submodule'))
         write(source / 'src/module/LICENSES/MIT', MIT)
         write(source / 'src/module/x.h', 'int x;\n')
         write(source / 'subprojects/unused/unused.c', 'int unused;\n')
@@ -65,18 +72,49 @@ class SourceLicenses(unittest.TestCase):
     def test_a_project_without_a_text(self):
         self.files.append('/build/a ../../src/project/subprojects/unused/unused.c')
         self.collect(finds='/src/project/subprojects/unused is in the build, without a licence text')
-        write(self.work / 'texts/subprojects/unused/LICENSE', 'from its website\n')
-        self.assertEqual(self.collect()['subprojects/unused/LICENSE'], 'from its website\n')
+        write(self.work / 'texts/subprojects/unused/LICENSE', text('from its website'))
+        self.assertEqual(self.collect()['subprojects/unused/LICENSE'], text('from its website'))
 
     def test_a_submodule_without_a_text(self):
-        (self.source / 'src/module/COPYING').unlink()
+        """An empty file or directory is none, nor is a file that only points to another."""
         (self.source / 'src/module/LICENSES/MIT').unlink()
-        (self.source / 'src/module/LICENSES').rmdir()
-        self.collect(finds='/src/project/src/module is in the build, without a licence text')
+        for stub in ('', '../LICENSE'):
+            with self.subTest(stub):
+                write(self.source / 'src/module/COPYING', stub)
+                self.collect(finds='/src/project/src/module is in the build, without a licence text')
 
     def test_the_project_itself(self):
-        (self.source / 'LICENSE').unlink()
-        self.collect(finds='/src/project has no licence text')
+        # The text of something it took from another project is not its own.
+        write(self.work / 'texts/GPL-2.0.txt', GPL)
+        self.assertEqual(self.collect()['GPL-2.0.txt'], GPL)
+        for stub in ('', '../LICENSE'):
+            with self.subTest(stub):
+                write(self.source / 'LICENSE', stub)
+                self.collect(finds='/src/project has no licence text')
+        write(self.work / 'texts/LICENSE', text('from its website'))
+        self.assertEqual(self.collect()['LICENSE'], text('from its website'))
+
+    def test_a_named_licence_without_its_text(self):
+        """Each SPDX identifier in a file the build read needs the full text, also without a copyright notice."""
+        write(self.source / 'src/main.c', '/* SPDX-License-Identifier: (GPL-2.0-or-later WITH Linux-syscall-note) OR MIT */\nint main;\n')
+        self.collect(finds='/src/project has no full text of GPL-2.0, which src/main.c names')
+        write(self.work / 'texts/GPL-2.0.txt', 'under the GNU General Public License version 2, June 1991, ' * 9)
+        self.collect(finds='no full text of GPL-2.0')
+        write(self.work / 'texts/GPL-2.0.txt', GPL)
+        self.collect(finds='no full text of Linux-syscall-note')
+        write(self.work / 'texts/note', 'This copyright does *not* cover user programs that use kernel\n services by normal system calls '
+              '- this is merely considered normal use of the kernel.\n')
+        self.assertIn('SPDX-License-Identifier: (GPL-2.0-or-later WITH Linux-syscall-note) OR MIT', self.collect()['NOTICES'])
+        (self.source / 'src/module/LICENSES/MIT').unlink()
+        self.collect(finds='no full text of MIT')
+
+    def test_a_licence_nobody_knows(self):
+        write(self.source / 'src/other.c', '// SPDX-License-Identifier: Example-1.0\n')
+        self.collect(finds='no full text of Example-1.0, which src/other.c names')
+        # No file the build read.
+        write(self.source / 'src/other.c', '')
+        write(self.source / 'subprojects/unused/unused.c', '// SPDX-License-Identifier: Example-1.0\n')
+        self.collect()
 
     def test_nothing_read(self):
         self.files = ['/build/a generated.h']
@@ -117,7 +155,7 @@ class LayerLicences(unittest.TestCase):
         self.package('ours-tools', 'ours', 'pkgbase=ours\n')
         self.package('theirs', 'theirs', 'another recipe')
         write(self.work / 'unpacked/theirs/usr/share/licenses/theirs/LICENSE', MIT)
-        write(self.work / 'repository/layer/licenses/ours/COPYING', 'GPL\n')
+        write(self.work / 'repository/layer/licenses/ours/COPYING', GPL)
 
     def package(self, name, base, recipe):
         write(self.work / 'unpacked' / name / '.PKGINFO', f'pkgname = {name}\npkgbase = {base}\nlicense = GPL2\n')
@@ -138,7 +176,7 @@ class LayerLicences(unittest.TestCase):
 
     def test_every_package(self):
         where = self.add()
-        self.assertEqual((where / 'ours-tools/COPYING').read_text(), 'GPL\n')
+        self.assertEqual((where / 'ours-tools/COPYING').read_text(), GPL)
         self.assertEqual((where / 'theirs/LICENSE').read_text(), MIT)
         sources = (where / 'SOURCES').read_text()
         self.assertRegex(sources, r'\nours-tools 1-1\n  GPL2\n  https://github\.com/aurora-silicon/alarm-aurora/tree/\w{40}/packages/ours\n')
@@ -177,12 +215,29 @@ class LayerLicences(unittest.TestCase):
         write(texts / 'two-parts-1.2.3/LICENSE', MIT)
         self.add(finds='other is not in the layer')
 
+    def test_crates_of_rusts_own_library(self):
+        write(self.work / 'unpacked/ours-tools/usr/lib/plugin.so',
+              '\0/build/rust/src/rustc-1.100.1-src/vendor/addr2line-0.27.1/src/line.rs\0')
+        self.add(finds='ours-tools has no licence text of addr2line-0.27.1')
+
+    def test_a_text_the_package_lacks(self):
+        """What layer/licenses has is added to a package's own texts."""
+        write(self.work / 'unpacked/theirs/usr/lib/plugin.so', '\0/cargo/registry/src/x/crate-1.0.0/src/lib.rs\0')
+        self.add(finds='add them to layer/licenses/theirs')
+        write(self.work / 'repository/layer/licenses/theirs/crate-1.0.0/LICENSE', GPL)
+        where = self.add()
+        self.assertEqual([(where / 'theirs' / name).read_text() for name in ('LICENSE', 'crate-1.0.0/LICENSE')], [MIT, GPL])
+        write(self.work / 'repository/layer/licenses/theirs/LICENSE', GPL)
+        self.add(finds='theirs has another LICENSE than')
+
     def test_no_text(self):
-        (self.work / 'repository/layer/licenses/ours/COPYING').write_text('')
-        self.add(finds='ours-tools has no licence text')
+        for stub in ('', '../LICENSE'):
+            with self.subTest(stub):
+                write(self.work / 'repository/layer/licenses/ours/COPYING', stub)
+                self.add(finds='ours-tools has no licence text')
 
     def test_no_text_of_a_built_package(self):
-        (self.work / 'stage/fex' / self.licences.WHERE / 'fex/LICENSE').unlink()
+        write(self.work / 'stage/fex' / self.licences.WHERE / 'fex/LICENSE', '../LICENSE')
         self.add(finds='fex has no licence text')
 
     def test_no_source(self):

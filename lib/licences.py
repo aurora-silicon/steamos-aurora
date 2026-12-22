@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import aurora_layer
+from licence_texts import any_text, is_text
 
 WHERE = Path('usr/share/licenses/steamos-aurora')
 SOURCES = aurora_layer.SOURCES
@@ -20,8 +21,8 @@ BUILT = {
     'mesa-x86': ('MIT AND others, in NOTICES', f'https://github.com/aurora-silicon/mesa/tree/{SOURCES["MESA_COMMIT"]}'),
     'gamescope': ('BSD-2-Clause AND others, in NOTICES',
                   f'https://github.com/ValveSoftware/gamescope/tree/{SOURCES["GAMESCOPE_COMMIT"]}'),
-    'fex': ('MIT AND others, in NOTICES', f'https://github.com/aurora-silicon/fex/tree/{SOURCES["FEX_COMMIT"]}'),
-    'alsa-lib': ('LGPL-2.1-or-later', SOURCES['ALSA_LIB_URL']),
+    'fex': ('MIT AND LGPL-2.1-or-later AND others, in NOTICES', f'https://github.com/aurora-silicon/fex/tree/{SOURCES["FEX_COMMIT"]}'),
+    'alsa-lib': ('LGPL-2.1-or-later AND others, in NOTICES', SOURCES['ALSA_LIB_URL']),
 }
 
 
@@ -43,11 +44,12 @@ def listed(path):
 
 def crates(files):
     """The Rust crates compiled into a package, as (name, version): rustc
-    leaves the paths of the source files that can panic."""
+    leaves the paths of the source files that can panic. Those in vendor/ came
+    with Rust's own library, or with the package's source."""
     found = set()
     for path in files:
         if path.is_file() and not path.is_symlink():
-            found.update(re.findall(rb'/registry/src/[^/\0]+/([\w-]+?)-(\d+\.\d+\.\d+[\w.+-]*)/', path.read_bytes()))
+            found.update(re.findall(rb'/(?:registry/src/[^/\0]+|vendor)/([\w-]+?)-(\d+\.\d+\.\d+[\w.+-]*)/', path.read_bytes()))
     return sorted((name.decode(), version.decode()) for name, version in found)
 
 
@@ -122,17 +124,18 @@ def add(repository, cache, packages, unpacked, stage, tree, revision):
         package, target = unpacked / name, tree / WHERE / name
         base = recorded(package, 'pkgbase')[0]
         for source in (package / 'usr/share/licenses', texts_of / base):
-            texts = [path for path in source.rglob('*') if path.is_file() and path.stat().st_size]
-            if texts:
-                break
-        else:
+            for path in source.rglob('*'):
+                if not is_text(path):
+                    continue
+                relative = path.relative_to(source)
+                if relative.parts[0] in (name, base) and len(relative.parts) > 1:
+                    relative = Path(*relative.parts[1:])
+                if (target / relative).exists() and (target / relative).read_bytes() != path.read_bytes():
+                    fail(f'{name} has another {relative} than {path}: give one of them another name')
+                (target / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target / relative)
+        if not target.exists():
             fail(f'{name} has no licence text: add it, from its exact source, to layer/licenses/{base}')
-        for path in texts:
-            relative = path.relative_to(source)
-            if relative.parts[0] in (name, base) and len(relative.parts) > 1:
-                relative = Path(*relative.parts[1:])
-            (target / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target / relative)
         missing = without_text(package.rglob('*'), [path for path in target.rglob('*') if path.is_file()])
         if missing and name not in incomplete:
             fail(f'{name} has no licence text of {", ".join(missing)}, which are compiled into it: add them to '
@@ -145,7 +148,7 @@ def add(repository, cache, packages, unpacked, stage, tree, revision):
     for name in sorted(incomplete.keys() - packages.keys()):
         fail(f'{name} is not in the layer: remove its line from layer/licenses/incomplete')
     for name, (licence, source) in BUILT.items():
-        if not any(path.is_file() and path.stat().st_size for path in (stage / name / WHERE / name).rglob('*')):
+        if not any_text(stage / name / WHERE / name):
             fail(f'{name} has no licence text in {stage / name / WHERE / name}')
         parts.append((name, licence, [source]))
     here = f'https://github.com/aurora-silicon/steamos-aurora/tree/{revision}'
