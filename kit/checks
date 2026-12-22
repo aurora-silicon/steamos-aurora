@@ -6,6 +6,9 @@ export PATH=/usr/bin
 # shellcheck source=lib
 source /run/initramfs/kit/lib
 cd "$out" || exit 1
+# First, so that the report has it whatever else fails.
+if links=$(bash "$kit/partsets" partsets.txt); then pass "$links"; else fail "$links"; fi
+before=${#failures[@]}
 
 # Game Mode starts only after these found nothing (sound-gate; before it, in a
 # kit with --audio, sound). Without that, there is no Game Mode to check.
@@ -15,7 +18,7 @@ for gate in "${gates[@]}"; do
   if [[ ! -e $out/$gate-failures.txt ]]; then fail "there is no result of the $gate check"; continue; fi
   while read -r line; do [[ -z $line ]] || fail "$line"; done < "$out/$gate-failures.txt"
 done
-if (( ${#failures[@]} )); then finish_step; exit; fi
+if (( ${#failures[@]} > before )); then finish_step; exit; fi
 
 # What needs a Mac: Game Mode on its screen, its GPU and its sound.
 hardware() {

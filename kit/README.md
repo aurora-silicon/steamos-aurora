@@ -103,6 +103,8 @@ It lives in RAM, so take it off before the Mac restarts, one of these ways:
 
 `summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (`sound-card.txt` and `speakers.txt` too with `--audio`), `screen.png`, `rauc.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
 
+`partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. The network is not up at that point, so only a `KITREPORT` drive or a photo keeps that report. Do not just start the kit again: the report is what shows why a link was missing.
+
 ## Games
 
 Two games have never run on a Mac with this layer: Transport Fever 3 with 4x MSAA, which the layer's Mesa fix for multisampled render targets is for (M5 generation GPUs), and Balatro. They need a person who owns them, so start the kit with `kit.hold=60`, and with a USB drive as the test disk: Transport Fever 3 does not fit in RAM.
