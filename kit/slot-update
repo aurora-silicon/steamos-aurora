@@ -1,18 +1,21 @@
 #!/bin/bash
 # Update SteamOS from the booted slot as SteamOS's updater does, with RAUC, for
 # tools/vm-test, tests/lifecycle and the hardware kit. DIR gets rauc.txt (its
-# output, then "rauc exit STATUS"), rauc-journal.txt and bootconf.txt (the
-# images SteamOS can boot, then the one it boots next) and starts.txt (what
-# slot-starts says of the other slot before it starts for the first time).
+# output, then "rauc exit STATUS"), rauc-journal.txt (what its service logged,
+# without earlier updates), bootconf.txt (the images SteamOS can boot, then the
+# one it boots next) and starts.txt (what slot-starts says of the other slot
+# before it starts for the first time).
 #
 # usage: slot-update DIR BUNDLE_URL
 export PATH=/usr/bin
 mkdir -p "$1"
 # As SteamOS's updater does before RAUC: the seed index's rootfs link.
 ln -sfn /dev/disk/by-partsets/self/rootfs /var/lib/steamos-atomupd/rootfs
+last=$(journalctl -n 0 --show-cursor | sed -n 's/^-- cursor: //p')
 rauc install "$2" > "$1/rauc.txt" 2>&1
 echo "rauc exit $?" >> "$1/rauc.txt"
-journalctl -b -u rauc --no-pager > "$1/rauc-journal.txt"
+journalctl --sync
+journalctl -u rauc --after-cursor "$last" --no-pager > "$1/rauc-journal.txt"
 steamos-bootconf list-images > "$1/bootconf.txt" 2>&1
 steamos-bootconf selected-image >> "$1/bootconf.txt" 2>&1
 bash "$(dirname "$0")/slot-starts" /dev/disk/by-partsets/other/efi > "$1/starts.txt" 2>&1
