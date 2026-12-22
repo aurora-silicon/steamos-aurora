@@ -43,7 +43,7 @@ unsquashfs -q -no-xattrs -d "$work/system" "$steam/system.sqfs" usr/lib/steamos-
   etc/systemd/system > /dev/null
 lib=$work/system/usr/lib/steamos-aurora
 for file in firstboot/{firstboot,install-steamos,network,keyboard,recovery,partitions.conf} lib/valve-bundle.sh \
-  layer/files/usr/lib/steamos-aurora/{slot-setup,grub-config,grubenv,keyboard-setup}; do
+  layer/files/usr/lib/steamos-aurora/{slot-setup,layer.conf,grub-config,grubenv,keyboard-setup}; do
   cmp "$root/$file" "$lib/${file##*/}"
 done
 grep -qx "BOOT_UUID=$(field .boot_uuid)" "$lib/layout"
@@ -60,6 +60,8 @@ archive=$steam/layer/$(jq -er .archive "$manifest")
 [[ $(sha256sum < "$archive" | cut -d' ' -f1) == "$(jq -er .sha256 "$manifest")" ]] || fail "the layer is not its manifest's"
 [[ $(jq -er .steamos_build_id "$manifest") == "$(source "$steam/release" && echo "$BUILD_ID")" ]] \
   || fail "the layer is for another SteamOS build"
+[[ $(jq -r .layout "$manifest") == "$(source "$lib/layer.conf" && echo "$LAYER_LAYOUT")" ]] \
+  || fail "the layer has another slot layout than the image's layer.conf"
 
 # The ESP: aura, its device trees and U-Boot, GRUB for arm64.
 for file in m1n1/boot.bin aurora/stage1.bin aurora/stage1.macho EFI/BOOT/BOOTAA64.EFI EFI/BOOT/grub.cfg; do

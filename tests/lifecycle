@@ -230,10 +230,10 @@ check_slot() {
 }
 bundle_url=$mirror/${BUNDLE_URL#https://*/}
 
-# SteamOS offers a build Aurora has no layer for yet: the update must fail and
-# leave slot A the one that starts. Another build in the kept layer's manifest
-# makes the offered one look new, and Aurora's server is asked for a layer
-# under an address where there never is one.
+# SteamOS offers a build Aurora has no layer for yet: the update must fail
+# before it writes to slot B, and leave slot A the one that starts. Another
+# build in the kept layer's manifest makes the offered one look new, and
+# Aurora's server is asked for a layer under an address where there never is one.
 say "slot A: checks, and an update to a build without an Aurora layer"
 start_slot A first <<RUN
 echo kept > /home/lifecycle
@@ -243,7 +243,10 @@ cp \$kept /var/tmp/layer.json
 sed 's|^LAYER_URL=.*|&/none|' \$conf > /var/tmp/layer.conf
 mount --bind /var/tmp/layer.conf \$conf
 jq '.steamos_build_id = "19700101.1"' /var/tmp/layer.json > \$kept
+written() { awk '{print \$7}' "/sys/class/block/\$(basename "\$(realpath /dev/disk/by-partsets/B/rootfs)")/stat"; }
+before=\$(written)
 bash slot-update no-layer $bundle_url
+echo "\$(( \$(written) - before ))" > no-layer/written
 umount \$conf
 cp /var/tmp/layer.json \$kept
 RUN
@@ -251,6 +254,7 @@ check_slot A first
 cat "$work"/test/no-layer/{rauc,bootconf}.txt
 ! grep -qx 'rauc exit 0' "$work/test/no-layer/rauc.txt" || fail "an update without an Aurora layer passed as done"
 grep -q "no Aurora layer for SteamOS $BUILD_ID" "$work"/test/no-layer/rauc{,-journal}.txt || fail "the failed update does not say that there is no Aurora layer"
+[[ $(< "$work/test/no-layer/written") == 0 ]] || fail "the refused update wrote $(< "$work/test/no-layer/written") sectors to slot B"
 [[ $(tail -n 1 "$work/test/no-layer/bootconf.txt") == A ]] || fail "after a failed update, slot A is not the one that starts"
 
 say "slot A: the update, cut off while it writes slot B"
