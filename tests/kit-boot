@@ -131,8 +131,10 @@ holder=$!
 sleep 1
 pid1=$(< "$root/tests/kit-boot-pid1")
 stage=first started=$SECONDS
+limit=5400
 # The virtual USB drive writes 14 MB/s.
-deadline=$(( SECONDS + ${serial:+2 *} 5400 ))
+[[ -z $serial ]] || limit=10800
+deadline=$(( SECONDS + limit ))
 while :; do
   # A new PID namespace each time PID 1 ends, on a terminal of its own. unshare
   # comes first: it waits for PID 1 to end, and as a program of the system that
