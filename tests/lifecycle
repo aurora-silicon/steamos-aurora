@@ -233,20 +233,24 @@ bundle_url=$mirror/${BUNDLE_URL#https://*/}
 # SteamOS offers a build Aurora has no layer for yet: the update must fail and
 # leave slot A the one that starts. Another build in the kept layer's manifest
 # makes the offered one look new, and Aurora's server is asked for a layer
-# under an address where there is none.
+# under an address where there never is one.
 say "slot A: checks, and an update to a build without an Aurora layer"
 start_slot A first <<RUN
 echo kept > /home/lifecycle
 bash slot-checks first; [[ \$(< /home/lifecycle) == kept ]] && echo "home: kept" >> first/A/checks.txt
-kept=/var/lib/steamos-aurora/layer/layer.json
+kept=/var/boot/steamos-aurora/layer/layer.json conf=/usr/lib/steamos-aurora/layer.conf
 cp \$kept /var/tmp/layer.json
+sed 's|^LAYER_URL=.*|&/none|' \$conf > /var/tmp/layer.conf
+mount --bind /var/tmp/layer.conf \$conf
 jq '.steamos_build_id = "19700101.1"' /var/tmp/layer.json > \$kept
 bash slot-update no-layer $bundle_url
+umount \$conf
 cp /var/tmp/layer.json \$kept
 RUN
 check_slot A first
 cat "$work"/test/no-layer/{rauc,bootconf}.txt
 ! grep -qx 'rauc exit 0' "$work/test/no-layer/rauc.txt" || fail "an update without an Aurora layer passed as done"
+grep -q "no Aurora layer for SteamOS $BUILD_ID" "$work"/test/no-layer/rauc{,-journal}.txt || fail "the failed update does not say that there is no Aurora layer"
 [[ $(tail -n 1 "$work/test/no-layer/bootconf.txt") == A ]] || fail "after a failed update, slot A is not the one that starts"
 
 say "slot A: the update, cut off while it writes slot B"
@@ -264,7 +268,15 @@ kill "$killer" 2> /dev/null || :
 [[ -e $work/test/cut/writing && ! -e $work/test/cut.done ]] || fail "the update was over before it could be cut off"
 
 say "slot A: the update, to its end"
-start_slot A update <<< "bash slot-update update $bundle_url"
+# At the next restart SteamOS copies slot A's /var over slot B's once more. The
+# update is to the same build, so both slots have the same layer: a file only
+# slot B's has stands for a newer one.
+start_slot A update <<RUN
+bash slot-update update $bundle_url
+mount /dev/disk/by-partsets/B/var /mnt
+touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/slot-b /mnt/boot/steamos-aurora/layer/slot-b
+umount /mnt
+RUN
 finished update
 cat "$work"/test/update/{rauc,bootconf}.txt
 grep -qx 'rauc exit 0' "$work/test/update/rauc.txt" || { tail -n 60 "$work/test/update/rauc-journal.txt"; fail "the update failed"; }
@@ -272,9 +284,11 @@ grep -qx 'rauc exit 0' "$work/test/update/rauc.txt" || { tail -n 60 "$work/test/
 say "slot B: checks, then slot A is asked for"
 start_slot B updated <<'RUN'
 bash slot-checks updated; [[ $(< /home/lifecycle) == kept ]] && echo "home: kept" >> updated/B/checks.txt
+[[ -e /usr/lib/steamos-aurora/slot-b && -e /var/boot/steamos-aurora/layer/slot-b ]] && echo "layer: slot B's own" >> updated/B/checks.txt
 steamos-bootconf --image A set-mode reboot
 RUN
 check_slot B updated
+grep -qxF "layer: slot B's own" "$work/test/updated/B/checks.txt" || fail "the restart after the update replaced slot B's layer with slot A's"
 
 say "slot A again"
 start_slot A rollback <<'RUN'
