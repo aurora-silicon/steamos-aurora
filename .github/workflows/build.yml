@@ -1,7 +1,8 @@
 name: The kit's silence (temporary)
-# Only on this branch, never in a PR: build.yml's job "silence" by itself, with
-# the checkout's kit files in the place of a built kit. No kit and no layer is
-# built, and nothing of SteamOS is fetched. Only the tests' logs are kept.
+# Only on this branch, never in a PR: the part of build.yml that shows on Ubuntu
+# what the kit's checks say when something is broken. No kit and no layer is
+# built, and nothing of SteamOS is fetched. The virtual machines of the job
+# "silence" ran for a191714; what they test is the same since.
 on:
   push:
     branches: [ci-dev/kit-silence]
@@ -14,64 +15,28 @@ concurrency:
   group: kit-silence
   cancel-in-progress: true
 jobs:
-  silence:
+  safeguards:
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    # More than a hundred virtual machines start, for a minute or two each.
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    env:
-      PART: ${{ matrix.part }}/3
-      JOBS: 3
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Build the machine
-        id: machine
-        run: |
-          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/machine:/out" archlinux:latest bash -euo pipefail -c '
-            pacman -Syu --noconfirm --needed base-devel bc flex bison perl python xz e2fsprogs curl > /dev/null
-            /repo/tests/kit-silence-machine /out /tmp/cache
-            chown -R "$1" /out' _ "$(id -u):$(id -g)"
-      - name: speakerguardd's own units, from the layer's snapshot
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir "$RUNNER_TEMP/packages" "$RUNNER_TEMP/speakerguardd"
-          gh release download "$(sed -n 's/^AURORA_SNAPSHOT=//p' layer/sources)" -R aurora-silicon/alarm-aurora -D "$RUNNER_TEMP/packages" \
-            -p 'speakerguardd-v2-*.pkg.tar.xz' -p 'aurora-speaker-upgrade-*.pkg.tar.xz'
-          for package in "$RUNNER_TEMP"/packages/*; do tar -C "$RUNNER_TEMP/speakerguardd" -xf "$package" usr/lib/systemd; done
-      - name: Cards that appear while something plays
-        if: matrix.part == 1
-        run: tests/kit-silence "$RUNNER_TEMP/machine" "$RUNNER_TEMP/silence"
-      - name: The check of the speakers' protection
-        if: ${{ !cancelled() && steps.machine.outcome == 'success' }}
-        run: tests/test-speakers cases "$RUNNER_TEMP/machine" "$RUNNER_TEMP/speakers"
-      - name: The same without each of its safeguards
-        if: ${{ !cancelled() && steps.machine.outcome == 'success' }}
-        run: tests/test-speakers safeguards "$RUNNER_TEMP/machine" "$RUNNER_TEMP/safeguards"
-      - name: The same with speakerguardd's own units
-        if: ${{ !cancelled() && steps.machine.outcome == 'success' }}
-        run: tests/test-speakers cases "$RUNNER_TEMP/machine" "$RUNNER_TEMP/units" "$RUNNER_TEMP/speakerguardd/usr/lib/systemd/system"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: kit-silence-logs-${{ matrix.part }}
-          path: |
-            ${{ runner.temp }}/silence
-            ${{ runner.temp }}/speakers
-            ${{ runner.temp }}/safeguards
-            ${{ runner.temp }}/units
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: The kit's checks, each with something broken
-        if: ${{ !cancelled() && matrix.part == 1 }}
+      - name: What the tests below need
         run: |
           sudo apt-get update -q > /dev/null
           sudo apt-get install -y -q dosfstools e2fsprogs jq libarchive-tools mtools util-linux cpio inotify-tools > /dev/null
-          python3 -B -m unittest discover -s tests
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+      - name: The unit tests
+        if: ${{ !cancelled() }}
+        run: python3 -B -m unittest discover -s tests
+      - name: What the kit says when it could not look
+        if: ${{ !cancelled() }}
+        run: tests/test-kit-safeguards
+      - name: The same with a PATH without /usr/sbin
+        if: ${{ !cancelled() }}
+        run: |
+          export PATH=/usr/bin:/bin
+          ls -l /usr/sbin/chroot
+          ! command -v chroot
           tests/test-kit-safeguards
