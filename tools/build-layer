@@ -16,6 +16,10 @@
 # Each source is built from a copy with layer/patches/<package>/*.patch
 # applied in order; the checkouts stay as they are.
 #
+# AURORA_CCACHE=DIR keeps the compiled objects in DIR, with ccache, for the next
+# build of the same pull request. Main and release builds never set it, and
+# without it nothing is cached.
+#
 # No root needed: the build runs in a user namespace mapped to the account's
 # subordinate IDs, on an overlay of ROOTFS, so ROOTFS stays as it is.
 set -euo pipefail
@@ -24,6 +28,7 @@ trap 'echo "build-layer failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 source "$root/layer/sources"
 jobs=${AURORA_BUILD_JOBS:-10}
+ccache=${AURORA_CCACHE:-}
 fail() { echo "build-layer: $*" >&2; exit 2; }
 
 (( $# == 5 )) || fail "usage: build-layer ROOTFS MESA_SOURCE GAMESCOPE_SOURCE FEX_SOURCE OUT"
@@ -109,6 +114,13 @@ EOF
   # are built here on the host; the driver tree links neither (mesa-aurora does
   # the same).
   export MESA_GIT_SHA1_OVERRIDE=$MESA_COMMIT
+  # meson uses the ccache it finds.
+  if [[ -n $ccache ]]; then
+    export CCACHE_DIR=$ccache CCACHE_MAXSIZE=2G CCACHE_COMPILERCHECK=content
+    ccache --zero-stats > /dev/null
+  else
+    export CCACHE_DISABLE=1
+  fi
   meson setup "$out/work/host-tools" "$out/work/mesa" --buildtype plain --wrap-mode nodownload \
     -Dplatforms= -Dgallium-drivers=aurora -Dvulkan-drivers=aurora -Dglx=disabled -Degl=disabled \
     -Dgbm=disabled -Dvideo-codecs= -Dvulkan-layers= -Dllvm=enabled -Dgallium-rusticl=false \
@@ -190,16 +202,51 @@ endian = 'little'
 EOF
 done
 
+# With AURORA_CCACHE, the compilers' names run them through the host's ccache.
+# Its entries hold for this SteamOS release and this llvm-mingw only.
+path=/usr/bin
+cache=()
+if [[ -n $ccache ]]; then
+  mkdir -p "$sysroot/ccache" "$sysroot/tmp/ccache"
+  mount --bind "$ccache" "$sysroot/ccache"
+  printf '#!/bin/bash\nexec %s /host/usr/bin/ccache "$@"\n' "${host[*]}" > "$sysroot/tmp/ccache/launch"
+  for compiler in cc gcc c++ g++ clang clang++; do
+    printf '#!/bin/bash\nexec /tmp/ccache/launch /usr/bin/%s "$@"\n' "$compiler" > "$sysroot/tmp/ccache/$compiler"
+  done
+  chmod 755 "$sysroot"/tmp/ccache/*
+  path=/tmp/ccache:/usr/bin
+  release=$(sha256sum < "$rootfs/usr/lib/os-release")
+  cache=(CCACHE_DIR=/ccache CCACHE_MAXSIZE=2G CCACHE_COMPILERCHECK=content
+    CCACHE_NAMESPACE="${release%% *}-$LLVM_MINGW_SHA256")
+fi
+
 inside() {
-  chroot "$sysroot" /usr/bin/env -i PATH=/usr/bin HOME=/root LANG=C.UTF-8 \
+  chroot "$sysroot" /usr/bin/env -i PATH="$path" HOME=/root LANG=C.UTF-8 "${cache[@]}" \
     MESA_GIT_SHA1_OVERRIDE="$MESA_COMMIT" JOBS="$jobs" /bin/bash -euo pipefail -c \
     'source /etc/makepkg.conf; export CFLAGS CXXFLAGS LDFLAGS; '"$1"
+}
+
+# build NAME SCRIPT: one package, with its log. A failure doesn't stop the
+# others, so one run shows every package that fails.
+failed=()
+build() {
+  if inside "$2" > "$out/work/$1.log" 2>&1; then
+    echo "$1 built"
+  else
+    tail -n 40 "$out/work/$1.log" >&2
+    echo "build-layer: $1 failed" >&2
+    failed+=("$1")
+  fi
 }
 
 # mesa-aurora's native GL and Borealis tree: its _options, LLVM-free, for the
 # Mac's own GPU (its PCIe eGPU drivers and VA-API front end are left out). With
 # the newer wayland-protocols and meson (layer/sources), for this build only.
-inside '
+# Two of its tests, hk_agx3c_direct_refit and hk_gen1_plan_fused, execute
+# shaders on a Vulkan CPU device. SteamOS has none, only a driver that fails
+# here, so they do not run: without a driver they skip. Any other skipped test
+# fails the build.
+build mesa '
 meson() { python3 /src/dl/meson/meson.py "$@"; }
 mkdir -p /build/wayland-protocols
 tar -C /build/wayland-protocols --zstd -xf /src/dl/x86/wayland-protocols-*.pkg.tar.zst usr/share/pkgconfig usr/share/wayland-protocols
@@ -213,16 +260,22 @@ meson setup /build/mesa /src/mesa --prefix /usr --libexecdir lib --sbindir bin -
   -Dlibunwind=disabled -Dvalgrind=disabled --native-file /tmp/tools.ini -Dgallium-rusticl=false \
   -Dllvm=disabled -Ddraw-use-llvm=false -Dspirv-tools=disabled -Dmesa-clc=system -Dprecomp-compiler=system -Dbuild-tests=true
 meson compile -C /build/mesa -j "$JOBS"
-meson test -C /build/mesa --print-errorlogs --num-processes "$JOBS"
+VK_DRIVER_FILES=/nonexistent meson test -C /build/mesa --print-errorlogs --num-processes "$JOBS"
+python3 - /build/mesa/meson-logs/testlog.json <<"PYTHON"
+import json, sys
+tests = [json.loads(line) for line in open(sys.argv[1])]
+skipped = {t["name"].split(":")[-1] for t in tests if t["result"] == "SKIP"}
+print("Mesa tests that did not run:", *sorted(skipped))
+sys.exit(bool(skipped - {"hk_agx3c_direct_refit", "hk_gen1_plan_fused"}))
+PYTHON
 DESTDIR=/out/mesa meson install -C /build/mesa --no-rebuild
 strings /out/mesa/usr/lib/libvulkan_aurora.so | grep -F "(git-${MESA_GIT_SHA1_OVERRIDE:0:10}), Borealis"
-' > "$out/work/mesa.log" 2>&1 || { tail -n 40 "$out/work/mesa.log" >&2; exit 1; }
-echo "Mesa built: $out/stage/mesa"
+'
 
 # gamescope: SteamOS's own commit with the layer's patches, without OpenVR (a
 # Mac has no VR runtime). Its bundled wlroots, libliftoff, vkroots and
 # libdisplay-info are linked in, as SteamOS's package does.
-inside '
+build gamescope '
 meson setup /build/gamescope /src/gamescope --prefix /usr --buildtype plain --wrap-mode nodownload \
   --force-fallback-for=wlroots,libliftoff,vkroots,libdisplay-info,glm,stb \
   -Denable_openvr_support=false -Denable_tests=false -Dbenchmark=disabled -Dpipewire=enabled \
@@ -231,12 +284,11 @@ meson setup /build/gamescope /src/gamescope --prefix /usr --buildtype plain --wr
 meson compile -C /build/gamescope -j "$JOBS"
 DESTDIR=/out/gamescope meson install -C /build/gamescope --no-rebuild --skip-subprojects
 /out/gamescope/usr/bin/gamescope --help 2>&1 | grep -q -- --prefer-drm
-' > "$out/work/gamescope.log" 2>&1 || { tail -n 40 "$out/work/gamescope.log" >&2; exit 1; }
-echo "gamescope built: $out/stage/gamescope"
+'
 
 # lsp-plugins-lv2: the LV2 bundle with the loud_comp latency fix, checked by the
 # same latency test as the [aurora] package.
-inside '
+build lsp-plugins '
 mkdir -p /build && tar -xzf /src/dl/lsp-plugins.tar.gz -C /build
 patch -d /build/lsp-plugins -Np1 < /src/dl/lsp-plugins.patch
 make -C /build/lsp-plugins config VERBOSE=1 FEATURES="lv2 ui xdg" PREFIX=/usr
@@ -247,12 +299,11 @@ LV2_PATH=/build/lsp-root/usr/lib/lv2 /build/lsp-latency-check
 install -d /out/lsp-plugins-lv2/usr/lib /out/lsp-plugins-lv2/usr/share/licenses/lsp-plugins-lv2
 cp -a /build/lsp-root/usr/lib/lv2 /out/lsp-plugins-lv2/usr/lib/
 install -m644 /build/lsp-plugins/COPYING /out/lsp-plugins-lv2/usr/share/licenses/lsp-plugins-lv2/
-' > "$out/work/lsp-plugins.log" 2>&1 || { tail -n 40 "$out/work/lsp-plugins.log" >&2; exit 1; }
-echo "lsp-plugins-lv2 built: $out/stage/lsp-plugins-lv2"
+'
 
 # alsa-lib: Arch Linux's configuration, checked by its own tests. The layer
 # takes the library and its configuration; the UCM profiles come separately.
-inside '
+build alsa-lib '
 mkdir -p /build && tar -xjf /src/dl/alsa-lib.tar.bz2 -C /build
 cd /build/alsa-lib-*
 ./configure --prefix=/usr --without-debug
@@ -265,15 +316,14 @@ cp -a /build/alsa-root/usr/lib/libasound.so* /out/alsa-lib/usr/lib/
 cp -a /build/alsa-root/usr/share/alsa/alsa.conf /build/alsa-root/usr/share/alsa/cards \
   /build/alsa-root/usr/share/alsa/ctl /build/alsa-root/usr/share/alsa/pcm /out/alsa-lib/usr/share/alsa/
 install -m644 COPYING /out/alsa-lib/usr/share/licenses/alsa-lib/
-' > "$out/work/alsa-lib.log" 2>&1 || { tail -n 40 "$out/work/alsa-lib.log" >&2; exit 1; }
-echo "alsa-lib built: $out/stage/alsa-lib"
+'
 
 # FEX as the Steam compatibility tool "FEX (Aurora)", as fex-emu-steam builds
 # and lays it out: FEXCompatTool and the tool's files in its root, FEX in
 # usr/bin. The layer adds compatibilitytool.vdf and fex-compat-tool. Without
 # LTO: SteamOS has no llvm-ar for archives of LLVM bitcode. With the kernel's
 # UAPI headers ahead of SteamOS's.
-inside '
+build fex '
 cmake -S /src/fex -B /build/fex -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
   -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DUSE_LINKER=lld -DENABLE_LTO=OFF -DENABLE_CCACHE=OFF -DTUNE_CPU=none \
   -DBUILD_STEAM_SUPPORT=ON -DBUILD_THUNKS=OFF -DBUILD_TESTING=OFF -DBUILD_FEXCONFIG=OFF -DENABLE_OFFLINE_TELEMETRY=OFF \
@@ -283,16 +333,18 @@ cmake -S /src/fex -B /build/fex -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_CO
 cmake --build /build/fex -j "$JOBS"
 DESTDIR=/out/fex/usr/share/steam/compatibilitytools.d/fex-aurora cmake --install /build/fex
 grep -qF '"$FEX_DESCRIBE"' /out/fex/usr/share/steam/compatibilitytools.d/fex-aurora/VERSIONS.txt
-' > "$out/work/fex.log" 2>&1 || { tail -n 40 "$out/work/fex.log" >&2; exit 1; }
-echo "FEX built: $out/stage/fex"
+'
 
 # FEX's Windows DLLs from the same tree, for Proton ARM64's x86 Windows code:
 # ARM64EC for 64-bit, WOW64 for 32-bit. llvm-mingw cross-builds them; SteamOS's
 # flags are for aarch64 Linux, not these targets. steam-fex puts them in
 # Proton's place.
-inside '
+build fex-dlls '
 unset CFLAGS CXXFLAGS LDFLAGS
 export PATH=/src/llvm-mingw/bin:$PATH
+if [[ -n ${CCACHE_DIR:-} ]]; then
+  export CMAKE_C_COMPILER_LAUNCHER=/tmp/ccache/launch CMAKE_CXX_COMPILER_LAUNCHER=/tmp/ccache/launch
+fi
 dlls=/out/fex/usr/share/steam/compatibilitytools.d/fex-aurora/usr/lib/wine/aarch64-windows
 for target in "arm64ec arm64ec-w64-mingw32 arm64ecfex" "wow64 aarch64-w64-mingw32 wow64fex"; do
   set -- $target
@@ -303,8 +355,7 @@ for target in "arm64ec arm64ec-w64-mingw32 arm64ecfex" "wow64 aarch64-w64-mingw3
   cmake --build /build/fex-$1 -j "$JOBS" --target $3
   install -D -m 644 /build/fex-$1/Bin/lib$3.dll $dlls/lib$3.dll
 done
-' > "$out/work/fex-dlls.log" 2>&1 || { tail -n 40 "$out/work/fex-dlls.log" >&2; exit 1; }
-echo "FEX DLLs built: $out/stage/fex"
+'
 
 # Aurora's Mesa for FEX's x86 guest, 64-bit and 32-bit: the same commit,
 # patches and drivers as the native tree, in place of the guest image's own
@@ -312,7 +363,7 @@ echo "FEX DLLs built: $out/stage/fex"
 # headers and compiler runtime of layer/x86-headers, here only. No Xlib
 # display leases: the image has no libXrandr, as Valve's build had none.
 # A release build, as mesa-aurora-fex-guest's (SteamOS's flags are aarch64's).
-inside '
+build mesa-x86 '
 unset CFLAGS CXXFLAGS LDFLAGS
 meson() { python3 /src/dl/meson/meson.py "$@"; }
 g=/usr/share/guestos/fex-mesa
@@ -348,5 +399,6 @@ for arch in x86_64 i686; do
   DESTDIR=/out/mesa-x86$g meson install -C /build/mesa-$arch --no-rebuild
 done
 rm -rf /out/mesa-x86$g/usr/include /out/mesa-x86$g/usr/lib/pkgconfig /out/mesa-x86$g/usr/lib32/pkgconfig
-' > "$out/work/mesa-x86.log" 2>&1 || { tail -n 40 "$out/work/mesa-x86.log" >&2; exit 1; }
-echo "x86 Mesa built: $out/stage/mesa-x86"
+'
+
+(( ${#failed[@]} == 0 )) || { echo "build-layer: failed: ${failed[*]}" >&2; exit 1; }
