@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+"""In the place of iwd: a Wi-Fi card that finds no network. With it, the
+installer's menu opens and waits for a person."""
+import asyncio
+
+from dbus_fast import BusType, Message, Variant
+from dbus_fast.aio import MessageBus
+
+STATION = '/net/connman/iwd/0/4'
+ANSWERS = {
+    'GetManagedObjects': ('a{oa{sa{sv}}}', [{STATION: {
+        'net.connman.iwd.Station': {'Scanning': Variant('b', False)},
+        'net.connman.iwd.Device': {'Name': Variant('s', 'wlan0')}}}]),
+    'GetOrderedNetworks': ('a(on)', [[]]),
+    'Get': ('v', [Variant('b', False)]),
+    'Scan': ('', []),
+}
+
+
+async def main():
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    bus.add_message_handler(lambda message: Message.new_method_return(message, *ANSWERS[message.member])
+                            if message.member in ANSWERS else None)
+    await bus.request_name('net.connman.iwd')
+    await bus.wait_for_disconnect()
+
+asyncio.run(main())

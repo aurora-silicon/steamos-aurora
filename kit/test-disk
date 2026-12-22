@@ -6,6 +6,8 @@
 #        test-disk attach   (again); prints the disk
 set -euo pipefail
 export PATH=/usr/bin
+# What goes wrong is in the report too, there may be nobody at the screen.
+exec 2> >(exec tee -a /report/test-disk.txt >&2)
 fail() { echo "test-disk: $*" >&2; exit 1; }
 state=/kit/disk
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }

@@ -55,7 +55,11 @@ ln -s kit/start "$new/shutdown"
 echo "$memory" > "$new/kit/memory"
 mount --bind /kit/bundle "$new/bundle"
 for fs in dev proc sys run; do mount --rbind "/$fs" "$new/$fs"; done
-chroot "$new" /kit/test-disk create || fatal "the test disk could not be made"
+chroot "$new" /kit/test-disk create || {
+  echo "AURORA KIT: STOPPED: the test disk could not be made" > "$new/report/summary.txt"
+  chroot "$new" /kit/last-report 0-summary &
+  fatal "the test disk could not be made"
+}
 for fs in run sys proc dev; do umount -R -l "${new:?}/$fs"; done
 umount "$new/bundle"
 kill "$feeder"

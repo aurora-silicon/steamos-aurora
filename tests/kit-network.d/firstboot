@@ -1,0 +1,18 @@
+#!/bin/bash
+# In the place of firstboot/firstboot, with its own network step and its report:
+# "SteamOS" is one small file.
+work=/run/steamos-firstboot
+mkdir -p "$work"
+exec > >(tee "$work/report.txt") 2>&1
+VALVE_MIRROR=$(sed -n 's/.*kit\.mirror=\([^ ]*\).*/\1/p' /run/initramfs/kit/arguments)
+export VALVE_MIRROR
+echo "== the installer runs"
+if grep -q 'test\.case=gone-before-installer' /run/initramfs/kit/arguments; then sleep 8; fi
+if /usr/lib/steamos-aurora/network && curl -sSf -o /dev/null --max-time 60 "$VALVE_MIRROR/steamos.raucb"; then
+  echo "RESULT: SteamOS installed; restarting into it"
+  systemctl reboot
+else
+  echo "FAIL  the install did not finish; starting this Mac again resumes it"
+  echo "RESULT: 1 check(s) failed"
+fi
+exit 0

@@ -1,0 +1,405 @@
+#!/usr/bin/python3
+"""The hardware kit with nobody at the Mac: does its result arrive, whatever the
+network does, and does it still end by itself when there is none?
+
+Each case is a machine of its own (tests/kit-network-machine), User Mode Linux
+that starts the kit's own first program. The kit then runs its plan with real
+systemd, networkd and NetworkManager and real restarts, up to the summary and the
+restart of the machine. Its disk, SteamOS and the checks are stand-ins
+(kit-network.d). This program is the rest of the network: the cable, a DHCP
+server, a server with "SteamOS", and kit/receive-report. Its link counts as a
+Thunderbolt one to udev, which SteamOS's NetworkManager gives no real address
+without the kit's rule.
+
+usage: kit-network [--kit DIR] [--jobs N] [--limit SECONDS] MACHINE_DIR WORK [CASE...]
+  DIR      another version of kit/, to see what fails with it
+  SECONDS  how long a case may take (600)
+
+Needs x86_64, user namespaces and /dev/net/tun, no root. What only a Mac shows:
+its adapters and Thunderbolt, their drivers, and SteamOS itself.
+"""
+import argparse
+import http.server
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+STANDINS = HERE / 'kit-network.d'
+HERE_ADDRESS, MAC_ADDRESS = '192.0.2.1', '192.0.2.103'
+STEP = r'== step {} runs'
+SUMMARY = r'^The Mac restarts in'
+INSTALLER = r'^== the installer runs'
+SENTENCE = 'no network after two minutes: '
+
+
+class Outside:
+    """What the machine is connected to. Everything is there unless a case says
+    otherwise; the cases change it while the machine runs."""
+
+    def __init__(self, work, kit, case):
+        self.work, self.kit, self.receiver = work, kit, None
+        self.dhcp = 'no-dhcp' not in case.get('without', ())
+        self.internet = 'internet' not in case.get('without', ())
+        run('ip', 'link', 'set', 'lo', 'up')
+        run('ip', 'tuntap', 'add', 'dev', 'tap0', 'mode', 'tap')
+        run('ip', 'link', 'set', 'tap0', 'up')
+        self.cable(True)
+        threading.Thread(target=self.serve_dhcp, daemon=True).start()
+        outside = self
+
+        class SteamOS(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if not outside.internet:
+                    time.sleep(3600)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'SteamOS')
+
+            def log_message(self, *_):
+                pass
+        server = http.server.ThreadingHTTPServer((HERE_ADDRESS, 8080), SteamOS)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        if 'receiver' not in case.get('without', ()):
+            self.receive()
+
+    def cable(self, there):
+        """Out, nobody answers any more. The link itself stays: User Mode Linux's
+        card does not come back when this end of it was down."""
+        self.connected = there
+        run('ip', 'addr', 'replace' if there else 'del', f'{HERE_ADDRESS}/24', 'dev', 'tap0')
+
+    def receive(self):
+        self.receiver = subprocess.Popen(
+            [self.kit / 'receive-report', self.work / 'report', HERE_ADDRESS, '8099'],
+            stdout=open(self.work / 'receiver.log', 'a'), stderr=subprocess.STDOUT)
+
+    def receive_nothing(self):
+        """A receiver that takes the connection and never answers."""
+        listener = socket.create_server((HERE_ADDRESS, 8099))
+        self.held = []
+
+        def hold():
+            while True:
+                self.held.append(listener.accept())
+        threading.Thread(target=hold, daemon=True).start()
+
+    def stop_receiving(self):
+        self.receiver.kill()
+        self.receiver.wait()
+
+    def serve_dhcp(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as wire:
+            wire.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            wire.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'tap0')
+            wire.bind(('', 67))
+            while True:
+                packet = wire.recv(4096)
+                options, at = {}, 240
+                while at < len(packet) and packet[at] != 255:
+                    if packet[at]:
+                        options[packet[at]] = packet[at + 2:at + 2 + packet[at + 1]]
+                        at += 1 + packet[at + 1]
+                    at += 1
+                kind = {b'\1': 2, b'\3': 5}.get(options.get(53))
+                if not kind or not (self.dhcp and self.connected):
+                    continue
+                here, there = socket.inet_aton(HERE_ADDRESS), socket.inet_aton(MAC_ADDRESS)
+                reply = (b'\2' + packet[1:3] + b'\0' + packet[4:8] + bytes(8) + there + bytes(8) + packet[28:44] + bytes(192)
+                         + b'\x63\x82\x53\x63' + bytes([53, 1, kind, 54, 4]) + here + b'\x33\4' + struct.pack('!I', 43200)
+                         + b'\1\4\xff\xff\xff\0\3\4' + here + b'\6\4' + here + b'\xff')
+                try:
+                    wire.sendto(reply.ljust(300, b'\0'), ('255.255.255.255', 68))
+                except OSError:    # the cable is out
+                    pass
+
+
+# Each case: what is missing from the start (without), what happens after which
+# line on the Mac's screen, that many seconds later (events), and what must hold
+# at the end. "plug" puts a network adapter into the running machine.
+CASES = {
+    'all-steps': {'arguments': 'kit.stages=all', 'result': 'PASS', 'alive': range(1, 9)},
+    # Longer than the installer's own 20 seconds, once for each reason.
+    'late-dhcp': {'without': ['no-dhcp'], 'events': [(INSTALLER + '|^Waiting for a network', 75, 'dhcp')], 'result': 'PASS, without the update and slot B'},
+    'late-adapter': {'adapter': False, 'events': [(INSTALLER + '|^Waiting for a network', 45, 'plug')], 'result': 'PASS, without the update and slot B'},
+    'no-adapter': {'adapter': False, 'result': 'FAIL (firstboot install)', 'reason': SENTENCE + 'no Ethernet port', 'reports': []},
+    'no-dhcp': {'without': ['no-dhcp'], 'result': 'FAIL (firstboot install)', 'reason': SENTENCE + 'no address by DHCP on ', 'reports': []},
+    # The receiver is in reach here, SteamOS is not.
+    'no-internet': {'without': ['internet'], 'result': 'FAIL (firstboot install)', 'reason': SENTENCE + 'there is an address', 'reports': ['1-install', '1-summary']},
+    # The menu must not open after the kit's own look at the network either.
+    'gone-before-installer': {'events': [(INSTALLER, 1, 'no-cable'), (SUMMARY, 20, 'cable')], 'result': 'FAIL (firstboot install)',
+                              'reason': 'network: FAIL no wired network and no Wi-Fi device', 'reports': ['1-summary']},
+    'back-for-the-summary': {'without': ['no-dhcp'], 'events': [(SUMMARY, 15, 'dhcp')], 'result': 'FAIL (firstboot install)', 'reason': SENTENCE, 'reports': ['1-summary']},
+    # networkd asks for an address less and less often: after 62 seconds, then after 124.
+    'gone-in-step-2': {'wait': 200, 'events': [(STEP.format(2), 0, 'no-cable'), (SUMMARY, 70, 'cable')], 'result': 'PASS, without the update and slot B', 'reports': ['1-install', '2-summary'],
+                       'screen': 'has not arrived'},
+    'gone-for-good': {'events': [(STEP.format(2), 0, 'no-cable')], 'result': 'PASS, without the update and slot B', 'reports': ['1-install'], 'screen': 'has not arrived'},
+    'no-receiver': {'without': ['receiver'], 'result': 'PASS, without the update and slot B', 'reports': [], 'screen': 'has not arrived'},
+    # One try takes two minutes.
+    'receiver-hangs': {'wait': 200, 'events': [(STEP.format(2), 0, 'receiver-hangs')], 'result': 'PASS, without the update and slot B', 'reports': ['1-install'], 'screen': 'has not arrived'},
+    'step-fails': {'arguments': 'test.case=step-fails', 'result': 'FAIL (A checks)', 'reason': 'a check that fails', 'reports': ['1-install', '2-checks', '2-summary']},
+    'emergency': {'arguments': 'test.case=emergency', 'result': 'FAIL (A checks)', 'reason': 'the system stopped in emergency mode', 'reports': ['1-install', '2-summary']},
+    'disk-gone': {'arguments': 'test.case=disk-gone', 'result': 'FAIL (firstboot install)', 'reason': 'the test disk did not come back', 'reports': ['1-summary']},
+    # The kit's own RAM disk, which it makes before any systemd has run.
+    'real-disk': {'arguments': 'test.case=real-disk', 'result': 'PASS, without the update and slot B', 'disk': 'Aurora test: another system'},
+    'no-drive': {'arguments': 'kit.disk=usb:NONE', 'stopped': 'no USB drive with the serial number NONE', 'reports': ['0-summary']},
+    # Without kit.report= nothing of this happens: the menu waits for a person.
+    'with-a-person': {'without': ['no-dhcp'], 'report': False, 'menu': True},
+}
+
+
+def run(*command, **others):
+    return subprocess.run([str(word) for word in command], check=True, **others)
+
+
+def initramfs(machine, kit, target):
+    """The kit's initramfs with the stand-ins."""
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        files = Path(directory) / 'files'
+        run('cp', '-a', '--reflink=auto', machine / 'early', files)
+        shutil.copytree(kit, files / 'kit', symlinks=True, dirs_exist_ok=True)
+        inside = files / 'kit'
+        shutil.copy(kit / 'init', files / 'init')
+        for name in 'test-disk', 'boot-disk', 'checks':
+            shutil.move(inside / name, inside / f'{name}.real')
+            shutil.copy(STANDINS / name, inside / name)
+        shutil.copy(STANDINS / 'first', files / 'first')
+        (inside / 'version').write_text('of tests/kit-network\n')
+        (inside / 'release').write_text('BUNDLE_URL=https://steamos.invalid/x\n')
+        root = kit.parent if (kit.parent / 'firstboot').is_dir() else HERE.parent
+        both, first, slot = (inside / 'systems' / name for name in ('both', 'firstboot', 'slot'))
+
+        def put(target, source=None, text=None, mode=0o644):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if text is None:
+                shutil.copy(source, target)
+            else:
+                target.write_text(text)
+            target.chmod(mode)
+
+        def link(target, to):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(to)
+        # To udev the adapter is what the kernel calls a Thunderbolt link.
+        put(both / 'usr/lib/udev/rules.d/85-kit-network.rules',
+            text='SUBSYSTEM=="net", KERNEL=="vec*|eth*|en*", ENV{ID_NET_DRIVER}="thunderbolt-net"\n')
+        put(first / 'usr/lib/steamos-aurora/network', root / 'firstboot/network', mode=0o755)
+        put(first / 'usr/lib/steamos-aurora/firstboot', STANDINS / 'firstboot', mode=0o755)
+        put(first / 'usr/lib/systemd/system/steamos-firstboot.service', root / 'firstboot/units/steamos-firstboot.service')
+        put(first / 'usr/lib/kit-network/iwd', STANDINS / 'iwd', mode=0o755)
+        put(first / 'usr/lib/systemd/system/iwd.service', text='[Service]\nType=dbus\nBusName=net.connman.iwd\nExecStart=/usr/lib/kit-network/iwd\n')
+        wants = first / 'etc/systemd/system/multi-user.target.wants'
+        for unit in 'steamos-firstboot', 'systemd-networkd', 'systemd-resolved', 'iwd':
+            link(wants / f'{unit}.service', f'/usr/lib/systemd/system/{unit}.service')
+        link(first / 'etc/systemd/system/default.target', '/usr/lib/systemd/system/multi-user.target')
+        link(slot / 'etc/systemd/system/default.target', '/usr/lib/systemd/system/graphical.target')
+        link(slot / 'etc/systemd/system/multi-user.target.wants/NetworkManager.service', '/usr/lib/systemd/system/NetworkManager.service')
+        for unit in 'systemd-networkd', 'systemd-networkd.socket', 'kit-sound-gate':
+            name = unit if '.' in unit else f'{unit}.service'
+            link(slot / 'etc/systemd/system' / name, '/dev/null')
+        for system in both, first, slot:
+            run('chmod', '-R', 'a+rX', system)
+        with open(target, 'wb') as out:
+            names = subprocess.run(['find', '.', '-mindepth', '1', '-print0'], cwd=files, check=True, capture_output=True).stdout
+            archive = subprocess.Popen(['bsdtar', '--null', '--uid', '0', '--gid', '0', '--no-recursion', '--format', 'newc', '-cf', '-', '-T', '-'],
+                                       cwd=files, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            packed = subprocess.Popen(['zstd', '-q', '-3'], stdin=archive.stdout, stdout=out)
+            archive.stdin.write(b'\0'.join(sorted(names.strip(b'\0').split(b'\0'))) + b'\0')
+            archive.stdin.close()
+            if archive.wait() or packed.wait():
+                sys.exit('kit-network: no initramfs')
+
+
+def console_command(work, command):
+    """To the machine's own management console (mconsole)."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as wire, tempfile.TemporaryDirectory() as directory:
+        wire.bind(f'{directory}/answer')
+        wire.settimeout(10)
+        text = command.encode()
+        wire.sendto(struct.pack('=III512s', 0xcafebabe, 2, len(text), text), str(work / 'uml/kit/mconsole'))
+        return wire.recv(4096)[12:].rstrip(b'\0').decode(errors='replace')
+
+
+NETWORK = 'vec0:transport=tap,ifname=tap0,depth=64'
+
+
+def play(name, machine, kit, work, memory, limit):
+    """One case, in a network namespace of its own. Its lines on the screen, each
+    with its time, go to screen.log."""
+    case = CASES[name]
+    outside = Outside(work, kit, case)
+    arguments = [(kit / 'cmdline').read_text().split('\n')]
+    arguments = [word for line in arguments[0] if not line.startswith('#') for word in line.replace(',@AUDIO@', '').split()]
+    arguments += [f'kit.mirror=http://{HERE_ADDRESS}:8080', f'kit.wait={case.get("wait", 120)}', *case.get('arguments', 'kit.stages=install').split()]
+    if 'test.case' in case.get('arguments', ''):
+        arguments.append('kit.stages=install')
+    if case.get('report', True):
+        arguments.append(f'kit.report=http://{HERE_ADDRESS}:8099')
+    if case.get('adapter', True):
+        arguments.append(NETWORK)
+    actions = {
+        'dhcp': lambda: setattr(outside, 'dhcp', True),
+        'cable': lambda: outside.cable(True), 'no-cable': lambda: outside.cable(False),
+        'plug': lambda: print('plugged in:', console_command(work, f'config {NETWORK}'), flush=True),
+        'receiver-hangs': lambda: (outside.stop_receiving(), outside.receive_nothing()),
+    }
+    due, waiting = [], list(case.get('events', ()))
+    (work / 'uml').mkdir()
+    machine_runs = subprocess.Popen(
+        [machine / 'linux', 'mem=900M', 'noreboot', 'umid=kit', f'uml_dir={work}/uml/', f'initrd={work.parent}/kit-network.img', 'rdinit=/first',
+         f'test.bundle={machine}', 'con=null', 'con0=null,fd:1', 'con1=null,fd:1', 'console=tty0', 'loglevel=4', *arguments],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**os.environ, 'TMPDIR': str(memory)})
+    started, menu = time.monotonic(), False
+    killer = threading.Timer(limit, machine_runs.kill)
+    killer.start()
+    lines = []
+
+    def clock():
+        while machine_runs.poll() is None:
+            for one in [one for one in due if one[0] <= time.monotonic()]:
+                due.remove(one)
+                print(f'{time.monotonic() - started:6.1f} {one[1]}', flush=True)
+                actions[one[1]]()
+            time.sleep(0.2)
+    threading.Thread(target=clock, daemon=True).start()
+    with open(work / 'screen.log', 'w') as log:
+        for raw in machine_runs.stdout:
+            line = re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]|[\x00-\x08\x0b-\x1f]', '', raw.decode(errors='replace')).strip()
+            now = time.monotonic() - started
+            print(f'{now:6.1f} {line}', file=log, flush=True)
+            lines.append((now, line))
+            for event in [event for event in waiting if re.search(event[0], line)]:
+                waiting.remove(event)
+                due.append((time.monotonic() + event[1], event[2]))
+            if case.get('menu') and 'SteamOS downloads about' in line:
+                menu = True
+                threading.Timer(20, machine_runs.kill).start()
+    killer.cancel()
+    machine_runs.wait()
+    if outside.receiver:
+        outside.receiver.kill()
+    return check(name, case, work, lines, menu, time.monotonic() - started, limit)
+
+
+def check(name, case, work, lines, menu, took, limit):
+    wrong = []
+    text = '\n'.join(line for _, line in lines)
+
+    def when(pattern):
+        return next((at for at, line in lines if re.search(pattern, line)), None)
+    if case.get('menu'):
+        return [] if menu else ["the installer's Wi-Fi menu did not open for a person"]
+    if took >= limit - 1:
+        wrong.append(f'the machine did not restart by itself in {limit} seconds')
+    if 'SteamOS downloads about' in text:
+        wrong.append("the installer's Wi-Fi menu opened")
+    if 'stopped' in case:
+        if case['stopped'] not in text or not when('^AURORA KIT: STOPPED'):
+            wrong.append(f'the screen does not say "{case["stopped"]}"')
+        summary = 'AURORA KIT: STOPPED'
+    else:
+        summary = f'RESULT: {case["result"]}'
+        if f'\n{summary}\n' not in text:
+            wrong.append(f'the screen does not say "{summary}"')
+        # From the end of the last start to the summary: no longer than before.
+        ends = [at for at, line in lines if re.search('reboot: |Rebooting|== step .* runs|^FAIL  the install|^no network after|test-disk: ', line)]
+        shown = when('^RESULT: (PASS|FAIL)')
+        if shown and ends and shown - max(at for at in ends if at < shown) > 40:
+            wrong.append(f'the summary took {shown - max(at for at in ends if at < shown):.0f} seconds')
+    if case.get('reason') and case['reason'] not in text:
+        wrong.append(f'the screen does not say "{case["reason"]}"')
+    if case.get('screen') and case['screen'] not in text:
+        wrong.append(f'the screen does not say that the report {case["screen"]}')
+    # The kernel's own /dev has no /dev/fd: what needs it looks at nothing.
+    if '/dev/fd/' in text:
+        wrong.append('something needs /dev/fd before it is there')
+    # What came over the network.
+    archives = sorted((work / 'report').glob('*.tar.gz')) if (work / 'report').exists() else []
+    names = [re.sub(r'^[0-9TZ]*-|\.tar\.gz$', '', archive.name) for archive in archives]
+    wanted = case.get('reports', ['1-install', '2-checks', '2-summary'])
+    if name == 'all-steps':
+        wanted = ['1-install', '2-checks', '3-update', '4-checks-and-back', '5-checks-and-cut', '6-cut-before-starts', '7-update', '8-checks-after-cuts', '8-summary']
+    if names != wanted:
+        wrong.append(f'the receiver got {names}, not {wanted}')
+    if wanted and wanted[-1].endswith('summary') and names and names[-1] == wanted[-1]:
+        with tarfile.open(archives[-1]) as last:
+            found = last.extractfile('./summary.txt').read().decode()
+            if summary not in found or case.get('reason', '') not in found and 'stopped' not in case:
+                wrong.append('the last report has another summary than the screen')
+            if 'stopped' in case:
+                if case['stopped'] not in last.extractfile('./test-disk.txt').read().decode():
+                    wrong.append('the last report does not say why')
+            elif not last.extractfile('./dmesg.txt').read():
+                wrong.append("the last report has no kernel messages")
+            if 'disk' in case and case['disk'] not in last.extractfile('./2-checks/disk.json').read().decode():
+                wrong.append('the last report does not have the test disk')
+            if name == 'all-steps' and 'the disk starts A,' not in last.extractfile('./8-checks-after-cuts/next-start.txt').read().decode():
+                wrong.append('the last report does not say what the disk starts')
+        if 'The report has arrived' not in text and 'stopped' not in case:
+            wrong.append('the screen does not say that the report arrived')
+        if summary not in (work / 'receiver.log').read_text():
+            wrong.append("the receiver's screen does not show the result")
+    if case.get('alive'):
+        alive = (work / 'report/alive.txt').read_text() if (work / 'report/alive.txt').exists() else ''
+        for step in case['alive']:
+            if f'alive: step {step}-' not in alive:
+                wrong.append(f'no sign of life in step {step}')
+    return wrong
+
+
+def main():
+    parser = argparse.ArgumentParser(usage=__doc__.split('usage: ')[1].split('\n\n')[0])
+    parser.add_argument('--kit', type=Path, default=HERE.parent / 'kit')
+    parser.add_argument('--jobs', type=int, default=4)
+    parser.add_argument('--limit', type=int, default=600)
+    parser.add_argument('--inside')
+    parser.add_argument('machine', type=Path)
+    parser.add_argument('work', type=Path)
+    parser.add_argument('cases', nargs='*')
+    given = parser.parse_args()
+    machine, kit, work = given.machine.resolve(), given.kit.resolve(), given.work.resolve()
+    if given.inside:
+        wrong = play(given.inside, machine, kit, work, Path(os.environ['TMPDIR']), given.limit)
+        for line in wrong:
+            print('WRONG', line)
+        sys.exit(bool(wrong))
+    if unknown := set(given.cases) - set(CASES):
+        sys.exit(f'kit-network: no case {" ".join(unknown)}')
+    work.mkdir(parents=True)
+    initramfs(machine, kit, work / 'kit-network.img')
+    failed = []
+
+    def one(name):
+        (work / name).mkdir()
+        # The machine's memory: a file, and slow on a disk.
+        with tempfile.TemporaryDirectory(dir='/dev/shm', prefix='kit-network.') as memory, open(work / name / 'test.log', 'w') as log:
+            done = subprocess.run(['unshare', '--user', '--map-root-user', '--net', '--pid', '--fork', '--kill-child', '--mount-proc', sys.executable, '-B', __file__,
+                                   '--kit', kit, '--limit', str(given.limit), '--inside', name, machine, work / name],
+                                  stdout=log, stderr=subprocess.STDOUT, env={**os.environ, 'TMPDIR': memory})
+        output = (work / name / 'test.log').read_text()
+        if done.returncode:
+            failed.append(name)
+        print(f'{"FAIL " if done.returncode else "ok   "} {name}', *[f'\n        {line[6:]}' for line in output.splitlines() if line.startswith('WRONG')], flush=True)
+        if done.returncode and 'WRONG' not in output:
+            print(output)
+    with ThreadPoolExecutor(given.jobs) as pool:
+        list(pool.map(one, given.cases or CASES))
+    (work / 'kit-network.img').unlink()
+    if failed:
+        sys.exit(f'kit-network: FAIL: {" ".join(failed)} (logs in {work})')
+    print('kit-network: the result arrives, or the Mac says why not and restarts')
+
+
+if __name__ == '__main__':
+    main()

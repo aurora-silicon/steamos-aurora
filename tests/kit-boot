@@ -176,6 +176,8 @@ while :; do
   (( SECONDS - started > 3 )) || { echo "kit-boot: the kit ends at once" >&2; break; }
   stage=next started=$SECONDS
 done
+# With the summary on its screen the kit sends everything once more, by itself.
+for _ in $(seq 50); do [[ -z $(find "$work/report" -name '*-summary.tar.gz') ]] || break; sleep 1; done
 sleep 1
 tail -c 6000 "$log" | tr -d '\r'
 ls -l "$work/report"
@@ -196,4 +198,8 @@ tr -d '\r' < "$log" | sed -n '/^1\. firstboot: /,/^RESULT: /p' > "$work/steps.tx
 # for it, which udevadm leaves out where it takes the kit for a chroot.
 if grep -a 'Running in chroot, ignoring' "$log"; then echo "kit-boot: FAIL: udevadm did nothing" >&2; exit 1; fi
 diff "$work/expected.txt" "$work/steps.txt" || { echo "kit-boot: FAIL" >&2; exit 1; }
+last=$(find "$work/report" -name '*-8-summary.tar.gz')
+[[ -n $last ]] || { echo "kit-boot: FAIL: the last report did not arrive" >&2; exit 1; }
+tar -xOf "$last" ./8-checks-after-cuts/next-start.txt | grep '^the disk starts A,' \
+  || { echo "kit-boot: FAIL: the last report does not say what the disk starts" >&2; exit 1; }
 echo "kit-boot: the kit ran all of its steps"

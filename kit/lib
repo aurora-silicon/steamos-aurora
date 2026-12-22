@@ -54,7 +54,7 @@ send_report() { # NAME
   url=$(argument report)
   [[ -n $url ]] || return 0
   hide_addresses "$out"
-  tar -C "$report" -cz . | curl -sSf --max-time 120 -T - "${url%/}/$1.tar.gz" || echo "kit: the report could not be sent"
+  tar -C "$report" -cz . | curl -sSf --connect-timeout 15 --max-time 120 -T - "${url%/}/$1.tar.gz" || echo "kit: the report could not be sent"
 }
 
 finish_step() {
