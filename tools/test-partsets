@@ -50,7 +50,7 @@ check() { # WHAT CONDITION...
 }
 uuid() { printf '00000000-0000-0000-0000-%012d' "$1"; }
 count=0
-start() { # DROPPED-RELOADS PARTITION...
+start() { # DROPPED-RELOADS PARTITION..., in an encrypted slot with encrypted=1
   local name number
   root=$work/start-$(( ++count ))
   mkdir -p "$root"/{usr,stand-ins,dev/disk/by-partuuid,run,proc,efi/SteamOS/partsets}
@@ -58,7 +58,10 @@ start() { # DROPPED-RELOADS PARTITION...
   mount --bind "$work/stand-ins" "$root/stand-ins"
   for name in lib lib64; do [[ ! -e /$name ]] || ln -s "usr/$name" "$root/$name"; done
   ln -s usr/bin "$root/bin"
-  install -m 755 "$script" "$root/steamos-partsets"
+  # Only an encrypted slot's initramfs has the keymap for the password.
+  sed 's|/usr/lib/steamos-aurora/unlock.keymap|/unlock.keymap|' "$script" > "$root/steamos-partsets"
+  chmod 755 "$root/steamos-partsets"
+  [[ -z ${encrypted:-} ]] || : > "$root/unlock.keymap"
   echo "$1" > "$root/drop"; shift
   : > "$root/read"
   echo "ro steamos.efi=PARTUUID=$(uuid 1)" > "$root/proc/cmdline"
@@ -91,4 +94,10 @@ check "the other slot may lack a partition" test "$status $tries $names" = "0 1 
 start 0 1 2 4 5 6 7
 check "this slot may not" test "$status $names" = "1 6"
 check "and the log names it" grep -q "try 6: udev has not made /dev/disk/by-partsets/self/var$" "$root/log"
+encrypted=1 start 0 {1..7}
+check "an encrypted slot does not wait for var and home" test "$status $tries $names" = "0 1 4"
+check "and they have no name" test ! -e "$root/dev/disk/by-partsets/self/var" -a ! -e "$root/dev/disk/by-partsets/shared/home"
+encrypted=1 start 1 {1..7}
+check "and it sends a dropped reload again" test "$status $tries $names" = "0 2 4"
+check "and the log names only what it waits for" test "$(grep -oE "[a-z]+/(efi|rootfs|var|home)" "$root/log" | sort | xargs)" = "other/efi other/rootfs self/efi self/rootfs"
 exit "$failed"
