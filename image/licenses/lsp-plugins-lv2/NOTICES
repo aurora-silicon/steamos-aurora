@@ -1,0 +1,429 @@
+The copyright notices of the files in the source of lsp-plugins-lv2 that are under other
+licences than the GPL or the LGPL. Not all of them are compiled into the package.
+
+==============================================================================
+modules/lsp-3rd-party/include/steinberg/vst2.h:
+
+Copyright 2026 Linux Studio Plugins Project <lsp.plugin@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THIS SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+==============================================================================
+modules/lsp-3rd-party/include/steinberg/vst2main.h, modules/lsp-3rd-party/include/steinberg/vst2_keytable.h:
+
+Copyright 2017 Linux Studio Plugins Project <lsp.plugin@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THIS SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/options/options.h, modules/lsp-3rd-party/include/lv2/midi/midi.h, modules/lsp-3rd-party/include/lv2/port-groups/port-groups.h and 9 more:
+
+Copyright 2012-2016 David Robillard <d@drobilla.net>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/time/time.h:
+
+Copyright 2011-2016 David Robillard <d@drobilla.net>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/atom/atom.h, modules/lsp-3rd-party/include/lv2/atom/forge.h, modules/lsp-3rd-party/include/lv2/instance-access/instance-access.h and 2 more:
+
+Copyright 2008-2016 David Robillard <d@drobilla.net>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/atom/util.h, modules/lsp-3rd-party/include/lv2/event/event-helpers.h:
+
+Copyright 2008-2015 David Robillard <d@drobilla.net>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/core/lv2_util.h:
+
+Copyright 2016 David Robillard <d@drobilla.net>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/core/lv2.h:
+
+Copyright 2006-2020 David Robillard <d@drobilla.net>
+Copyright 2006-2012 Steve Harris <steve@plugin.org.uk>
+Copyright 2000-2002 Richard W.E. Furse, Paul Barton-Davis, Stefan Westerfeld.
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/core/attributes.h:
+
+Copyright 2018 David Robillard <d@drobilla.net>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/ui/ui.h:
+
+Copyright 2009-2016 David Robillard <d@drobilla.net>
+Copyright 2006-2011 Lars Luthman <lars.luthman@gmail.com>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/dynmanifest/dynmanifest.h:
+
+Copyright 2008-2011 Stefano D'Angelo <zanga.mail@gmail.com>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/state/state.h:
+
+Copyright 2010-2016 David Robillard <d@drobilla.net>
+Copyright 2010 Leonard Ritter <paniq@paniq.org>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/buf-size/buf-size.h, modules/lsp-3rd-party/include/lv2/resize-port/resize-port.h:
+
+Copyright 2007-2016 David Robillard <d@drobilla.net>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/urid/urid.h:
+
+Copyright 2008-2016 David Robillard <d@drobilla.net>
+Copyright 2011 Gabriel M. Beddingfield <gabrbedd@gmail.com>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/lv2/event/event.h:
+
+Copyright 2008-2016 David Robillard <d@drobilla.net>
+Copyright 2006-2007 Lars Luthman <lars.luthman@gmail.com>
+SPDX-License-Identifier: ISC
+
+==============================================================================
+modules/lsp-3rd-party/include/ardour/inline-display.h:
+
+Copyright 2012 David Robillard <http://drobilla.net>
+Copyright 2016 Robin Gareus <robin@gareus.org>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THIS SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+==============================================================================
+modules/lsp-3rd-party/include/clap/clap.h:
+
+CLAP - CLever Audio Plugin
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Copyright (c) 2014...2022 Alexandre BIQUE <bique.alexandre@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/pod/vararg.h, modules/lsp-3rd-party/include/pw-headers/spa/monitor/utils.h, modules/lsp-3rd-party/include/pw-headers/spa/utils/names.h and 12 more:
+
+SPDX-FileCopyrightText: Copyright © 2019 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/pod/vararg.h, modules/lsp-3rd-party/include/pw-headers/spa/pod/iter.h, modules/lsp-3rd-party/include/pw-headers/spa/pod/compare.h and 234 more:
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/pod/iter.h, modules/lsp-3rd-party/include/pw-headers/spa/pod/compare.h, modules/lsp-3rd-party/include/pw-headers/spa/pod/dynamic.h and 135 more:
+
+SPDX-FileCopyrightText: Copyright © 2018 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/monitor/type-info.h:
+
+SPDX-FileCopyrightText: Copyright © 2021 Collabora Ltd.
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/monitor/event.h, modules/lsp-3rd-party/include/pw-headers/spa/utils/json.h, modules/lsp-3rd-party/include/pw-headers/spa/utils/json-core.h and 3 more:
+
+SPDX-FileCopyrightText: Copyright © 2020 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/filter-graph/filter-graph.h, modules/lsp-3rd-party/include/pw-headers/spa/param/audio/raw-json.h, modules/lsp-3rd-party/include/pw-headers/spa/control/ump-utils.h:
+
+SPDX-FileCopyrightText: Copyright © 2024 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/debug/log.h, modules/lsp-3rd-party/include/pw-headers/spa/debug/file.h, modules/lsp-3rd-party/include/pw-headers/spa/utils/json-pod.h:
+
+SPDX-FileCopyrightText: Copyright © 2022 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/debug/context.h, modules/lsp-3rd-party/include/pw-headers/spa/utils/ratelimit.h, modules/lsp-3rd-party/include/pw-headers/spa/utils/atomic.h and 26 more:
+
+SPDX-FileCopyrightText: Copyright © 2023 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/utils/ansi.h, modules/lsp-3rd-party/include/pw-headers/spa/utils/string.h:
+
+SPDX-FileCopyrightText: Copyright © 2021 Red Hat, Inc.
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/utils/cleanup.h:
+
+SPDX-FileCopyrightText: Copyright © 2023 PipeWire authors
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/utils/overflow.h, modules/lsp-3rd-party/include/pw-headers/spa/utils/json-builder.h:
+
+SPDX-FileCopyrightText: Copyright © 2026 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/support/thread.h, modules/lsp-3rd-party/include/pw-headers/spa/support/plugin-loader.h, modules/lsp-3rd-party/include/pw-headers/spa/support/i18n.h and 8 more:
+
+SPDX-FileCopyrightText: Copyright © 2021 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/interfaces/audio/aec.h:
+
+SPDX-FileCopyrightText: Copyright © 2021 Wim Taymans <wim.taymans@gmail.com>
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/param/video/color-types.h:
+
+SPDX-FileCopyrightText: Copyright © 2025 PipeWire authors
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/param/video/h265.h, modules/lsp-3rd-party/include/pw-headers/spa/param/video/h265-utils.h, modules/lsp-3rd-party/include/pw-headers/spa/param/audio/layout-types.h and 3 more:
+
+SPDX-FileCopyrightText: Copyright © 2025 Wim Taymans
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/param/video/h265.h, modules/lsp-3rd-party/include/pw-headers/spa/param/video/h265-utils.h:
+
+SPDX-FileCopyrightText: Copyright © 2025 Arun Raghavan
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/param/audio/dts-types.h, modules/lsp-3rd-party/include/pw-headers/spa/param/audio/eac3.h, modules/lsp-3rd-party/include/pw-headers/spa/param/audio/mpegh.h and 8 more:
+
+SPDX-FileCopyrightText: Copyright © 2025 Carlos Rafael Giani
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/spa/param/audio/compressed.h:
+
+SPDX-FileCopyrightText: Copyright © 2022 Asymptotic Inc.
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/pipewire/keys.h:
+
+< copyright string
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/pipewire/extensions/session-manager/introspect.h, modules/lsp-3rd-party/include/pw-headers/pipewire/extensions/session-manager/keys.h, modules/lsp-3rd-party/include/pw-headers/pipewire/extensions/session-manager/interfaces.h and 2 more:
+
+SPDX-FileCopyrightText: Copyright © 2019 Collabora Ltd.
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/pipewire/extensions/session-manager/introspect-funcs.h:
+
+SPDX-FileCopyrightText: Copyright © 2020 Collabora Ltd.
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/pipewire/impl-module.h:
+
+SPDX-FileCopyrightText: Copyright © 2016 Axis Communications <dev-gstreamer@axis.com>
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/pipewire/capabilities.h:
+
+SPDX-FileCopyrightText: Copyright © 2025 Red Hat
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/base-dirs.h:
+
+WirePlumber
+
+Copyright © 2024 Collabora Ltd.
+   @author George Kiagiadakis <george.kiagiadakis@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/state.h, modules/lsp-3rd-party/include/pw-headers/wp/spa-type.h, modules/lsp-3rd-party/include/pw-headers/wp/iterator.h and 1 more:
+
+WirePlumber
+
+Copyright © 2020 Collabora Ltd.
+   @author Julian Bouzas <julian.bouzas@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/session-item.h, modules/lsp-3rd-party/include/pw-headers/wp/plugin.h, modules/lsp-3rd-party/include/pw-headers/wp/proxy.h and 9 more:
+
+WirePlumber
+
+Copyright © 2020 Collabora Ltd.
+   @author George Kiagiadakis <george.kiagiadakis@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/port.h, modules/lsp-3rd-party/include/pw-headers/wp/node.h, modules/lsp-3rd-party/include/pw-headers/wp/link.h and 1 more:
+
+WirePlumber
+
+Copyright © 2019 Collabora Ltd.
+   @author Julian Bouzas <julian.bouzas@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/metadata.h:
+
+WirePlumber
+
+Copyright © 2020 Collabora Ltd.
+   @author Raghavendra Rao <raghavendra.rao@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/spa-json.h, modules/lsp-3rd-party/include/pw-headers/wp/conf.h:
+
+WirePlumber
+
+Copyright © 2022 Collabora Ltd.
+   @author Julian Bouzas <julian.bouzas@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/module.h:
+
+WirePlumber
+
+Copyright © 2021 Asymptotic
+   @author Arun Raghavan <arun@asymptotic.io>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/permission-manager.h:
+
+WirePlumber
+
+Copyright © 2026 Collabora Ltd.
+   @author Julian Bouzas <julian.bouzas@ollabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/object-manager.h, modules/lsp-3rd-party/include/pw-headers/wp/wp.h, modules/lsp-3rd-party/include/pw-headers/wp/client.h and 3 more:
+
+WirePlumber
+
+Copyright © 2019 Collabora Ltd.
+   @author George Kiagiadakis <george.kiagiadakis@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/json-utils.h:
+
+WirePlumber
+
+Copyright © 2023 Collabora Ltd.
+   @author George Kiagiadakis <george.kiagiadakis@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/proc-utils.h:
+
+WirePlumber
+
+Copyright © 2024 Collabora Ltd.
+   @author Julian Bouzas <julian.bouzas@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/settings.h:
+
+WirePlumber
+
+Copyright © 2022 Collabora Ltd.
+   @author Ashok Sidipotu <ashok.sidipotu@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/component-loader.h:
+
+WirePlumber
+
+Copyright © 2021 Collabora Ltd.
+   @author George Kiagiadakis <george.kiagiadakis@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/event-dispatcher.h, modules/lsp-3rd-party/include/pw-headers/wp/event-hook.h, modules/lsp-3rd-party/include/pw-headers/wp/event.h:
+
+WirePlumber
+
+Copyright © 2022 Collabora Ltd.
+   @author George Kiagiadakis <george.kiagiadakis@collabora.com>
+
+SPDX-License-Identifier: MIT
+
+==============================================================================
+modules/lsp-3rd-party/include/pw-headers/wp/factory.h:
+
+WirePlumber
+
+Copyright © 2021 Collabora Ltd.
+   @author Ashok Sidipotu <ashok.sidipotuc@ollabora.com>
+
+SPDX-License-Identifier: MIT

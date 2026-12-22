@@ -46,7 +46,8 @@ cmp "$steam/valve-steamos-ca.pem" "$root/keys/valve-steamos-ca.pem"
 # partitions the installer writes. Every file of firstboot/ is in it, and
 # everything in its own directory is from here or made by build-image.
 unsquashfs -q -no-xattrs -d "$work/system" "$steam/system.sqfs" usr/lib/steamos-aurora usr/share/steamos-aurora \
-  usr/lib/systemd/system usr/lib/initcpio/install etc/systemd etc/steamos-aurora > /dev/null
+  usr/lib/systemd/system usr/lib/initcpio/install usr/share/licenses \
+  etc/systemd etc/steamos-aurora > /dev/null
 chmod -R u+rwX "$work/system"
 lib=$work/system/usr/lib/steamos-aurora
 while read -r file; do
@@ -76,6 +77,13 @@ done < <(cd "$lib" && find . ! -type d -printf '%P\n')
 grep -qx "BOOT_UUID=$(field .boot_uuid)" "$lib/layout"
 grep -qx "ROOT_UUID=$(field .root_uuid)" "$lib/layout"
 [[ -x $lib/desync ]] || fail "the first-boot system has no desync"
+# unsquashfs says nothing about a directory that is not there.
+for file in steamos-aurora/SOURCES desync/LICENSE desync/MODULES; do
+  [[ -s $work/system/usr/share/licenses/$file ]] || fail "the first-boot system has no usr/share/licenses/$file"
+done
+while read -r file; do
+  cmp "$root/image/licenses/$file" "$work/system/usr/share/licenses/$file"
+done < <(cd "$root/image/licenses" && find . -mindepth 2 -type f -printf '%P\n')
 [[ -L $work/system/etc/systemd/system/multi-user.target.wants/steamos-firstboot.service ]] \
   || fail "the first-boot installer is not enabled"
 
@@ -89,8 +97,13 @@ archive=$steam/layer/$(jq -er .archive "$manifest")
   || fail "the layer is for another SteamOS build"
 
 # The ESP: aura, its device trees and U-Boot, GRUB for arm64.
-for file in m1n1/boot.bin aurora/stage1.bin aurora/stage1.macho EFI/BOOT/BOOTAA64.EFI EFI/BOOT/grub.cfg; do
+for file in m1n1/boot.bin aurora/stage1.bin aurora/stage1.macho EFI/BOOT/BOOTAA64.EFI EFI/BOOT/grub.cfg \
+  aurora/licenses/SOURCES.txt; do
   [[ -s $bundle/esp/$file ]] || fail "the ESP has no $file"
+done
+for part in aura device-trees grub u-boot; do
+  [[ -d $bundle/esp/aurora/licenses/$part && -n $(find "$bundle/esp/aurora/licenses/$part" -type f -size +0) ]] \
+    || fail "the ESP has no licence text of $part"
 done
 [[ $(od -An -tx2 -j $(( $(od -An -tu4 -j60 -N4 "$bundle/esp/EFI/BOOT/BOOTAA64.EFI") + 4 )) -N2 \
   "$bundle/esp/EFI/BOOT/BOOTAA64.EFI" | tr -d ' ') == aa64 ]] || fail "BOOTAA64.EFI is not for arm64"

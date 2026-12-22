@@ -14,6 +14,7 @@ from licence_texts import any_text, is_text
 WHERE = Path('usr/share/licenses/steamos-aurora')
 SOURCES = aurora_layer.SOURCES
 ALARM_AURORA = 'aurora-silicon/alarm-aurora'
+ALARM = 'archlinuxarm/PKGBUILDs'
 ARCH = 'https://gitlab.archlinux.org/archlinux/packaging/packages'
 # What tools/build-layer builds, by its directory in stage/: licence and source.
 BUILT = {
@@ -98,6 +99,11 @@ def recipe(cache, repo, base, version, built_with):
     pkgbuild = public(cache, raw)
     # Arch Linux's server answers with its login page for a package it doesn't have.
     if not pkgbuild or not re.search(rb'^pkg(name|base)=', pkgbuild, re.MULTILINE):
+        # A few packages are only Arch Linux ARM's.
+        for directory in ('core', 'extra', 'alarm') if repo != 'aurora' else ():
+            if public(cache, f'https://raw.githubusercontent.com/{ALARM}/master/{directory}/{base}/PKGBUILD'):
+                return [f'https://github.com/{ALARM}/tree/master/{directory}/{base} '
+                        '(Arch Linux ARM\'s PKGBUILD of today; the one for this build was not found)']
         fail(f'no public source for {base} {version}: {raw} is no PKGBUILD')
     same = hashlib.sha256(pkgbuild).hexdigest() == built_with
     if repo == 'aurora':

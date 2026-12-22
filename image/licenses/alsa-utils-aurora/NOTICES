@@ -1,0 +1,60 @@
+The copyright notices of the files in the source of alsa-utils-aurora that are under other
+licences than the GPL or the LGPL. Not all of them are compiled into the package.
+
+==============================================================================
+topology/nhlt/nhlt-processor.c, topology/nhlt/intel/ssp/ssp-debug.c, topology/nhlt/intel/ssp/ssp-debug.h and 7 more:
+
+SPDX-License-Identifier: BSD-3-Clause
+
+Copyright(c) 2021 Intel Corporation. All rights reserved.
+
+Author: Jaska Uimonen <jaska.uimonen@linux.intel.com>
+
+==============================================================================
+topology/nhlt/intel/ssp/ssp-intel.h, topology/nhlt/intel/ssp/ssp-process.c, topology/nhlt/intel/ssp/ssp-process.h and 1 more:
+
+SPDX-License-Identifier: BSD-3-Clause
+
+Copyright(c) 2021 Intel Corporation. All rights reserved.
+
+Author: Liam Girdwood <liam.r.girdwood@linux.intel.com>
+        Keyon Jie <yang.jie@linux.intel.com>
+        Rander Wang <rander.wang@linux.intel.com>
+        Jaska Uimonen <jaska.uimonen@linux.intel.com>
+
+==============================================================================
+topology/nhlt/intel/dmic/dmic-debug.c, topology/nhlt/intel/dmic/dmic-intel.h, topology/nhlt/intel/dmic/dmic-internal.h and 3 more:
+
+SPDX-License-Identifier: BSD-3-Clause
+
+Copyright(c) 2021 Intel Corporation. All rights reserved.
+
+Author: Seppo Ingalsuo <seppo.ingalsuo@linux.intel.com>
+        Jaska Uimonen <jaska.uimonen@linux.intel.com>
+
+==============================================================================
+topology/nhlt/intel/dmic/pdm-decim-fir.h:
+
+SPDX-License-Identifier: BSD-3-Clause
+
+Copyright(c) 2021-2023 Intel Corporation. All rights reserved.
+
+Author: Seppo Ingalsuo <seppo.ingalsuo@linux.intel.com>
+        Jaska Uimonen <jaska.uimonen@linux.intel.com>
+
+==============================================================================
+amixer/volume_mapping.c, alsamixer/volume_mapping.c:
+
+Copyright (c) 2010 Clemens Ladisch <clemens@ladisch.de>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
