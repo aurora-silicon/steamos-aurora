@@ -40,7 +40,7 @@ jobs:
           git grep -lE '^#!/usr/bin/(env )?python3' | while read -r script; do
             python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$script"
           done
-      - name: The search for SteamOS's files
+      - name: The search for SteamOS's files, and the licence texts
         run: |
           sudo apt-get update -q > /dev/null
           sudo apt-get install -y -q cpio e2fsprogs squashfs-tools zstd > /dev/null
@@ -101,7 +101,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /home/runner/steamos-aurora/build/stage
-          key: layer-stage-v1-${{ hashFiles('layer/sources', 'layer/x86-headers', 'layer/patches/**', 'tools/build-layer', 'releases/*', 'lib/aurora_layer.py') }}
+          key: layer-stage-v1-${{ hashFiles('layer/sources', 'layer/x86-headers', 'layer/patches/**', 'layer/licenses/**', 'tools/build-layer', 'tools/source-licenses', 'releases/*', 'lib/aurora_layer.py') }}
       - name: Reuse this pull request's compiler cache
         if: github.event_name == 'pull_request' && steps.stage.outputs.cache-hit != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -148,7 +148,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /home/runner/steamos-aurora/build/stage
-          key: layer-stage-v1-${{ hashFiles('layer/sources', 'layer/x86-headers', 'layer/patches/**', 'tools/build-layer', 'releases/*', 'lib/aurora_layer.py') }}
+          key: layer-stage-v1-${{ hashFiles('layer/sources', 'layer/x86-headers', 'layer/patches/**', 'layer/licenses/**', 'tools/build-layer', 'tools/source-licenses', 'releases/*', 'lib/aurora_layer.py') }}
       - name: Assemble the layer and sign it with a throwaway key
         run: |
           docker run --rm --privileged --security-opt apparmor=unconfined \

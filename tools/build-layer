@@ -296,9 +296,9 @@ make -C /build/lsp-plugins -j "$JOBS" VERBOSE=1
 make -C /build/lsp-plugins FEATURES="lv2 ui xdg" PREFIX=/usr DESTDIR=/build/lsp-root install
 gcc $CFLAGS -o /build/lsp-latency-check /src/dl/lsp-latency-check.c $(pkg-config --cflags --libs lilv-0) -lm
 LV2_PATH=/build/lsp-root/usr/lib/lv2 /build/lsp-latency-check
-install -d /out/lsp-plugins-lv2/usr/lib /out/lsp-plugins-lv2/usr/share/licenses/lsp-plugins-lv2
+install -d /out/lsp-plugins-lv2/usr/lib /out/lsp-plugins-lv2/usr/share/licenses/steamos-aurora/lsp-plugins-lv2
 cp -a /build/lsp-root/usr/lib/lv2 /out/lsp-plugins-lv2/usr/lib/
-install -m644 /build/lsp-plugins/COPYING /out/lsp-plugins-lv2/usr/share/licenses/lsp-plugins-lv2/
+install -m644 /build/lsp-plugins/COPYING* /out/lsp-plugins-lv2/usr/share/licenses/steamos-aurora/lsp-plugins-lv2/
 '
 
 # alsa-lib: Arch Linux's configuration, checked by its own tests. The layer
@@ -311,11 +311,11 @@ sed -i -e "s/ -shared / -Wl,-O1,--as-needed\0/g" libtool
 make -j "$JOBS"
 make check
 make DESTDIR=/build/alsa-root install
-install -d /out/alsa-lib/usr/lib /out/alsa-lib/usr/share/alsa /out/alsa-lib/usr/share/licenses/alsa-lib
+install -d /out/alsa-lib/usr/lib /out/alsa-lib/usr/share/alsa /out/alsa-lib/usr/share/licenses/steamos-aurora/alsa-lib
 cp -a /build/alsa-root/usr/lib/libasound.so* /out/alsa-lib/usr/lib/
 cp -a /build/alsa-root/usr/share/alsa/alsa.conf /build/alsa-root/usr/share/alsa/cards \
   /build/alsa-root/usr/share/alsa/ctl /build/alsa-root/usr/share/alsa/pcm /out/alsa-lib/usr/share/alsa/
-install -m644 COPYING /out/alsa-lib/usr/share/licenses/alsa-lib/
+install -m644 COPYING /out/alsa-lib/usr/share/licenses/steamos-aurora/alsa-lib/
 '
 
 # FEX as the Steam compatibility tool "FEX (Aurora)", as fex-emu-steam builds
@@ -402,3 +402,26 @@ rm -rf /out/mesa-x86$g/usr/include /out/mesa-x86$g/usr/lib/pkgconfig /out/mesa-x
 '
 
 (( ${#failed[@]} == 0 )) || { echo "build-layer: failed: ${failed[*]}" >&2; exit 1; }
+
+# The licence texts and copyright notices of what each build compiled, going by
+# the files ninja read: the project's own and those of everything it brings
+# along. A BUILD is a build directory, or DIRECTORY:TARGET.
+licences() {
+  local package=$1 source=$2 build
+  shift 2
+  for build; do
+    [[ $build == *:* ]] || build+=:all
+    inside "ninja -C ${build%:*} -t deps | sed -n 's/^    //p'; ninja -C ${build%:*} -t inputs ${build#*:}" \
+      | sed "/^ninja: /d; s|^|${build%:*} |"
+  done > "$out/work/$package.files"
+  "$root/tools/source-licenses" "$sysroot" "$source" "$root/layer/licenses/$package" \
+    "$out/stage/$package/usr/share/licenses/steamos-aurora/$package" < "$out/work/$package.files"
+}
+licences mesa /src/mesa /build/mesa
+licences mesa-x86 /src/mesa /build/mesa-x86_64 /build/mesa-i686
+licences gamescope /src/gamescope /build/gamescope
+licences fex /src/fex /build/fex /build/fex-arm64ec:arm64ecfex /build/fex-wow64:wow64fex
+# The DLLs also have LLVM's C++ library and the MinGW-w64 runtime linked in.
+mingw=$out/stage/fex/usr/share/licenses/steamos-aurora/fex/llvm-mingw
+mkdir "$mingw"
+install -m644 "$out/work/llvm-mingw/LICENSE.TXT" "$out"/work/llvm-mingw/aarch64-w64-mingw32/share/mingw32/COPYING* "$mingw/"
