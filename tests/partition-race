@@ -19,6 +19,7 @@ shift
 work=$(mktemp -d)
 loop='' rule=/run/udev/rules.d/00-partition-race.rules
 cleanup() {
+  umount "$work/esp" "$work/boot" 2> /dev/null || :
   rm -f "$rule"; udevadm control --reload
   [[ -z $loop ]] || losetup -d "$loop"
   rm -rf -- "$work"
@@ -61,14 +62,22 @@ disk=$loop
 kernel() { for path in /sys/class/block/"${disk#/dev/}"p*; do echo "$(< "$path/start") $(< "$path/size")"; done | sort -n; }
 table() { sfdisk -J "$disk" | jq -r '.partitiontable.partitions[] | "\(.start * 8) \(.size * 8)"' | sort -n; }
 
+# As firstboot leaves them for the whole install, the ESP and Boot are mounted.
+# So when sfdisk closes the disk, udev cannot have the kernel read the whole
+# table again, and probes every partition instead.
+mkdir "$work/esp" "$work/boot"
 failed=0
 for (( round = 1; round <= rounds; round++ )); do
+  mountpoint -q "$work/esp" && umount "$work/esp" "$work/boot"
   udevadm settle
-  wipefs -qa "$disk"
-  flock "$disk" sfdisk -q --wipe always "$disk" < "$work/before"
+  flock "$disk" sfdisk -q --wipe always --wipe-partitions always "$disk" < "$work/before"
   udevadm settle
+  mkfs.vfat -S 4096 "${disk}p2" > /dev/null
+  mkfs.ext4 -q -F "${disk}p3"
   mkfs.ext4 -q -F "${disk}p4"
   udevadm settle
+  mount "${disk}p2" "$work/esp"
+  mount -o ro "${disk}p3" "$work/boot"
   [[ $(kernel) == "$(table)" ]] || { echo "partition-race: round $round did not start from the installer's layout" >&2; exit 2; }
   if ! ( set -euo pipefail; disk=$disk number=$number layout=$layout; source "$work/replace" ) > "$work/log" 2>&1; then
     failed=$(( failed + 1 )); echo "round $round: $(tail -n 1 "$work/log")"

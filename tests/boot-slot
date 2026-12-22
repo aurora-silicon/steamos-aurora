@@ -1,0 +1,64 @@
+#!/bin/bash
+# Start the SteamOS slot a disk's boot configuration selects, without its
+# firmware and boot loaders: what steamcl and the slot's GRUB would load is
+# read from the disk, and the slot's own initramfs takes over as PID 1 on the
+# kernel already running. From there SteamOS boots as it would after a restart.
+#
+# usage: boot-slot unpack ESP DIR   the selected slot's initramfs into DIR/root,
+#                                   its kernel arguments into DIR/cmdline, its
+#                                   name into DIR/slot-name
+#        boot-slot enter DIR        become that system (as PID 1, in a mount
+#                                   namespace of its own)
+#   ESP  the test disk's EFI system partition (a block device)
+#
+# Runs in the first-boot system (tools/build-image) or its container.
+set -euo pipefail
+fail() { echo "boot-slot: $*" >&2; exit 1; }
+case ${1:-} in
+  unpack)
+    esp=$2 dir=$3
+    [[ -b $esp && ! -e $dir ]] || fail "usage: boot-slot unpack ESP NEW_DIR"
+    mkdir -p "$dir"/{esp,slot,rootfs}
+    trap 'umount "$dir/rootfs" "$dir/esp" "$dir/slot" 2> /dev/null || :' EXIT
+    mount -t vfat -o ro "$esp" "$dir/esp"
+    # steamcl starts the most recently requested slot whose configuration is
+    # valid; SteamOS's own tool answers which one that is.
+    partition() { echo "/dev/disk/by-partuuid/$(sed -n "s/^$1 //p" "$dir/sets")"; }
+    disk=$(lsblk -no PKNAME "$esp")
+    efi=
+    for candidate in $(lsblk -nro PATH,PARTLABEL "/dev/$disk" | awk '$2 == "efi-A" {print $1}'); do
+      mount -t vfat -o ro "$candidate" "$dir/slot"
+      cp "$dir/slot/SteamOS/partsets/all" "$dir/sets"
+      umount "$dir/slot"
+      efi=$candidate
+    done
+    [[ -n $efi ]] || fail "$esp's disk has no efi-A partition"
+    mount -t btrfs -o ro "$(partition rootfs-A)" "$dir/rootfs"
+    slot=$("$dir/rootfs/usr/lib/steamos-efi/steamos-bootconf" --conf-dir "$dir/esp/SteamOS/conf" selected-image)
+    umount "$dir/rootfs"
+    [[ $slot == A || $slot == B ]] || fail "the boot configuration selects '$slot'"
+    # The slot's GRUB: one Linux entry on the slot's efi partition.
+    mount -t vfat -o ro "$(partition "efi-$slot")" "$dir/slot"
+    [[ -s $dir/slot/EFI/steamos/grubaa64.efi && -s $dir/slot/aurora/vmlinuz ]] || fail "slot $slot has no GRUB or kernel"
+    sed -n 's/^linux [^ ]* //p' "$dir/slot/EFI/steamos/grub.cfg" > "$dir/cmdline"
+    [[ $(wc -l < "$dir/cmdline") == 1 ]] || fail "slot $slot's grub.cfg has no single Linux entry"
+    mkdir "$dir/root"
+    ( cd "$dir/root" && lsinitcpio -x "$dir/slot/$(sed -n 's/^initrd \///p' "$dir/slot/EFI/steamos/grub.cfg")" )
+    [[ -x $dir/root/init ]] || fail "slot $slot's initramfs has no init"
+    echo "$slot" > "$dir/slot-name"
+    echo "$slot" ;;
+  enter)
+    dir=$2
+    (( $$ == 1 )) || fail "enter must run as PID 1"
+    # systemd and the slot's initramfs units read their arguments here; the
+    # variable covers systemd in a container, which looks elsewhere.
+    mount --bind "$dir/cmdline" /proc/cmdline
+    SYSTEMD_PROC_CMDLINE=$(< "$dir/cmdline")
+    export SYSTEMD_PROC_CMDLINE
+    mount -t tmpfs -o mode=755 tmpfs /run
+    mkdir -p /run/newroot
+    mount -t tmpfs -o mode=755 tmpfs /run/newroot
+    cp -a "$dir/root/." /run/newroot/
+    exec switch_root /run/newroot /init ;;
+  *) fail "usage: boot-slot unpack ESP DIR | boot-slot enter DIR" ;;
+esac
