@@ -8,10 +8,15 @@ DefaultDependencies=no
 After=sysinit.target basic.target speakerguardd-v2.service
 Conflicts=shutdown.target
 Before=shutdown.target
-ConditionPathExists=/run/speakerguardd-graph/state
+ConditionPathExists=/run/speakerguardd-graph
 # Each crash of the supervisor calls this.
 StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/steamos-aurora/speakers-off
+# Killed, or stopped by the limit below, it has not decided: this does.
+ExecStopPost=/usr/lib/steamos-aurora/speakers-off now
+# Longer than everything speakers-off waits for.
+TimeoutStartSec=10min
+TimeoutStopSec=10min
