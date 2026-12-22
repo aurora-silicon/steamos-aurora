@@ -129,7 +129,7 @@ class SourceLicenses(unittest.TestCase):
         for path in paths:
             with self.subTest(path):
                 found = set(texts.FULL) - set(texts.without_full_text(texts.FULL, [path]))
-                self.assertEqual(found, texts.identifiers(f'{texts.TAG} {path.name.removesuffix(".txt")}', path))
+                self.assertEqual(found, texts.identifiers(f'SPDX-License-Identifier: {path.name.removesuffix(".txt")}', path))
         self.assertGreater(len(paths), 5)
 
     def test_every_word_of_a_tag(self):
@@ -147,6 +147,8 @@ class SourceLicenses(unittest.TestCase):
             with self.subTest(line):
                 tag(line)
                 self.collect(finds='no full text of GPL-2.0, which src/main.c names')
+        write(self.source / 'src/main.c', '// spdx-license-identifier: GPL-2.0-only\n')
+        self.collect(finds='no full text of GPL-2.0, which src/main.c names')
         tag('mit or gpl-2.0-only')
         self.collect(finds='no full text of gpl-2.0, which src/main.c names')
         for line in ('', ' */', 'MIT, GPL-2.0-only', 'MIT GPL-2.0-only', 'MIT & GPL-2.0-only', 'MIT AND', '(MIT', 'MIT OR\n * GPL-2.0-only',
@@ -440,6 +442,11 @@ class ImageLicences(unittest.TestCase):
             with self.subTest(finds):
                 self.image(finds=finds)
 
+    def test_a_part_of_the_esp_without_a_text(self):
+        """The ESP has nothing of the APFS module, whose text is below the kernel's."""
+        (self.repository / 'layer/licenses/linux-aurora/GPL-2.0').unlink()
+        self.image(finds='linux-aurora is on the ESP as device-trees, without a licence text')
+
     def test_a_text_of_another_licence(self):
         """A package's own texts have to be those of the licences it names."""
         own = self.sysroot / 'usr/share/licenses/aura/LICENSE'
@@ -465,20 +472,23 @@ class ImageLicences(unittest.TestCase):
 
     def test_modules(self):
         shutil.rmtree(self.sysroot / 'usr/share/licenses/desync')
-        for path in ('build/desync/LICENSE', 'build/go/pkg/mod/example.org/a@v1/LICENSE.txt', 'usr/share/licenses/go/LICENSE'):
+        module = 'build/go/pkg/mod/example.org/a@v1'
+        for path in ('build/desync/LICENSE', f'{module}/LICENSE.txt', f'{module}/third_party/b/LICENSE', 'usr/share/licenses/go/LICENSE',
+                     f'{module}/license.go', f'{module}/testdata/LICENSE', f'{module}/.github/licences.yml'):
             write(self.sysroot / path, text(path))
         write(self.sysroot / 'build/go/pkg/mod/example.org/a@v1/a.go', 'package a\n')
         write(self.work / 'modules', 'example.org/a v1 /build/go/pkg/mod/example.org/a@v1\nexample.org/desync  /build/desync\n')
         self.run_tool('modules', self.sysroot, self.work / 'modules')
         texts = self.sysroot / 'usr/share/licenses/desync'
         self.assertEqual({path.relative_to(texts).as_posix() for path in texts.rglob('*') if path.is_file()},
-                         {'LICENSE', 'MODULES', 'go/LICENSE', 'example.org/a@v1/LICENSE.txt'})
+                         {'LICENSE', 'MODULES', 'go/LICENSE', 'example.org/a@v1/LICENSE.txt', 'example.org/a@v1/third_party/b/LICENSE'})
         self.assertTrue((texts / 'MODULES').read_text().endswith('\n\nexample.org/a v1\n'))
         shutil.rmtree(texts)
         write(self.sysroot / 'build/go/pkg/mod/example.org/a@v1/a.go', '// SPDX-License-Identifier: MIT\npackage a\n')
         self.run_tool('modules', self.sysroot, self.work / 'modules', finds='example.org/a v1 is compiled into desync, without the full text of MIT')
-        (self.sysroot / 'build/go/pkg/mod/example.org/a@v1/LICENSE.txt').unlink()
-        self.run_tool('modules', self.sysroot, self.work / 'modules', finds='example.org/a v1 is compiled into desync')
+        # The text of somebody else's code in it is not its own.
+        (self.sysroot / module / 'LICENSE.txt').unlink()
+        self.run_tool('modules', self.sysroot, self.work / 'modules', finds='example.org/a v1 is compiled into desync, without a licence text')
 
 
 if __name__ == '__main__':

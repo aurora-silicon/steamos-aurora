@@ -17,6 +17,7 @@ tool = repo / 'tools/check-steamos-files'
 SECRET = b"Steam's own file\n" * 40
 OURS = b'made here\n'
 LICENCE = b'Permission is granted\n'
+LGPL = b'Lesser General Public\n'
 
 
 def write(path, data=OURS):
@@ -59,6 +60,7 @@ class SteamosFiles(unittest.TestCase):
         write(steamos / 'rootfs/usr/bin/steam', SECRET)
         write(steamos / 'rootfs/usr/share/alsa/alsa.conf', b'alsa\n')
         write(steamos / 'rootfs/usr/share/licenses/some/COPYING', LICENCE)
+        write(steamos / 'rootfs/usr/share/doc/systemd/LICENSE.LGPL2.1', LGPL)
         (steamos / 'rootfs/usr/bin/link').symlink_to('steam')
         write(client / 'steamwebhelper', SECRET * 2)
         pack(client, steamos / 'rootfs/usr/lib/steam/steam.tar.zst')
@@ -117,8 +119,8 @@ class SteamosFiles(unittest.TestCase):
     def test_the_list_has_every_file(self):
         listed = {line.split('  ', 1)[1]: line.split('  ', 1)[0] for line in self.list.read_text().splitlines()}
         self.assertEqual(set(listed), {
-            'etc/empty', 'usr/bin/steam', 'usr/share/alsa/alsa.conf', 'usr/share/licenses/some/COPYING',
-            'usr/lib/steam/steam.tar.zst',
+            'etc/empty', 'usr/bin/steam', 'usr/share/alsa/alsa.conf',
+            'usr/share/doc/systemd/LICENSE.LGPL2.1', 'usr/share/licenses/some/COPYING', 'usr/lib/steam/steam.tar.zst',
             'usr/lib/steam/steam.tar.zst/steamwebhelper', 'bundle/rootfs.img.caibx', 'release.raucb'})
         self.assertEqual(listed['usr/bin/steam'], hashlib.sha256(SECRET).hexdigest())
 
@@ -285,13 +287,15 @@ class SteamosFiles(unittest.TestCase):
 
     def test_the_payload(self):
         check = repo / 'tools/check-payload'
-        self.assertIn("a public licence's text", self.run_tool(*self.payload(), tool=check))
+        for licence in (LICENCE, LGPL):
+            self.assertIn("a public licence's text", self.run_tool(*self.payload(licence=licence), tool=check))
         with self.subTest('among the licence texts'):
             self.run_tool(*self.payload(licence=SECRET), tool=check,
                           finds="bundle/esp/aurora/licenses/grub/COPYING is SteamOS's usr/bin/steam")
         for name, data, finds in (
             ('esp/aurora/recovery/other', SECRET, "esp/aurora/recovery/other is SteamOS's usr/bin/steam"),
             ('esp/aurora/recovery/COPYING', LICENCE, "recovery/COPYING is SteamOS's usr/share/licenses/some"),
+            ('esp/aurora/recovery/LICENSE', LGPL, "recovery/LICENSE is SteamOS's usr/share/doc/systemd"),
             ('esp/EFI/other.efi', OURS, 'the payload holds esp/EFI/other.efi'),
             ('other', OURS, 'the payload holds other'),
         ):

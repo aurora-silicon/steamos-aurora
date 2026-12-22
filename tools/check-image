@@ -101,6 +101,10 @@ for file in m1n1/boot.bin aurora/stage1.bin aurora/stage1.macho EFI/BOOT/BOOTAA6
   aurora/licenses/SOURCES.txt; do
   [[ -s $bundle/esp/$file ]] || fail "the ESP has no $file"
 done
+for part in aura device-trees grub u-boot; do
+  [[ -d $bundle/esp/aurora/licenses/$part && -n $(find "$bundle/esp/aurora/licenses/$part" -type f -size +0) ]] \
+    || fail "the ESP has no licence text of $part"
+done
 [[ $(od -An -tx2 -j $(( $(od -An -tu4 -j60 -N4 "$bundle/esp/EFI/BOOT/BOOTAA64.EFI") + 4 )) -N2 \
   "$bundle/esp/EFI/BOOT/BOOTAA64.EFI" | tr -d ' ') == aa64 ]] || fail "BOOTAA64.EFI is not for arm64"
 

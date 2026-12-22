@@ -16,7 +16,7 @@ usage: image-licences modules SYSROOT LIST
 "image" stops when a package's licence or a Rust crate in it has no text here,
 in layer/licenses or in image/licenses, and when its PKGBUILD is not public.
 image/licenses/incomplete names the exceptions. "modules" stops when a module
-has no text, or a source file in it names a licence whose text it lacks.
+has no text of its own, or a source file in it names a licence whose text it lacks.
 """
 import hashlib
 import io
@@ -50,21 +50,24 @@ def modules(sysroot, listed):
     target, names = sysroot / TEXTS / 'desync', []
     for line in listed.read_text().splitlines():
         path, version, directory = line.split(' ')
-        texts = [text for text in sorted((sysroot / directory.lstrip('/')).iterdir())
-                 if MODULE_TEXT.match(text.name) and is_text(text)]
-        if not texts:
+        root = sysroot / directory.lstrip('/')
+        # A module can have code of others in it, with a text of its own there.
+        files = [file for file in sorted(root.rglob('*')) if file.is_file()
+                 and not any(part == 'testdata' or part.startswith('.') for part in file.relative_to(root).parts)]
+        texts = [file for file in files if MODULE_TEXT.match(file.name) and file.suffix != '.go' and is_text(file)]
+        if not any(text.parent == root for text in texts):
             fail(f'{path} {version} is compiled into desync, without a licence text')
-        named = {name for file in (sysroot / directory.lstrip('/')).rglob('*.go')
-                 if not file.name.endswith('_test.go') and 'testdata' not in file.parts
+        named = {name for file in files if file.suffix == '.go' and not file.name.endswith('_test.go')
                  for name in identifiers(file.read_text(errors='replace'), file)}
         missing = without_full_text(named, texts)
         if missing:
             fail(f'{path} {version} is compiled into desync, without the full text of {", ".join(missing)}')
         # desync itself is the module without a version.
         directory = target / f'{path}@{version}' if version else target
-        directory.mkdir(parents=True, exist_ok=True)
         for text in texts:
-            shutil.copyfile(text, directory / text.name)
+            copy = directory / text.relative_to(root)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(text, copy)
         if version:
             names.append(f'{path} {version}\n')
     if not names or not (target / 'LICENSE').is_file():
@@ -165,8 +168,10 @@ def esp_texts(sysroot, packages, texts, parts, esp, here):
         (target / directory).mkdir(parents=True)
         for text in texts[name] or shared:
             # Below a package's directory are the texts of a part that is not on the ESP.
-            if len(text.relative_to(sysroot / TEXTS).parts) == 2:
+            if text.is_file() and len(text.relative_to(sysroot / TEXTS).parts) == 2:
                 shutil.copyfile(text, target / directory / text.name)
+        if not any((target / directory).iterdir()):
+            fail(f'{name} is on the ESP as {directory}, without a licence text')
     (target / 'SOURCES.txt').write_text(
         'What Aurora put on this partition to start SteamOS: each part, its licence, and its\n'
         'exact source. The directories beside this file have the licence texts.\n\n'

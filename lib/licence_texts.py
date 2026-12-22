@@ -18,7 +18,7 @@ FULL = {
            r'The above copyright notice and this permission notice .*THE SOFTWARE IS PROVIDED "AS IS"',
     'SGI-B-2.0': r'SGI FREE SOFTWARE LICENSE B \(Version 2\.0.*THE SOFTWARE IS PROVIDED "AS IS"',
 }
-TAG = 'SPDX-License-Identifier:'
+TAG = re.compile('SPDX-License-Identifier:', re.IGNORECASE)
 NAME = re.compile(r'[A-Za-z0-9][\w.+-]*')
 OPERATORS = ('AND', 'OR', 'WITH')
 # Where a tag may end before its line does: with its comment, or with the
@@ -57,7 +57,7 @@ def identifiers(source, path):
     a tag that is not an SPDX expression from its start to its end."""
     found, lines = set(), source.split('\n')
     for line, following in zip(lines, [*lines[1:], '']):
-        for rest in line.split(TAG)[1:]:
+        for rest in TAG.split(line)[1:]:
             expression = END.sub('', rest)
             shape = ''.join(NAME.sub(lambda name: name[0].upper() if name[0].upper() in OPERATORS else 'x', expression).split())
             while (shorter := re.sub(rf'\(x\)|x(?:/|{"|".join(OPERATORS)})x', 'x', shape)) != shape:

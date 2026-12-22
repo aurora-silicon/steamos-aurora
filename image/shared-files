@@ -20,6 +20,7 @@ usr/share/licenses/*  usr/share/automake-*/COPYING  a public licence's text
 usr/share/licenses/*  usr/lib/firmware/GPL-*  a public licence's text
 bundle/esp/aurora/licenses/*  usr/share/licenses/*  a public licence's text
 bundle/esp/aurora/licenses/*  usr/share/doc/*/COPYING*  a public licence's text
+bundle/esp/aurora/licenses/*  usr/share/doc/*/LICENSE*  a public licence's text
 bundle/esp/aurora/licenses/*  usr/share/automake-*/COPYING  a public licence's text
 bundle/esp/aurora/licenses/*  usr/lib/firmware/GPL-*  a public licence's text
 
