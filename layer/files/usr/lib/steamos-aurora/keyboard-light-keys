@@ -1,0 +1,125 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Keyboard backlight keys in Game Mode, where no desktop handles them.
+
+A keyboard's own backlight keys work, and Shift with the screen brightness
+keys, since a MacBook's built-in keyboard has no backlight keys. gamescope
+reports them (gamescope_action_binding_manager); this program, a plain client
+of its Wayland socket, sets the light. aurora-kbd-light, which follows the
+room's light, keeps a level set here until the room changes.
+"""
+import glob
+import os
+import socket
+import struct
+import sys
+
+SHIFT_L, SHIFT_R = 0xffe1, 0xffe2
+SCREEN_UP, SCREEN_DOWN = 0x1008ff02, 0x1008ff03
+LIGHT_TOGGLE, LIGHT_UP, LIGHT_DOWN = 0x1008ff04, 0x1008ff05, 0x1008ff06
+KEYS = {
+    'Keyboard backlight up': [[LIGHT_UP], [SHIFT_L, SCREEN_UP], [SHIFT_R, SCREEN_UP]],
+    'Keyboard backlight down': [[LIGHT_DOWN], [SHIFT_L, SCREEN_DOWN], [SHIFT_R, SCREEN_DOWN]],
+    'Keyboard backlight on or off': [[LIGHT_TOGGLE]],
+}
+STEPS = 10
+MANAGER = b'gamescope_action_binding_manager'
+
+
+class Light:
+    def __init__(self, directory):
+        self.path = f'{directory}/brightness'
+        with open(f'{directory}/max_brightness') as f:
+            self.maximum = int(f.read())
+        self.last = 0
+
+    def press(self, action):
+        with open(self.path) as f:
+            level = int(f.read())
+        step = max(1, round(self.maximum / STEPS))
+        if action.endswith('up'):
+            new = min(self.maximum, level + step)
+        elif action.endswith('down'):
+            new = max(0, level - step)
+        elif level:
+            new, self.last = 0, level
+        else:
+            new = self.last or max(1, self.maximum // 2)
+        if new != level:
+            with open(self.path, 'w') as f:
+                f.write(str(new))
+
+
+class Wayland:
+    """Just enough of the protocol: requests out, events in, no descriptors."""
+
+    def __init__(self, path):
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.socket.connect(path)
+        self.buffer = b''
+        self.last_id = 1  # wl_display
+
+    def new_id(self):
+        self.last_id += 1
+        return self.last_id
+
+    def request(self, target, opcode, *arguments):
+        body = b''
+        for argument in arguments:
+            if isinstance(argument, bytes):  # string or array, padded to 32 bits
+                body += struct.pack('=I', len(argument)) + argument + bytes(-len(argument) % 4)
+            else:
+                body += struct.pack('=I', argument)
+        self.socket.sendall(struct.pack('=II', target, (8 + len(body)) << 16 | opcode) + body)
+
+    def event(self):
+        """The next event: its object, opcode and arguments; None once gamescope is gone."""
+        while len(self.buffer) < 8 or len(self.buffer) < struct.unpack_from('=I', self.buffer, 4)[0] >> 16:
+            data = self.socket.recv(4096)
+            if not data:
+                return None
+            self.buffer += data
+        target, header = struct.unpack_from('=II', self.buffer)
+        body, self.buffer = self.buffer[8:header >> 16], self.buffer[header >> 16:]
+        if target == 1 and header & 0xffff == 0:  # wl_display.error
+            _, code, size = struct.unpack_from('=III', body)
+            sys.exit(f'keyboard-light-keys: gamescope: error {code}: {body[12:12 + size - 1].decode(errors="replace")}')
+        return target, header & 0xffff, body
+
+
+def main():
+    lights = sorted(glob.glob('/sys/class/leds/*kbd_backlight')) if len(sys.argv) < 2 else sys.argv[1:]
+    if not lights:
+        return
+    light = Light(lights[0])
+    wayland = Wayland(os.path.join(os.environ['XDG_RUNTIME_DIR'],
+                                   os.environ.get('GAMESCOPE_WAYLAND_DISPLAY') or 'gamescope-0'))
+    registry, synced = wayland.new_id(), wayland.new_id()
+    wayland.request(1, 1, registry)  # wl_display.get_registry
+    wayland.request(1, 0, synced)    # wl_display.sync: done after the last global
+    manager = None
+    while manager is None:
+        event = wayland.event()
+        if event is None or event[0] == synced:
+            sys.exit('keyboard-light-keys: gamescope has no gamescope_action_binding_manager')
+        if event[0] == registry and event[1] == 0:  # global: name, interface, version
+            name, size = struct.unpack_from('=II', event[2])
+            if event[2][8:8 + size - 1] == MANAGER:
+                manager = wayland.new_id()
+                wayland.request(registry, 0, name, MANAGER + b'\0', 1, manager)
+
+    bindings = {}
+    for action, triggers in KEYS.items():
+        binding = wayland.new_id()
+        bindings[binding] = action
+        wayland.request(manager, 1, binding)  # create_action_binding
+        wayland.request(binding, 1, action.encode() + b'\0')  # set_description
+        for keysyms in triggers:
+            wayland.request(binding, 2, struct.pack(f'={len(keysyms)}I', *keysyms))  # add_keyboard_trigger
+        wayland.request(binding, 4, 0)  # arm
+    while event := wayland.event():
+        if event[0] in bindings and event[1] == 0:  # triggered
+            light.press(bindings[event[0]])
+
+
+main()
