@@ -43,14 +43,36 @@ cmp "$steam/release" "$root/releases/$(field .steamos_release)"
 cmp "$steam/valve-steamos-ca.pem" "$root/keys/valve-steamos-ca.pem"
 
 # The first-boot system: this repository's scripts, and the layout of the
-# partitions the installer writes.
+# partitions the installer writes. Every file of firstboot/ is in it, and
+# everything in its own directory is from here or made by build-image.
 unsquashfs -q -no-xattrs -d "$work/system" "$steam/system.sqfs" usr/lib/steamos-aurora usr/share/steamos-aurora \
-  etc/systemd/system > /dev/null
+  usr/lib/systemd/system usr/lib/initcpio/install etc/systemd etc/steamos-aurora > /dev/null
+chmod -R u+rwX "$work/system"
 lib=$work/system/usr/lib/steamos-aurora
-for file in firstboot/{firstboot,install-steamos,network,keyboard,recovery,partitions.conf} lib/valve-bundle.sh \
-  layer/files/usr/lib/steamos-aurora/{slot-setup,grub-config,grubenv,keyboard-setup}; do
+while read -r file; do
+  case $file in
+    *.preset) into=etc/systemd/system-preset ;;
+    mkinitcpio.conf) into=etc/steamos-aurora ;;
+    units/*) into=usr/lib/systemd/system ;;
+    network.d/*) into=etc/systemd/network ;;
+    install/*) into=usr/lib/initcpio/install ;;
+    initrd/*) into=usr/lib/steamos-aurora/initrd ;;
+    *) into=usr/lib/steamos-aurora ;;
+  esac
+  cmp "$root/firstboot/$file" "$work/system/$into/${file##*/}"
+done < <(cd "$root/firstboot" && find . -type f -printf '%P\n')
+for file in lib/valve-bundle.sh layer/files/usr/lib/steamos-aurora/{slot-setup,grub-config,grubenv,keyboard-setup}; do
   cmp "$root/$file" "$lib/${file##*/}"
 done
+while read -r file; do
+  case $file in
+    desync | layout | layer-key.pub | debug) continue ;;
+  esac
+  for from in firstboot lib layer/files/usr/lib/steamos-aurora; do
+    [[ ! -f $root/$from/$file ]] || { cmp "$root/$from/$file" "$lib/$file"; continue 2; }
+  done
+  fail "the first-boot system's $file is not from this repository"
+done < <(cd "$lib" && find . ! -type d -printf '%P\n')
 grep -qx "BOOT_UUID=$(field .boot_uuid)" "$lib/layout"
 grep -qx "ROOT_UUID=$(field .root_uuid)" "$lib/layout"
 [[ -x $lib/desync ]] || fail "the first-boot system has no desync"
