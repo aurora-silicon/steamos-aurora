@@ -10,6 +10,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/build-layer ROOTFS MESA GAMESCOPE FEX DIR`: rebuild the packages that don't (Mesa for arm64 and for x86 games, FEX, alsa-lib, lsp-plugins) and the patched gamescope inside the release, with its toolchain.
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
+- `tools/test-mac-settings`: check which computer name and time zone the first boot gives SteamOS.
 - `tools/test-boot-menu [GRUB_EMU]`: run a slot's GRUB configuration in GRUB's emulator: failed starts, the other slot, recovery.
 - `tools/test-reinstall`: run the first-boot installer over a finished install, with stand-ins for the disk and the network, and stop it at every step.
 - `tools/vm-test BUNDLE EDK2 DIR`: install from the bundle in a KVM VM, boot SteamOS and update it.
