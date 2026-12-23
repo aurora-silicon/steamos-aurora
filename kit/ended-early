@@ -6,6 +6,10 @@
 # usage: ended-early REASON
 export PATH=/usr/bin
 kit=/run/initramfs/kit report=/run/initramfs/report
+# First what must be done even if the rest hangs. With this file, systemd takes
+# itself for an initramfs's: it would restart the Mac instead of handing over to
+# kit/start, and the report would be lost.
+rm -f /etc/initrd-release
 echo "$1" > "$report/deadline"
 read -r slot task < /run/kit-task
 out=$report/$(< "$kit/step")-$task

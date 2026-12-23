@@ -138,7 +138,7 @@ CASES = {
     # The receiver is in reach here, SteamOS is not.
     'no-internet': {'without': ['internet'], 'result': 'FAIL (1. firstboot: install)', 'reason': SENTENCE + 'there is an address', 'reports': ['1-install', '1-summary']},
     # The menu must not open after the kit's own look at the network either.
-    'gone-before-installer': {'events': [(INSTALLER, 1, 'no-cable'), (SUMMARY, 20, 'cable')], 'result': 'FAIL (1. firstboot: install)',
+    'gone-before-installer': {'arguments': 'test.case=gone-before-installer', 'events': [(INSTALLER, 1, 'no-cable'), (SUMMARY, 20, 'cable')], 'result': 'FAIL (1. firstboot: install)',
                               'reason': 'network: FAIL no wired network and no Wi-Fi device', 'reports': ['1-summary']},
     'back-for-the-summary': {'without': ['no-dhcp'], 'events': [(SUMMARY, 15, 'dhcp')], 'result': 'FAIL (1. firstboot: install)', 'reason': SENTENCE, 'reports': ['1-summary']},
     # networkd asks for an address less and less often: after 62 seconds, then after 124.
@@ -152,7 +152,7 @@ CASES = {
     'check-fails': {'arguments': 'kit.stages=all test.case=check-fails', 'result': 'FAIL (2. A: checks)', 'reason': 'a check that fails', 'alive': range(1, 9)},
     'step-stops': {'arguments': 'kit.stages=all test.case=step-stops', 'result': 'FAIL (2. A: checks)', 'reason': 'a check to stop for', 'reports': ['1-install', '2-checks', '2-summary']},
     'emergency': {'arguments': 'test.case=emergency', 'result': 'FAIL (2. A: checks)', 'reason': 'the system stopped in emergency mode', 'reports': ['1-install', '2-summary']},
-    'disk-gone': {'arguments': 'test.case=disk-gone', 'result': 'FAIL (1. firstboot: install)', 'reason': 'the test disk did not come back', 'reports': ['1-summary']},
+    'disk-gone': {'arguments': 'test.case=disk-gone', 'result': 'FAIL (1. firstboot: install)', 'reason': 'the test disk did not come back', 'reports': ['1-summary'], 'starts': False},
     # The kit's own RAM disk, which it makes before any systemd has run.
     'real-disk': {'arguments': 'test.case=real-disk', 'result': 'PASS, without the update and slot B', 'disk': 'Aurora test: another system'},
     'no-drive': {'arguments': 'kit.disk=usb:NONE', 'stopped': 'no USB drive with the serial number NONE', 'reports': ['0-summary']},
@@ -335,7 +335,8 @@ def check(case, work, lines, menu, took, limit):
         if f'\n{summary}\n' not in text:
             wrong.append(f'the screen does not say "{summary}"')
         # From the end of the last start to the summary: no longer than before.
-        ends = [at for at, line in lines if re.search('reboot: |Rebooting|== step .* runs|^FAIL  the install|^no network after|test-disk: ', line)]
+        # A report that nobody takes is a part of the start.
+        ends = [at for at, line in lines if re.search('reboot: |Rebooting|== step .* runs|kit: the report could not be sent|^FAIL  the install|^no network after|test-disk: ', line)]
         shown = when('^RESULT: (PASS|FAIL)')
         if shown and ends and shown - max(at for at in ends if at < shown) > 40:
             wrong.append(f'the summary took {shown - max(at for at in ends if at < shown):.0f} seconds')
@@ -350,8 +351,8 @@ def check(case, work, lines, menu, took, limit):
         wrong.append('the watchdog could not be opened')
     # systemd has it in each start, for as long as kit/start says.
     starts = len(re.findall(r'^Starting \S+ from the test disk', text, re.M))
-    if not starts and 'stopped' not in case:
-        wrong.append('nothing started from the test disk')
+    if bool(starts) != case.get('starts', 'stopped' not in case):
+        wrong.append(f'{starts or "no"} systems started from the test disk')
     for step in range(1, starts + 1):
         journal = work / f'journal-{step}.txt'
         if journal.exists():

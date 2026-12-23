@@ -117,6 +117,14 @@ first_boot() { # THE REPORT'S LAST LINE, WHAT IS BROKEN
   inside bash /kit/after-firstboot
   ended 5-install
 }
+ended_early() { # WHAT IS BROKEN: in a slot's initramfs, by systemd's time limit
+  mkdir report/5-checks; echo 'A checks' > run/kit-task; : > etc/initrd-release
+  "${1:-:}"
+  inside timeout -s KILL 2 bash /run/initramfs/kit/ended-early 'the reason'
+  echo "RESULT $(< report/deadline), $(if [[ -e etc/initrd-release ]]; then echo 'the Mac restarts'; else echo 'kit/start goes on'; fi), $(wc -l < report/5-checks/journal.txt) lines of the journal"
+}
+journal_hangs() { stand_in journalctl <<< 'exec /realbin/sleep 30'; }
+links_missing() { in_kit partsets <<< 'echo "a link is missing"; exit 1'; }
 no_network() { echo 'no network after two minutes' > report/5-install/no-network.txt; }
 partsets() {
   theirs partsets
@@ -202,8 +210,23 @@ DISK
   # With the signals that systemd blocks and ignores, and one of its arguments.
   inside env --block-signal=HUP,INT,USR1,USR2,TERM,WINCH,PWR --ignore-signal=PIPE bash /kit/start reboot
   if [[ -e report/started ]]; then cat report/started; else sed 's/^RESULT: /RESULT /' report/summary.txt; fi
+  if [[ -d sys/block/zram0 ]]; then echo "RESULT given back: $(cd sys/block; grep -ls 1 zram*/reset | paste -sd ' ')"; fi
   cat dev/console
 }
+# The last system's swap in RAM, beside the test disk (zram1).
+swap() { mkdir sys/block/zram{0,1}; : > sys/block/zram0/reset; : > sys/block/zram1/reset; }
+swap_in_use() { swap; rm sys/block/zram0/reset; mkdir sys/block/zram0/reset; }
+swap_or_disk() { swap; : > kit/disk; }
+# The kernel's log after two starts. Not all programs end when they are asked to.
+killed() {
+  {
+    printf '[ 1.0] systemd-shutdown[1]: %s\n' 'Sending SIGTERM to remaining processes...' 'Sending SIGKILL to remaining processes...' 'Sending SIGKILL to PID 40 (earlier).'
+    printf '[ 2.0] systemd-shutdown[1]: %s\n' 'Sending SIGTERM to remaining processes...' 'Sending SIGKILL to remaining processes...' "$@"
+    echo '[ 2.1] the last line'
+  } > messages
+  stand_in dmesg <<< 'cat /messages'
+}
+some_killed() { killed 'Sending SIGKILL to PID 70 (sleep).' 'Sending SIGKILL to PID 71 (a (b) c).'; }
 stop() { rm report/2-checks/goes-on; }
 nothing_seen() {
   local step
@@ -332,6 +355,9 @@ cases=(
   'the first boot, all is well|^RESULT PASS, the test goes on$||first_boot "RESULT: SteamOS installed; restarting into it"'
   '  the installer failed|^RESULT FAIL: FAIL  no disk, the test stops$||first_boot "FAIL  no disk"'
   '  no network|^RESULT FAIL: no network after two minutes, the test stops$||first_boot "" no_network'
+  'a start that failed early, all is well|^RESULT the reason, kit/start goes on, 1 lines of the journal$||ended_early'
+  '  the journal cannot be read|^RESULT the reason, kit/start goes on, 0 lines||ended_early journal_hangs'
+  '  a link is missing|^RESULT the reason; a link is missing, kit/start goes on||ended_early links_missing'
   'partition names, all is well|^RESULT PASS$||partsets'
   '  rules without a partition|^partitions without their link.*partsets-self||partsets no_partition'
   '  a rule in another form|^partitions without their link.*partsets-self||partsets no_rule'
@@ -352,6 +378,9 @@ cases=(
   "  the disk starts another slot|^3\. A: update *FAIL: the disk starts 'B', not A||start 2 8 other_slot"
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached$||start 2 8 no_guard"
   '  the watchdog does not open|^RESULT STOPPED: the watchdog could not be opened$||start 2 8 watchdog_taken'
+  'after a system with swap in RAM, all is well|^RESULT given back: zram0/reset$||start 2 8 swap'
+  '  what the test disk is, is not known|^RESULT given back: $||start 2 8 swap_or_disk'
+  '  the swap is still in use|^zram0 is still in use after step 2:||start 2 2 swap_in_use'
   "after systemd set the kit's system read-only, all is well|^RESULT step 3 starts$||start 2 8 read_only"
   "  it stays so|^RESULT STOPPED: the kit's own files stayed read-only after the last start$||start 2 8 stays_read_only"
   'after a step whose checks failed, all is well|^RESULT step 3 starts$|fails="2"|start 2 8'
@@ -360,6 +389,8 @@ cases=(
   "  the disk starts another slot|after this step's update, the disk starts 'B', not A$|fails=5|start 5 8 other_slot"
   'the end after failed checks, all is well|^RESULT FAIL .2\. A: checks, 4\. B: checks-and-back.$|fails="2 4"|start 4 4'
   'the end, all is well|^RESULT PASS, without the update||start 2 2'
+  'the end after programs that had to be killed, all is well|^after step 2 systemd had to kill: a .b. c sleep$||start 2 2 some_killed'
+  '  none had to be|^RESULT PASS, without the update and slot B$||start 2 2 killed'
   'the end without a screen, all is well|^RESULT PASS, without the update and slot B, not tried: Game Mode .no screen., Wi-Fi .no firmware in the kit.$||start 2 2 nothing_seen'
   'the summary without a screen, all is well|^no screen: Game Mode was not tried$||start 2 2 nothing_seen'
   '  with a screen|^RESULT PASS, without the update and slot B$||start 2 2'

@@ -128,6 +128,8 @@ It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody c
 
 `partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so that report comes only with the last archive, on a `KITREPORT` drive, or as a photo of the summary. Do not just start the kit again: the report is what shows why a link was missing.
 
+At the end of a start, systemd gives a program 20 seconds to end and then kills it. The summary names what it had to kill after the units had stopped (`killed.txt`). That is a note and no failure.
+
 `results.txt` has every check of a step, also the ones that passed, and what was not tried. `peripherals/` has the Mac's input devices, network interfaces and Bluetooth.
 
 `refused/` in slot B's steps has the updates that must stop before they change slot A: `no-layer` (Aurora has no layer for the build), `mounted` (slot A is mounted) and `no-count` (slot A's count of starts can't be written). `complete` in step 8 is the one after `mounted`, which must go through although a timer that ran before it is gone. `refused.txt` says what held; the files beside it have what was written to slot A's partitions, its starts and the timers, before and after. 

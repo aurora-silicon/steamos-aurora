@@ -31,6 +31,7 @@ case $1 in
     mount --bind / /new/run/initramfs
     mount --make-rshared /new
     unit=default.target
-    if (( step == 2 )) && grep -q 'test\.case=emergency' /kit/arguments; then unit=emergency.target; fi
+    # As in a slot's initramfs, where systemd ends otherwise than in SteamOS.
+    if (( step == 2 )) && grep -q 'test\.case=emergency' /kit/arguments; then unit=emergency.target; touch /new/etc/initrd-release; fi
     exec switch_root /new /usr/lib/systemd/systemd --unit=$unit ;;
 esac

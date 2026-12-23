@@ -46,6 +46,15 @@ fi
 # (kit/checks). With too little memory for a second slot, the test ends after
 # the first two, unless kit.stages=all; a USB drive has room for both slots.
 step=$(cat /kit/step 2> /dev/null || echo 0)
+# SteamOS's swap in RAM outlives it, and the next system could not set it up
+# again: zram takes a size only once. systemd's own reset often comes too early,
+# while udev looks at the device. Never the test disk, whose name must be known.
+if read -r _ ours < /kit/disk && [[ -n $ours ]]; then
+  for device in /sys/block/zram*; do
+    [[ -e $device/reset && ${device##*/} != "$ours" ]] || continue
+    echo 1 > "$device/reset" || echo "${device##*/} is still in use after step $step: the next system cannot have it as its swap" >> "$report/swap-left.txt"
+  done
+fi
 plan=('firstboot install' 'A checks' 'A update' 'B checks-and-back' 'A checks-and-cut' 'A cut-before-starts' 'A update' 'B checks-after-cuts')
 if [[ ! -e /kit/starts ]]; then
   stages=$(argument stages)
@@ -81,6 +90,7 @@ finish() { # PASS, FAIL (a step's result says why) or "STOPPED: REASON"
     echo "Test disk: $(< /kit/disk), $(( $(< /kit/memory) / 1024 ** 3 )) GiB of RAM"
     grep -hE 'steamos-partsets: (try |gave up)' "$report"/*/partsets.txt > "$report/lost-reloads.txt" 2> /dev/null \
       && echo "udev lost a reload; tries that failed: $(grep -c 'partsets: try ' "$report/lost-reloads.txt") (lost-reloads.txt)"
+    cat "$report"/{swap-left,killed}.txt 2> /dev/null
     # kit/screen's words, once for all the starts it was so in.
     grep -hx 'no screen: .*' "$report"/*/screen.txt 2> /dev/null | sort -u
     for line in "${plan[@]}"; do
@@ -131,6 +141,9 @@ if (( step > 0 )); then
   read -r _ task <<< "${plan[step - 1]}"
   out=$report/$step-$task
   mkdir -p "$out"
+  # What did not end when systemd asked it to, after this start's units: a note.
+  killed=$(dmesg | sed -n '/: Sending SIGTERM to remaining processes/h; /: Sending SIGKILL to PID/H; ${x; p}' | sed -n 's/.*SIGKILL to PID [0-9]* (\(.*\))\.$/\1/p' | sort -u | paste -sd ' ')
+  [[ -z $killed ]] || echo "after step $step systemd had to kill: $killed" >> "$report/killed.txt"
   [[ -s $out/result ]] || echo "FAIL: $(cat "$report/deadline" 2> /dev/null || echo 'the system ended before its checks did')" > "$out/result"
   # Only kit/lib knows that a failure is none that the test has to stop for.
   [[ $(< "$out/result") == PASS* || -e $out/goes-on ]] || finish FAIL
