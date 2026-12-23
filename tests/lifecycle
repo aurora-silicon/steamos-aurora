@@ -280,7 +280,8 @@ RUN
   [[ -e $work/test/$1/now && ! -e $work/test/$1.done ]] || { cat "$work/test/$1/problems.txt"; fail "$1: the update was not cut off"; }
 }
 b_starts() { bash "$root/kit/slot-starts" "$(sfdisk -J "$loop" | jq -r '.partitiontable.partitions[] | select(.name == "efi-B") | .node')"; }
-# An update to its end, into slot B.
+# An update to its end, into slot B. While it runs, SteamOS's updater is asked
+# for, as Steam does some seconds after a start: that must not stop it.
 # At the next restart SteamOS copies slot A's /var over slot B's once more. The
 # update is to the same build, so both slots have the same layer: a file only
 # slot B's has stands for a newer one.
@@ -288,6 +289,8 @@ update() { # NAME
   local dir=$work/test/$1
   start_slot A "$1" <<RUN
 $confirmed
+systemctl is-active atomupd.service > $1/updater-before.txt
+{ until pgrep -x rauc; do sleep 0.2; done; sleep 2; systemctl start atomupd.service; } > /dev/null 2>&1 &
 bash slot-update $1 $bundle_url
 mount /dev/disk/by-partsets/B/var /mnt
 touch /mnt/boot/steamos-aurora/extension/usr/lib/steamos-aurora/slot-b /mnt/boot/steamos-aurora/layer/slot-b
@@ -295,6 +298,7 @@ umount /mnt
 RUN
   finished "$1"
   cat "$dir"/{rauc,bootconf}.txt
+  [[ $(< "$dir/updater-before.txt") == inactive ]] || fail "$1: SteamOS's updater ran before the update, so this shows nothing"
   grep -qx 'rauc exit 0' "$dir/rauc.txt" || { tail -n 60 "$dir/rauc-journal.txt"; fail "$1: the update failed"; }
   [[ $(< "$dir/starts.txt") == all ]] || fail "$1: slot B is to start next, but its count of starts says '$(< "$dir/starts.txt")'"
 }
