@@ -118,6 +118,20 @@ ExecStart=/usr/bin/true
 ExecStop=
 ExecStop=/usr/bin/bash -c 'sleep 1; echo 70 > /var/lib/systemd/backlight/%i'
 UNIT
+# As with system extensions of the owner's own: at its stop it takes them all
+# away, the layer among them. Here it only says when.
+mkdir "$units"/{sysinit.target.wants,systemd-sysext.service.d}
+ln -s /usr/lib/systemd/system/systemd-sysext.service "$units/sysinit.target.wants/"
+cat > "$units/systemd-sysext.service.d/nothing.conf" <<'UNIT'
+[Unit]
+Description=Extensions
+ConditionDirectoryNotEmpty=
+[Service]
+ExecStart=
+ExecStart=/usr/bin/true
+ExecStop=
+ExecStop=/usr/bin/true
+UNIT
 cat > "$units/owner.service" <<'UNIT'
 [Unit]
 After=graphical.target
@@ -256,6 +270,7 @@ updated() {
   check "  and what a service changed when it stopped" [ -e "$results/$connections/late.nmconnection" ]
   # With both at once, it is a matter of luck.
   check "  and the screen's brightness" eval 'is lib/systemd/backlight/screen 70 && (( $(line "Stopped Brightness") < $(line "Stopping Hook for the Restart") ))'
+  check "  while the layer is still there" eval '(( $(line "slot B is up to date") < $(line "Stopping Extensions") ))'
   # The slot has that file only once steamos-finalize-install ran in it.
   check "  and SteamOS's migrations over them" eval '[[ -e $results/lib/steamos-atomupd/system-updated ]] && ! grep -q "^interface-name" "$results/$connections"/*.nmconnection'
   # (Which is where Aurora's test kit looks.)
