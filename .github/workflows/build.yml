@@ -1,73 +1,97 @@
 name: The kit's silence (temporary)
-# Only on this branch, never in a PR: the part of build.yml that shows whether
-# the kit stays silent, on virtual machines with virtual sound cards. No kit and
-# no layer is built, and nothing of SteamOS is fetched. One job at a time, and
-# the machine is built once, so that this takes one runner. Here only the cases
-# that changed since the last whole run.
+# Builds the Aurora layer inside SteamOS's own root filesystem, which each run
+# downloads from Valve and checks against Valve's signature. SteamOS never
+# leaves the runner: no artifact, cache or log holds any of it. Then the
+# first-boot image and the installer payload, which hold only Aurora's part.
+# Everything here is signed with a throwaway key, so no installed Mac accepts it.
 on:
   push:
     branches: [ci-dev/kit-silence]
 permissions:
   contents: read
+  actions: read
 defaults:
   run:
     shell: bash
 concurrency:
-  group: kit-silence-ended
+  group: kit-silence-layer
   cancel-in-progress: true
+env:
+  RELEASE: 0.4.5
+  WORK: /home/runner/steamos-aurora
+  # aurora-installer with the steamos-gamemode profile (aurora-installer#224's
+  # head until it merges).
+  INSTALLER_COMMIT: 5b2e638a82e273b152b80b51a3b9efdef09dc69a
 jobs:
-  silence:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        part: [1]
-    env:
-      PART: 1/1
-      JOBS: 3
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: The machine
-        id: kept
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+          fetch-depth: 0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          path: /home/runner/machine
-          key: silence-machine-v1-${{ hashFiles('tests/kit-silence-machine') }}
-      - name: Build the machine
-        id: machine
-        if: steps.kept.outputs.cache-hit != 'true'
+          repository: aurora-silicon/aurora-installer
+          ref: ${{ env.INSTALLER_COMMIT }}
+          path: installer
+          persist-credentials: false
+      - name: The sign of an installed SteamOS
+        run: .github/scripts/check-installed-marker
+      - name: Build the builder container
+        run: .github/scripts/builder builder
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: layer
+          path: /home/runner/steamos-aurora/full
+          run-id: 51056576446
+          github-token: ${{ github.token }}
+      - name: The full layer of another run, with this commit's own files
         run: |
-          docker run --rm -v "$PWD:/repo:ro" -v "$HOME/machine:/out" archlinux:latest bash -euo pipefail -c '
-            pacman -Syu --noconfirm --needed base-devel bc flex bison perl python xz e2fsprogs curl > /dev/null
-            /repo/tests/kit-silence-machine /out /tmp/cache
-            chown -R "$1" /out' _ "$(id -u):$(id -g)"
-      - name: speakerguardd's own units and aurora-audio's script, from the layer's snapshot
-        env:
-          GH_TOKEN: ${{ github.token }}
+          mkdir -p "$WORK"
+          git diff --name-only ffd680c86b40878a0c479fed596b4e6422f2dab1 HEAD -- layer/files > "$WORK/changed"
+          [[ -z $(git diff --name-only ffd680c86b40878a0c479fed596b4e6422f2dab1 HEAD -- layer/sources layer/patches layer/x86-headers tools/build-layer) ]]
+          # It may have more packages than that run's layer, but none less.
+          git diff -U0 ffd680c86b40878a0c479fed596b4e6422f2dab1 HEAD -- layer/packages > "$WORK/packages"
+          [[ -z $(grep '^-[^-#]' "$WORK/packages") ]]
+          sed -n 's/^+\([^+#]\)/\1/p' "$WORK/packages" > "$WORK/added"
+          [[ -z $(git diff --name-only --diff-filter=D ffd680c86b40878a0c479fed596b4e6422f2dab1 HEAD -- layer/files) ]]
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
+            bash -c 'tools/fetch-steamos "$1" /work/steamos > /work/fetch.log 2>&1 || { tail -n 40 /work/fetch.log; exit 1; }; tail -n 1 /work/fetch.log' _ "$RELEASE"
+          sudo mkdir "$WORK/rootfs"
+          sudo mount -t btrfs -o ro,loop "$WORK/steamos/rootfs.img" "$WORK/rootfs"
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder bash -euo pipefail -c '
+              openssl genpkey -algorithm ed25519 -out /tmp/key.pem
+              mkdir -p /work/cache /work/build/stage/{mesa,gamescope,alsa-lib,fex,mesa-x86}/usr
+              tools/assemble-layer /work/rootfs /work/build /work/cache /tmp/key.pem /work/standin
+              .github/scripts/full-layer split /work/full /work/standin /work/build/stage/mesa/usr /work/added
+              tools/assemble-layer /work/rootfs /work/build /work/cache /tmp/key.pem /work/layer
+              .github/scripts/full-layer compare /work/full /work/layer /work/changed /work/added'
+          sudo umount "$WORK/rootfs"; sudo rm -rf "$WORK/steamos" "$WORK/standin" "$WORK/build"; ls -l "$WORK/layer"; cat "$WORK/layer/layer.json"
+      - name: Build the first-boot image
         run: |
-          mkdir "$RUNNER_TEMP/packages" "$RUNNER_TEMP/speakerguardd"
-          gh release download "$(sed -n 's/^AURORA_SNAPSHOT=//p' layer/sources)" -R aurora-silicon/alarm-aurora -D "$RUNNER_TEMP/packages" \
-            -p 'speakerguardd-v2-*.pkg.tar.xz' -p 'aurora-speaker-upgrade-*.pkg.tar.xz' -p 'aurora-audio-[0-9]*.pkg.tar.xz'
-          for package in "$RUNNER_TEMP"/packages/{speakerguardd,aurora-speaker}-*; do tar -C "$RUNNER_TEMP/speakerguardd" -xf "$package" usr/lib/systemd; done
-          tar -C "$RUNNER_TEMP/speakerguardd" -xf "$(echo "$RUNNER_TEMP"/packages/aurora-audio-[0-9]*)" usr/share/wireplumber/scripts/node/aurora-speaker-default.lua
-      - name: The cases in which the check is ended while speakerguardd runs
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder \
+            bash -c 'tools/build-image "$1" /work/layer /work/image > /work/image.log 2>&1 || { tail -n 80 /work/image.log; exit 1; }; tail -n 1 /work/image.log' _ "$RELEASE"
+          df -h "$WORK"
+      - name: Check the image
         run: |
-          for try in 1 2 3; do
-            ONLY='ok killed-step-2 started-meanwhile' tests/test-speakers cases "$HOME/machine" "$RUNNER_TEMP/speakers-$try"
-            ONLY='afterwards-stops afterwards-stops-again' tests/test-speakers safeguards "$HOME/machine" "$RUNNER_TEMP/safeguards-$try"
-          done
-          ONLY='killed-step-2 started-meanwhile' tests/test-speakers cases "$HOME/machine" "$RUNNER_TEMP/units" "$RUNNER_TEMP/speakerguardd/usr/lib/systemd/system"
+          docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder tools/check-image /work/image/bundle
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/image/bundle"
+          tar -C "$WORK/image" --sparse -cf - bundle | zstd -T0 -q -o "$WORK/image.tar.zst"
+      - name: Assemble and check the installer payload
+        run: |
+          tools/assemble-payload installer "$WORK/image/bundle" "$WORK/payload"
+          tools/check-payload "$WORK/payload" "$WORK/image/bundle" installer
+          { echo '### First-boot image'; echo '```'; cat "$WORK/image/bundle/image.json"; ls -l "$WORK/payload" "$WORK/image.tar.zst"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: kit-silence-logs-ended
-          path: |
-            ${{ runner.temp }}/speakers-*
-            ${{ runner.temp }}/safeguards-*
-            ${{ runner.temp }}/units
+          name: image-build-log
+          path: /home/runner/steamos-aurora/image.log
           if-no-files-found: ignore
           retention-days: 14
+

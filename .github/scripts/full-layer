@@ -1,13 +1,12 @@
 #!/usr/bin/python3 -I
 # dev: a full layer from another run's, with this commit's layer/files.
-# usage: full-layer split FULL STANDIN STAGE_USR | full-layer compare FULL RESULT CHANGED
+# usage: full-layer split FULL STANDIN STAGE_USR ADDED
+#        full-layer compare FULL RESULT CHANGED ADDED
+#   ADDED  the lines that layer/packages has now and had not for that run
 import filecmp, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[2]
-# What the package that run did not have yet adds (layer/packages).
-extra = 'aurora-kbd-light'
-extra_paths = ('usr/bin/aurora-kbd-light', 'usr/lib/systemd/system/aurora-kbd-light.service', 'usr/share/licenses/aurora-kbd-light/')
 generated = {'usr/lib/steamos-aurora/layer-key.pub', 'usr/lib/extension-release.d/extension-release.steamos-aurora'}
 
 
@@ -34,18 +33,24 @@ def same(a, b):
 
 
 def built(manifest):
-    kept = {key: manifest[key] for key in ('kernel', 'steamos_build_id', 'packages', 'sources', 'patches')}
-    kept['packages'] = {name: version for name, version in kept['packages'].items() if name != extra}
-    return kept
+    return {key: manifest[key] for key in ('kernel', 'steamos_build_id', 'sources', 'patches')}
 
 
-mode, full, other, last = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+mode, full, other, last, added = sys.argv[1], *map(Path, sys.argv[2:])
+extra = [line.split() for line in added.read_text().splitlines()]
+# A line's path is a file or, with a slash at its end, all that is below it.
+extra_paths = {path for _, path in extra}
+is_extra = lambda name: any(name == path or path.endswith('/') and name.startswith(path) for path in extra_paths)
 manifest, old = unpack(full)
 other_manifest, new = unpack(other)
-assert built(manifest) == built(other_manifest), 'the two layers are from other packages, sources or patches'
+assert built(manifest) == built(other_manifest), 'the two layers are from other sources or patches'
+more = {name: version for name, version in other_manifest['packages'].items() if manifest['packages'].get(name) != version}
+assert not manifest['packages'].keys() - other_manifest['packages'].keys() and not more.keys() & manifest['packages'].keys(), \
+    'a package of that run is gone or has another version'
+assert more.keys() <= {package for package, _ in extra}, f'nobody asked for {sorted(more)}'
 ours = {str(p.relative_to(repo / 'layer/files')) for p in (repo / 'layer/files').rglob('*') if p.is_symlink() or not p.is_dir()}
 if mode == 'split':
-    missing = {n for n in files(new) - files(old) - ours if not n.startswith(extra_paths)}
+    missing = {n for n in files(new) - files(old) - ours if not is_extra(n)}
     assert not missing, f'the full layer lacks {sorted(missing)}'
     count = size = 0
     for name in sorted(files(old) - ours - generated):
@@ -62,9 +67,11 @@ else:
     differ = {n for n in names if not (os.path.lexists(old / n) and os.path.lexists(new / n) and same(old / n, new / n))}
     changed = {line.removeprefix('layer/files/') for line in last.read_text().split()}
     print(f'{len(names)} files; these differ from {manifest["version"]}:', *sorted(differ), sep='\n  ')
-    added = {n for n in differ - changed if n.startswith(extra_paths)}
-    assert len(added) >= 3 and not added & files(old), f'{extra} is not in it'
-    differ -= added
+    new_files = {n for n in differ - changed if is_extra(n)}
+    assert not new_files & files(old), f'not new: {sorted(new_files & files(old))}'
+    empty = {path for path in extra_paths if not any(n == path or path.endswith('/') and n.startswith(path) for n in files(new))}
+    assert not empty, f'nothing in it from {sorted(empty)}'
+    differ -= new_files
     assert differ == changed | generated, f'not what this commit changes: {sorted(differ ^ (changed | generated))}'
 shutil.rmtree(old)
 shutil.rmtree(new)
