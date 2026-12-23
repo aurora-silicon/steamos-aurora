@@ -130,7 +130,10 @@ class Outside:
 # line on the Mac's screen, that many seconds later (events), and what must hold
 # at the end. "plug" puts a network adapter into the running machine.
 CASES = {
-    'all-steps': {'arguments': 'kit.stages=all', 'result': 'PASS', 'alive': range(1, 9)},
+    # Without a disk no start has the journal of the one before: how the updates
+    # ended is not known, and that is no pass. (systems-on-disk has it, and passes.)
+    'all-steps': {'arguments': 'kit.stages=all', 'result': 'FAIL (3. A: update, 7. A: update)',
+                  'reason': "the journal does not show that SteamOS's migrations ran", 'alive': range(1, 9)},
     # With the slots on the kit's own RAM disk, as SteamOS has them: everything a start had mounted
     # there has to come off, for the next one to find what it wrote.
     'systems-on-disk': {'arguments': 'kit.stages=all test.case=systems-on-disk', 'limit': 2400, 'taken apart': True, 'result': 'PASS', 'alive': range(1, 9),
@@ -155,8 +158,7 @@ CASES = {
     # One try takes two minutes.
     'receiver-hangs': {'wait': 200, 'events': [(STEP.format(2), 0, 'receiver-hangs')], 'result': 'PASS, without the update and slot B', 'reports': ['1-install'], 'screen': 'has not arrived'},
     # One failed check does not cost the other steps. What has to stop the test does.
-    # Not on a disk, no start has the journal of the one before: how the updates
-    # ended is not known, and that is no pass.
+    # (The two updates: as in all-steps.)
     'check-fails': {'arguments': 'kit.stages=all test.case=check-fails', 'result': 'FAIL (2. A: checks, 3. A: update, 7. A: update)',
                     'reason': 'a check that fails', 'alive': range(1, 9)},
     'step-stops': {'arguments': 'kit.stages=all test.case=step-stops', 'result': 'FAIL (2. A: checks)', 'reason': 'a check to stop for', 'reports': ['1-install', '2-checks', '2-summary']},

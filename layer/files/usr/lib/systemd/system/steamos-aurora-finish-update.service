@@ -9,9 +9,11 @@ Description=Hook for the Restart After a SteamOS Update
 DefaultDependencies=no
 # Stopped after everything that is started normally, NetworkManager and the
 # session among it, and after systemd has saved the brightness of screen and
-# keyboard. Before the file systems and the journal's.
+# keyboard. Before the file systems and the journal's, and before systemd
+# unmerges system extensions, this layer among them, where the owner has more of
+# them and turned systemd-sysext.service on (SteamOS leaves it off).
 Before=sysinit.target system-systemd\x2dbacklight.slice
-After=local-fs.target systemd-journal-flush.service
+After=local-fs.target systemd-journal-flush.service systemd-sysext.service
 WantsMountsFor=/var /tmp
 Conflicts=shutdown.target
 Before=shutdown.target
