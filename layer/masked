@@ -58,3 +58,9 @@
 # Mac the first boot makes home, with the Linux filesystem type the Aurora
 # installer's removal recognizes, so repart found none and tried to add one.
 /usr/lib/repart.d/90-home.conf
+# Copies /var to the new slot at the restart after an update and runs its
+# migrations, but while systemd unmounts what both need. The layer's
+# steamos-aurora-finish-update.service does it before that. This one must not
+# run as well, as a second try: once /var is unmounted, it copies the root file
+# system's empty one, and what the user had is gone from the new slot.
+/usr/lib/systemd/system/holo-post-update-shutdown.service
