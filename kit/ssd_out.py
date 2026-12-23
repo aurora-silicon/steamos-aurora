@@ -9,12 +9,18 @@ two ways of its own to it, both decided by the tree it is given:
 
 The nodes stay in the tree: aura looks for the controller's when it has the
 SSD's memory ranges to pass on, and refuses the start without it.
+
+And find what aura must not look at in its own list of the Mac's devices.
 """
+import re
 import struct
 
 SEP_HANDOFF = 'aurora,sep-handoff-version'
 OFF = b'disabled\0'
 MAGIC = 0xd00dfeed
+FILTER, HIDDEN = b'sart-ans\0', b'sart-off\0'
+# How that list has the name of a device: name, size, value.
+FILTER_NAME = re.compile(rb'name\0{28}\x09\0\0[\0\x80](?=' + FILTER + b')')
 BEGIN_NODE, END_NODE, PROPERTY, NOP, END = 1, 2, 3, 4, 9
 
 
@@ -170,3 +176,32 @@ def take_out(blob):
     if left := problems(changed):
         raise Refused('; '.join(left))
     return changed
+
+
+def unpowered_filter(mac, read32):
+    """Where the list of the Mac's devices has the name of the filter that says which memory
+    the SSD's controller may use (its SART), if the controller has no power. None if it has,
+    or if aura doesn't look at the filter.
+
+    On a Mac with an M4 or newer, aura keeps Linux out of that memory. It asks the filter when
+    no earlier aura told it the ranges, and one started over the proxy is told nothing, even if
+    the aura before it has switched the controller off. A filter without power doesn't answer:
+    aura 1.0.0b23.1 takes an exception, and the Mac restarts. A controller without power uses
+    no memory, so aura needs none of this. mac is the proxy client's ProxyUtils; read32 is only
+    used on the power manager, which always answers."""
+    devices = mac.adt
+    # As aura's nvme_post_m4().
+    if '/arm-io/ans' not in devices or not {'nvme-secure-bar', 'nvme-secure-reg-layout'} & set(devices['/arm-io/ans']._properties):
+        return None
+    controllers = [device for device in devices[devices._pmgr_path].devices if str(device.name) == 'ANS']
+    if len(controllers) != 1:
+        raise Refused(f"the power manager has {len(controllers)} devices for the SSD's controller, not one")
+    power = read32(devices.pmgr_dev_get_addr(controllers[0]))
+    if power >> 4 & 0xf == 0xf:
+        return None
+    if power >> 4 & 0xf:
+        raise Refused(f"the SSD's controller is neither on nor off ({power:#x})")
+    names = [found.end() for found in FILTER_NAME.finditer(mac.get_adt())]
+    if len(names) != 1:
+        raise Refused(f"the Mac's list of its devices names the SSD's filter {len(names)} times, not once")
+    return (mac.ba.devtree - mac.ba.virt_base + mac.ba.phys_base & (1 << 64) - 1) + names[0]

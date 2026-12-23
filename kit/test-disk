@@ -86,7 +86,9 @@ case ${1:-} in
     read -r kind name < "$state"
     if [[ $kind == ram ]]; then
       loops() { losetup -n -O NAME -j "/dev/$name" || echo "(losetup failed)"; }
-      while read -r loop; do losetup -d "$loop"; done < <(loops)
+      # (One may go away by itself before that: the kernel lets go of it as soon as
+      # nothing uses it any more. What counts is that none is left.)
+      while read -r loop; do losetup -d "$loop" || :; done < <(loops)
       for _ in $(seq 60); do [[ -n $(loops) ]] || break; sleep 0.5; done
       if [[ -n $(loops) ]]; then
         { losetup -l; cat /proc/self/mountinfo; ls -l /proc/[0-9]*/{exe,root,cwd}; } > /report/disk-in-use.txt 2>&1 || :

@@ -312,16 +312,23 @@ def play(name, machine, kit, work, memory, limit):
                 actions[one[1]]()
             time.sleep(0.2)
     threading.Thread(target=clock, daemon=True).start()
-    with open(work / 'screen.log', 'w') as log, open(screen, 'rb') as output:
-        for raw in output:
-            line = CONTROL.sub('', raw.decode(errors='replace')).strip()
-            now = time.monotonic() - started
-            print(f'{now:6.1f} {line}', file=log, flush=True)
-            lines.append((now, line))
-            for event in [event for event in waiting if re.search(event[0], line)]:
-                waiting.remove(event)
-                due.append((time.monotonic() + event[1], event[2]))
-            if case.get('menu') and 'SteamOS downloads about' in line:
+    with open(work / 'screen.log', 'w') as log, open(screen, 'rb', buffering=0) as output:
+        rest, data = b'', True
+        while data:
+            data = output.read(65536)
+            *whole, rest = (rest + data).split(b'\n')
+            if not data and rest:
+                whole = [rest]
+            for raw in whole:
+                line = CONTROL.sub('', raw.decode(errors='replace')).strip()
+                now = time.monotonic() - started
+                print(f'{now:6.1f} {line}', file=log, flush=True)
+                lines.append((now, line))
+                for event in [event for event in waiting if re.search(event[0], line)]:
+                    waiting.remove(event)
+                    due.append((time.monotonic() + event[1], event[2]))
+            # The menu waits for a person without a line break at its end.
+            if case.get('menu') and not menu and any('SteamOS downloads about' in CONTROL.sub('', raw.decode(errors='replace')) for raw in (*whole, rest)):
                 menu = True
                 threading.Timer(20, machine_runs.kill).start()
     killer.cancel()

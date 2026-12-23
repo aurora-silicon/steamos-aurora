@@ -42,6 +42,32 @@ def device_tree(sep='sep@3aa600000', handoff=True, alias=True, status=None, ssd=
     return tree.blob()
 
 
+# What the power manager says of the SSD's controller, and where, as device_list() has it.
+POWER, POWERED, UNPOWERED = 0x280700538, 0x0f0020ff, 0x0f002300
+
+
+def device_list(secure=True, filters=1, controllers=1):
+    """What iBoot tells aura of the Mac's devices, as far as load looks at it.
+    secure: as on a Mac with an M4 or newer, where aura looks at the SSD's filter."""
+    def node(properties, *children):
+        data = struct.pack('<2I', len(properties), len(children))
+        for name, value in properties:
+            data += name.encode().ljust(32, b'\0') + struct.pack('<I', len(value)) + value + bytes(-len(value) % 4)
+        return data + b''.join(children)
+
+    def powered(name, place):
+        return bytes([0, 0, 0, place, 0, 0, 0, 0, 0, 0, place, 0]) + bytes(20) + name.encode().ljust(16, b'\0')
+    cells = [('#address-cells', struct.pack('<I', 2)), ('#size-cells', struct.pack('<I', 2))]
+    names = ['SIO', *['ANS'] * controllers, 'AFR']
+    pmgr = node([('name', b'pmgr\0'), ('compatible', b'pmgr1,t8132\0'), ('reg', struct.pack('<2Q', 0x80700000, 0x10000)),
+                 ('ps-regs', struct.pack('<3I', 0, 0x530, 0)), ('devices', b''.join(powered(name, at) for at, name in enumerate(names)))])
+    ans = node([('name', b'ans\0'), ('compatible', b'iop,ascwrap-v6\0'), *[('nvme-secure-bar', b'\1\0\0\0')] * secure])
+    sart = node([('name', b'sart-ans\0'), ('sart-version', struct.pack('<I', 3))])
+    return node([('name', b'device-tree\0'), ('compatible', b'J773gAP\0'), *cells],
+                node([('name', b'arm-io\0'), ('compatible', b'arm-io,t8132\0'), *cells, ('ranges', struct.pack('<3Q', 0, 0x200000000, 0x100000000))],
+                     pmgr, ans, *[sart] * filters))
+
+
 class Load(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -49,14 +75,9 @@ class Load(unittest.TestCase):
         self.client, self.kit = Path(directory.name) / 'proxyclient', Path(directory.name) / 'kit'
         (self.client / 'aura').mkdir(parents=True)
         (self.client / 'tools').mkdir()
-        # The Mac's memory from aura's first byte is a file.
-        self.memory = Path(directory.name) / 'memory'
-        (self.client / 'aura/proxyutils.py').write_text(
-            'class ProxyUtils:\n    def __init__(self, p, heap_size=None, aura_heap=1):\n'
-            # As the client's Heap (aura/malloc.py), from where its proxyutils starts it.
-            '        if heap_size % 64:\n            raise ValueError("heap end not aligned")\n'
-            '        self.heap, self.iface, self.base = heap_size, self, 0x800\n'
-            f'    def readmem(self, address, size):\n        return open({str(self.memory)!r}, "rb").read()[address - 0x800:][:size]\n')
+        # The Mac's memory from aura's first byte is a file, and the list of its devices another.
+        self.memory, self.devices = Path(directory.name) / 'memory', Path(directory.name) / 'devices'
+        self.mac()
         # What the Mac has of the tree, and what aura and Linux would get of it.
         self.sent = Path(directory.name) / 'sent'
         (self.client / 'tools/linux.py').write_text(
@@ -67,10 +88,6 @@ class Load(unittest.TestCase):
             'p.kboot_prepare_dt(at)\np.kboot_boot(0)\n'
             f'open({str(self.sent)!r}, "wb").write(tree)\n'
             'print(json.dumps([u.heap, *sys.argv[1:]]))\n')
-        (self.client / 'aura/proxy.py').write_text(
-            'class Proxy:\n    def wdt_disable(self):\n        print("watchdog off")\n'
-            '    def kboot_prepare_dt(self, address):\n        print("aura prepares the tree")\n        return 0\n'
-            '    def kboot_boot(self, address):\n        print("aura starts Linux")\n')
         aura = b'code' * 5 + b'##aura_ver##1.2.3\0data'
         self.memory.write_bytes(aura + b'heap')
         (self.kit / 'dtbs').mkdir(parents=True)
@@ -78,6 +95,37 @@ class Load(unittest.TestCase):
                            ('aura.bin', aura), ('dtbs/t6030-j514s.dtb', device_tree())):
             (self.kit / name).write_bytes(data)
         self.write_sums()
+
+    def mac(self, power=UNPOWERED, prepared=0, **what):
+        """The Mac behind the stand-in. power: what its power manager says of the SSD's controller."""
+        self.devices.write_bytes(device_list(**what))
+        controllers = [POWER + 8 * at for at in range(what.get('controllers', 1))]
+        properties = ['name', *['nvme-secure-bar'] * what.get('secure', True)]
+        (self.client / 'aura/proxyutils.py').write_text(
+            'from types import SimpleNamespace as made\n'
+            'class Devices(dict):\n    _pmgr_path = "/arm-io/pmgr"\n    def pmgr_dev_get_addr(self, device):\n        return device.at\n'
+            'class ProxyUtils:\n    def __init__(self, p, heap_size=None, aura_heap=1):\n'
+            # As the client's Heap (aura/malloc.py), from where its proxyutils starts it.
+            '        if heap_size % 64:\n            raise ValueError("heap end not aligned")\n'
+            '        self.heap, self.iface, self.base = heap_size, self, 0x800\n'
+            '        self.ba = made(devtree=0xfffffe0000100000, virt_base=0xfffffe0000000000, phys_base=0x10000000000)\n'
+            f'        controllers = [made(name="ANS", at=at) for at in {controllers}]\n'
+            f'        self.adt = Devices({{"/arm-io/ans": made(_properties=dict.fromkeys({properties})),\n'
+            '                            "/arm-io/pmgr": made(devices=[made(name="SIO", at=0), *controllers])})\n'
+            f'    def get_adt(self):\n        return open({str(self.devices)!r}, "rb").read()\n'
+            '    def readmem(self, address, size):\n        if address >= 0x10000100000:\n            return self.get_adt()[address - 0x10000100000:][:size]\n'
+            f'        return open({str(self.memory)!r}, "rb").read()[address - 0x800:][:size]\n'
+            f'    def writemem(self, address, data):\n        with open({str(self.devices)!r}, "r+b") as devices:\n'
+            '            devices.seek(address - 0x10000100000)\n            devices.write(data)\n')
+        (self.client / 'aura/proxy.py').write_text(
+            'class Proxy:\n    def wdt_disable(self):\n        print("watchdog off")\n'
+            f'    def read32(self, address):\n        assert address in {controllers}, "only the power manager always answers"\n        return {power}\n'
+            '    def kboot_prepare_dt(self, address):\n        print("aura prepares the tree")\n'
+            # As aura 1.0.0b23.1 on a Mac with an M4, after a Stage 1 that switched the controller off.
+            f'        if {what.get("secure", True) and power >> 4 & 0xf != 0xf} and b"sart-ans" in open({str(self.devices)!r}, "rb").read():\n'
+            '            raise SystemExit("Exception: SYNC. Unhandled exception, rebooting")\n'
+            f'        return {prepared}\n'
+            '    def kboot_boot(self, address):\n        print("aura starts Linux")\n')
 
     def write_sums(self):
         (self.kit / 'SHA256SUMS').write_text(''.join(
@@ -135,6 +183,30 @@ class Load(unittest.TestCase):
                     self.assertEqual(nodes[f'/soc/{node}'].properties['status'], b'disabled\0')
                 self.assertIn('apple,sart', nodes['/soc/nvme@40000'].properties)    # aura looks for it
                 self.assertIn("the Mac's SSD is not in", result.stdout.split('aura prepares')[0])
+
+    def test_keeps_aura_from_a_filter_without_power(self):
+        for name, hidden, mac in (('an M4 with the controller off', True, {}),
+                                  ('an M4 with the controller on', False, {'power': POWERED}),
+                                  ('an M3, where aura does not look', False, {'secure': False}),
+                                  ('an M3 with another name for the controller', False, {'secure': False, 'controllers': 0})):
+            with self.subTest(name):
+                self.mac(**mac)
+                before = self.devices.read_bytes()
+                result = self.load('t6030-j514s.dtb')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('aura starts Linux', result.stdout)
+                (self.assertIn if hidden else self.assertNotIn)("doesn't get to see its filter", result.stdout.split('aura prepares')[0])
+                # aura's PCIe looks for the filter's address later on some Macs.
+                self.assertEqual(self.devices.read_bytes(), before)
+
+    def test_refuses_an_ssd_it_cannot_tell_the_power_of(self):
+        for reason, mac in (('neither on nor off (0xf002344)', {'power': 0x0f002344}), ('has 0 devices for', {'controllers': 0}),
+                            ('has 2 devices for', {'controllers': 2}), ("filter 0 times", {'filters': 0}), ("filter 2 times", {'filters': 2})):
+            with self.subTest(reason):
+                self.mac(**mac)
+                before = self.devices.read_bytes()
+                self.refused(reason, 't6030-j514s.dtb')
+                self.assertEqual(self.devices.read_bytes(), before)
 
     def test_refuses_a_tree_it_cannot_take_the_ssd_out_of(self):
         for name, blob in {'no SSD': device_tree(ssd=False), 'no tree': b'd', 'cut off': device_tree()[:-300]}.items():

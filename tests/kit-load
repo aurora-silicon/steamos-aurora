@@ -7,7 +7,8 @@ tests/test_kit_load.py has a stand-in for the client. Here it is the real one,
 its loader (tools/linux.py) and its heap among it, which refuses sizes the
 stand-in once took. Only the serial line and the Mac behind it are made up: a
 write outside of what the client has allocated fails, and so does anything that
-has to do with the Mac's SSD.
+has to do with the Mac's SSD. Its controller may be without power, and then aura
+must not get to see its filter (kit/ssd_out.py), which no aura here can show.
 
 usage: kit-load PROXYCLIENT [KIT_DIR]
   PROXYCLIENT  of aura's source, of the version kit/README.md names
@@ -30,16 +31,19 @@ sys.dont_write_bytecode = True
 sys.path[:0] = [str(ROOT / 'kit'), str(ROOT / 'tests')]
 RAM, SIZE = 0x10000000000, 16 << 30
 BASE, ARGS, HEAP = RAM + 0x1374000, RAM + 0xf1ac000, RAM + 0x101b0000
+DEVICES = BASE + 0xfffffe00299b8000 - 0xfffffe0027374000
 REPORT = 'kit.report=http://192.0.2.1:8099'
 
 
-def inside(client, kit=None, dtb=None):
+def inside(client, kit=None, dtb=None, mac='off'):
     """One start of the kit, or one request of hold-stage1, in a process of its own."""
     sys.path.insert(0, str(client))
     import aura.hw.pmu
     import aura.proxyutils
     from aura import malloc, proxy
     import ssd_out
+    from test_kit_load import POWER, POWERED, UNPOWERED, device_list
+    devices = bytearray(device_list(secure=mac != 'older'))
     aura_bin, kernel, initramfs = ((kit / name).read_bytes() if kit else b'' for name in ('aura.bin', 'vmlinuz', 'initramfs.img'))
     names = {value: name for name, value in vars(proxy.AuraProxy).items() if name.startswith('P_') and isinstance(value, int)}
     written, calls, heaps, limit = {}, [], [], [0]
@@ -76,6 +80,10 @@ def inside(client, kit=None, dtb=None):
 
         def writemem(self, address, data, progress=False):
             end = address + len(data)
+            if DEVICES <= address < DEVICES + len(devices):
+                assert bytes(data) in (ssd_out.FILTER, ssd_out.HIDDEN), f'{data} into the list of the devices'
+                devices[address - DEVICES:end - DEVICES] = data
+                return
             assert limit[0] and limit[0] <= address and end <= RAM + SIZE, f'{len(data)} bytes to {address:#x}, outside of the memory for them'
             assert allocated(address, end), f'{len(data)} bytes to {address:#x} are more than was allocated there'
             written[address] = bytes(data)
@@ -83,6 +91,8 @@ def inside(client, kit=None, dtb=None):
         def readmem(self, address, size):
             if BASE <= address < BASE + len(aura_bin):
                 return aura_bin[address - BASE:][:size]
+            if DEVICES <= address < DEVICES + len(devices):
+                return bytes(devices[address - DEVICES:][:size])
             for at, there in written.items():
                 if at <= address and address + size <= at + len(there):
                     return there[address - at:][:size]
@@ -93,7 +103,7 @@ def inside(client, kit=None, dtb=None):
                 return types.SimpleNamespace(apple_sysregs_unlocked=False)
             assert address == ARGS
             return types.SimpleNamespace(top_of_kernel_data=RAM + 0xf1b0000, phys_base=BASE, virt_base=0xfffffe0027374000, devtree=0xfffffe00299b8000,
-                                         devtree_size=0x70000, video=types.SimpleNamespace(base=RAM + SIZE))
+                                         devtree_size=len(devices), video=types.SimpleNamespace(base=RAM + SIZE))
 
         def proxyreq(self, request, **_):
             number, *words = struct.unpack('<7Q', request)
@@ -103,6 +113,9 @@ def inside(client, kit=None, dtb=None):
             value = {'P_GET_BASE': BASE, 'P_GET_CPU_FEATURES': RAM, 'P_GET_BOOTARGS': ARGS, 'P_HEAPBLOCK_ALLOC': HEAP, 'P_IODEV_WHOAMI': 4}.get(name, 0)
             if name == 'P_READ8' and words[0] == ARGS:
                 value = 3    # the revision of the Mac's boot arguments
+            elif name == 'P_READ32':
+                assert words[0] == POWER, f'{words[0]:#x}: only the power manager always answers'
+                value = UNPOWERED if mac == 'off' else POWERED
             elif name == 'P_HEAPBLOCK_SET_LIMIT':
                 limit[0] = words[0]
             elif name == 'P_KBOOT_SET_CHOSEN':
@@ -113,6 +126,8 @@ def inside(client, kit=None, dtb=None):
                 assert not words[0] % 0x10000 and words[1] == len(initramfs) and written[words[0]] == initramfs
             elif name == 'P_KBOOT_PREPARE_DT':
                 assert not ssd_out.problems(written[words[0]])
+                # As aura 1.0.0b23.1 on a Mac with an M4: it asks the filter, if it finds it.
+                assert (ssd_out.FILTER in devices) == (mac != 'off'), 'Exception: SYNC. Unhandled exception, rebooting' if mac == 'off' else 'aura needs the filter'
             elif name == 'P_KBOOT_BOOT':
                 assert not words[0] % (2 << 20) and written[words[0]] == kernel
             return struct.pack('<QqQ', number, 0, value)
@@ -154,6 +169,7 @@ def inside(client, kit=None, dtb=None):
     missing = [one for one in order if one not in rest]
     assert not missing, f'no {missing[0]} in its place: {" ".join(calls)}'
     assert calls[-1] == 'console'
+    assert devices == device_list(secure=mac != 'older'), 'the list of the devices is not as before'
 
 
 def small_kit(kit, size, version):
@@ -189,6 +205,8 @@ def main():
             kit = Path(directory) / str(size)
             small_kit(kit, size, version)
             start(f'load: an initramfs of {size} bytes', kit, 'mac.dtb')
+        for mac in 'off', 'on', 'older':
+            start(f"load: the SSD's controller: {mac}", kit, 'mac.dtb', mac)
     if len(sys.argv) == 3:
         kit = Path(sys.argv[2]).resolve()
         there = re.search(rb'##aura_ver##([!-~]+)\0', (kit / 'aura.bin').read_bytes())[1].decode()
