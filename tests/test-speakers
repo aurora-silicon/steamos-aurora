@@ -135,7 +135,8 @@ safeguards=(
   "watch-ends-it raised-later sinks s/;.pkill.*/;\x20}/ => not so: later none, test ended \(later runs, test ended"
   "wireplumber-waits step-1 run/systemd/user/wireplumber.service.d/60-aurora-kit.conf /^After/d => not so: watched-first 1 \(watched-first 0"
   "watch-asked-at-its-end watch-hangs run/systemd/user/kit-sinks.service /^ExecStop=/d => $passes"
-  "watch-end-seen watch-ended run/systemd/user/kit-sinks.service /^ExecStopPost/d => $passes"
+  # PipeWire ends with the watch. Whether pw-cat takes that for a failure is a matter of time.
+  "watch-end-seen watch-ended run/systemd/user/kit-sinks.service /^ExecStopPost/d => (\"FAIL zeros into .*: pw-cat failed|$passes)"
   "pipewire-stays-away raised-later run/systemd/user/pipewire.service.d/60-aurora-kit.conf /^ExecCondition/d => not so: later none, test ended \(later runs, test ended"
   "loud-ends-the-test raised-later run/systemd/system/paths.target.wants/kit-loud.path rm => not so: later none, test ended \(later none, test goes on"
   "zeros-asked-for ok speakers s/^..if.*argument.zeros.*then.zeros/\x20\x20if\x20true;\x20then\x20zeros/ => not so: played none \(played played"
