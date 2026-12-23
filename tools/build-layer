@@ -354,6 +354,13 @@ for target in "arm64ec arm64ec-w64-mingw32 arm64ecfex" "wow64 aarch64-w64-mingw3
     -DOVERRIDE_VERSION='"$FEX_DESCRIBE"' -DOVERRIDE_HASH='"$FEX_COMMIT"' -DFMT_MODULE=OFF -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
   cmake --build /build/fex-$1 -j "$JOBS" --target $3
   install -D -m 644 /build/fex-$1/Bin/lib$3.dll $dlls/lib$3.dll
+  # Wine loads them before kernelbase.dll, so they may need nothing but these.
+  imports=$(llvm-readobj --coff-imports $dlls/lib$3.dll | sed -n "s/^ *Name: //p")
+  grep -qx ntdll.dll <<< "$imports"
+  if grep -vx -e ntdll.dll -e wow64.dll <<< "$imports"; then
+    echo "lib$3.dll imports the DLLs above, which Wine has not loaded yet"
+    exit 1
+  fi
 done
 '
 
