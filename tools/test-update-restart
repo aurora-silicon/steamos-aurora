@@ -1,0 +1,297 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The restart after an update, with a real systemd that stops services and
+# unmounts file systems: does the new slot get the old one's last changes, with
+# SteamOS's migrations run over them again?
+#
+# Each case is a machine of its own, User Mode Linux with this machine's /usr
+# and systemd, slot A running and slot B just written. The partitions are real
+# file systems, mounted as SteamOS mounts them. The scripts that copy /var and
+# migrate it are SteamOS's own, from ROOTFS, and so is the unit that runs them
+# without the layer. The layer's units, drop-ins and masks are this
+# repository's. SteamOS's boot configuration tool is a stand-in that reads /efi
+# as that does.
+#
+# How fast the machine is does not matter: the copy waits until systemd has
+# done everything that does not wait for it.
+#
+# usage: test-update-restart ROOTFS UML [LAYER]
+#   ROOTFS  a SteamOS root filesystem, mounted or unpacked
+#   UML     Debian's package user-mode-linux (.deb, amd64)
+#   LAYER   another version of layer/, to see what fails with it
+#
+# Needs x86_64 with systemd, rsync, bsdtar, e2fsprogs and dosfstools, up to 600 MB
+# of memory for each of the four machines, and no root.
+set -euo pipefail
+rootfs=$(realpath "${1:?usage: test-update-restart ROOTFS UML [LAYER]}")
+uml=$(realpath "${2:?usage: test-update-restart ROOTFS UML [LAYER]}")
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+layer=$(realpath "${3:-$repo/layer}")
+if [[ ${4:-} != inside ]]; then
+  map=()
+  (( EUID == 0 )) || map=(--user --map-root-user)
+  exec unshare "${map[@]}" --mount --propagation private "$0" "$rootfs" "$uml" "$layer" inside
+fi
+work=$(mktemp -d)
+root=$work/root
+trap 'umount --lazy "$root/usr" 2> /dev/null || :; rm -rf -- "$work"' EXIT
+mkdir -p "$root"/{usr,etc/systemd/system,var/mnt,home,run,tmp,proc,sys,dev,efi,esp,results} "$work"/{uml,valve,layer/usr,stand-ins/usr/{bin,lib/{test,steamos-efi}}}
+bsdtar -xOf "$uml" 'data.tar*' | bsdtar -C "$work/uml" -xf - ./usr/bin/linux.uml ./usr/lib/uml/modules
+mkdir "$work/uml/usr/lib/modules"
+mv "$work"/uml/usr/lib/uml/modules/* "$work/uml/usr/lib/modules/"
+
+# What of SteamOS takes part.
+(cd "$rootfs" && cp -a --parents usr/lib/steamos/{holo-sync-var,holo-post-update-shutdown} usr/bin/{steamos-chroot,steamos-finalize-install} \
+  usr/lib/rauc/atomic-update-keep.conf usr/lib/systemd/system/{holo-post-update-shutdown,steamos-boot}.service \
+  usr/lib/systemd/system/shutdown.target.wants/holo-post-update-shutdown.service "$work/valve/")
+cp -a "$layer/files/usr/." "$work/layer/usr/"
+grep '^/usr/' "$layer/masked" | while read -r masked; do
+  mkdir -p "$work/layer$(dirname "$masked")"
+  ln -sf /dev/null "$work/layer$masked"
+done
+bin=$work/stand-ins/usr/bin
+cat > "$work/stand-ins/usr/lib/steamos-efi/steamos-bootconf" <<'SH'
+#!/bin/bash
+[[ $1 == this-image ]] || exit 0
+[[ -e /efi/SteamOS/partsets/self ]] || { echo "partset 'SteamOS/partsets/self' not found in efi dir '/efi'" >&2; exit 1; }
+for slot in A B; do ! cmp -s "/efi/SteamOS/partsets/$slot" /efi/SteamOS/partsets/self || echo "$slot"; done
+SH
+# At the restart, systemd goes first with all that does not wait for this.
+cp /usr/bin/rsync "$work/stand-ins/usr/lib/test/"
+cat > "$bin/rsync" <<'SH'
+#!/bin/bash
+jobs='' same=0
+while (( same < 10 )); do
+  now=$(systemctl list-jobs --no-legend)
+  if [[ $now == "$jobs" ]]; then same=$(( same + 1 )); else same=0 jobs=$now; fi
+  sleep 0.2
+done
+echo "the copy starts; mounted: $(findmnt -rno TARGET /var) $(findmnt -rno TARGET /tmp) $(findmnt -rno TARGET -t vfat | tr '\n' ' ')" >&2
+exec /usr/lib/test/rsync "$@"
+SH
+# Without the setuid bit: they are nobody's for the machine, not root's.
+cp /usr/bin/{mount,umount} "$bin/"
+chmod 755 "$bin"/* "$work"/stand-ins/usr/lib/steamos-efi/*
+mount -t overlay overlay -o "ro,lowerdir=$work/stand-ins/usr:$work/layer/usr:$work/valve/usr:$work/uml/usr:/usr" "$root/usr"
+
+# The machine. /var and what is in /run/udev come from the initramfs, the rest
+# of the mounts from SteamOS's fstab and units.
+for name in bin lib lib64 sbin; do ln -s "usr/$( [[ $name == lib* ]] && echo lib || echo bin )" "$root/$name"; done
+ln -s var/mnt "$root/mnt"
+echo 0123456789abcdef0123456789abcdef > "$root/etc/machine-id"
+printf 'root:x:0:0::/root:/usr/bin/bash\nsteamos:x:1000:1000::/home/steamos:/usr/bin/bash\n' > "$root/etc/passwd"
+printf 'root:x:0:\nsteamos:x:1000:\n' > "$root/etc/group"
+systemd-sysusers --root="$root" 2> /dev/null
+cat > "$root/etc/fstab" <<'FSTAB'
+/dev/disk/by-partsets/self/efi     /efi   vfat  defaults,nofail,umask=0077,x-systemd.automount,x-systemd.idle-timeout=1min  0 2
+/dev/disk/by-partsets/shared/esp   /esp   vfat  defaults,nofail,umask=0077,x-systemd.automount,x-systemd.idle-timeout=1min  0 2
+/dev/disk/by-partsets/shared/home  /home  ext4  defaults,nofail  0 2
+/home/.steamos/offload/var/log     /var/log  none  bind  0 0
+FSTAB
+units=$root/etc/systemd/system
+mkdir "$units"/{graphical,multi-user}.target.wants
+ln -s /usr/lib/systemd/system/graphical.target "$units/default.target"
+# A start that fails ends the machine.
+ln -s /usr/lib/systemd/system/poweroff.target "$units/emergency.target"
+: > "$root/etc/systemd/zram-generator.conf"
+ln -s /usr/lib/systemd/system/steamos-boot.service "$units/graphical.target.wants/"
+# Nothing here has a use for these.
+for unit in getty.target systemd-{logind,hwdb-update,journal-catalog-update,vconsole-setup,repart,binfmt,machine-id-commit}.service {ldconfig,mkinitcpio-generate-shutdown-ramfs}.service; do ln -s /dev/null "$units/$unit"; done
+mkdir "$units/systemd-udev-trigger.service.d"
+printf '[Service]\nExecStart=\nExecStart=udevadm trigger --action=add --subsystem-match=block\n' > "$units/systemd-udev-trigger.service.d/block.conf"
+# A service that still writes when it is told to stop, as NetworkManager may.
+cat > "$units/network.service" <<'UNIT'
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/bin/bash -c 'sleep 1; printf "[connection]\ntype=wifi\ninterface-name=wlan0\nid=late\n" > /var/lib/overlays/etc/upper/NetworkManager/system-connections/late.nmconnection'
+UNIT
+# systemd saves a screen's brightness still later, when the first units stop.
+mkdir "$units/systemd-backlight@.service.d"
+cat > "$units/systemd-backlight@.service.d/screen.conf" <<'UNIT'
+[Unit]
+Description=Brightness
+[Service]
+ExecStart=
+ExecStart=/usr/bin/true
+ExecStop=
+ExecStop=/usr/bin/bash -c 'sleep 1; echo 70 > /var/lib/systemd/backlight/%i'
+UNIT
+# As with system extensions of the owner's own: at its stop it takes them all
+# away, the layer among them. Here it only says when.
+mkdir "$units"/{sysinit.target.wants,systemd-sysext.service.d}
+ln -s /usr/lib/systemd/system/systemd-sysext.service "$units/sysinit.target.wants/"
+cat > "$units/systemd-sysext.service.d/nothing.conf" <<'UNIT'
+[Unit]
+Description=Extensions
+ConditionDirectoryNotEmpty=
+[Service]
+ExecStart=
+ExecStart=/usr/bin/true
+ExecStop=
+ExecStop=/usr/bin/true
+UNIT
+cat > "$units/owner.service" <<'UNIT'
+[Unit]
+After=graphical.target
+[Service]
+Type=oneshot
+ExecStart=/owner
+SuccessExitStatus=SIGTERM
+UNIT
+ln -s ../network.service "$units/multi-user.target.wants/"
+ln -s /usr/lib/systemd/system/systemd-backlight@.service "$units/multi-user.target.wants/systemd-backlight@screen.service"
+ln -s ../owner.service "$units/graphical.target.wants/"
+# What happens in the running system, up to its end.
+cat > "$root/owner" <<'SH'
+#!/bin/bash
+word() { sed -n "s/.*test\.$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+# SteamOS confirms the start, which mounts /efi.
+until systemctl --quiet is-active steamos-boot.service; do sleep 0.2; done
+if [[ $(word case) != no-update ]]; then
+  mkdir -p /run/steamos-atomupd
+  echo A > /run/steamos-atomupd/holo-booted-slot-sync-trigger
+fi
+echo saved > /var/lib/a-program
+rm /var/lib/removed
+echo renamed > /var/lib/overlays/etc/upper/hostname
+[[ $(word case) != no-slot ]] || rm /dev/disk/by-partsets/B/var
+systemctl daemon-reload
+systemctl --no-block "$(word end)"
+SH
+cat > "$root/start" <<'SH'
+#!/bin/bash
+export PATH=/usr/bin
+word() { sed -n "s/.*test\.$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs -o mode=755 tmpfs /run
+modprobe -a vfat nls_cp437 nls_iso8859-1 nls_ascii autofs4 overlay
+esp=/dev/ubda efi_a=/dev/ubdb efi_b=/dev/ubdc rootfs_b=/dev/ubdd var_a=/dev/ubde var_b=/dev/ubdf home=/dev/ubdg
+mkdir -p /run/b /run/udev/rules.d
+if [[ $1 == look ]]; then
+  mount "$var_b" /run/b
+  mount "$home" /home
+  cp -r /run/b/. "/results/$(word case)/"
+  journalctl -D /home/.steamos/offload/var/log/journal -o short-monotonic --no-pager > "/results/$(word case)/journal"
+  umount /run/b /home
+  echo b > /proc/sysrq-trigger
+fi
+for device in "$esp" "$efi_a" "$efi_b"; do mkfs.vfat "$device"; done > /dev/null
+for device in "$rootfs_b" "$var_a" "$var_b" "$home"; do mkfs.ext4 -q "$device"; done
+mount "$efi_a" /run/b
+mkdir -p /run/b/{SteamOS/partsets,EFI/steamos}
+echo "efi A" | tee /run/b/SteamOS/partsets/A > /run/b/SteamOS/partsets/self
+echo "efi B" | tee /run/b/SteamOS/partsets/B > /run/b/SteamOS/partsets/other
+umount /run/b
+mount "$home" /run/b
+mkdir -p /run/b/.steamos/offload/var/log/journal
+umount /run/b
+# The new SteamOS, with the programs of the one that runs. Its own /var is what
+# it starts with where nothing is mounted, as in this one's root file system.
+mount "$rootfs_b" /run/b
+mkdir -p /run/b/{boot,etc,var,home,run,tmp,proc,sys,dev,efi,esp}
+ln -s /proc/1/root/usr /run/b/usr
+ln -s usr/bin /run/b/bin
+ln -s usr/lib /run/b/lib
+ln -s usr/lib /run/b/lib64
+umount /run/b
+# Slot B's /var as the update left it: the copy it made, migrated.
+mount "$var_b" /run/b
+mkdir -p /run/b/{boot,mnt,log,lib/{steamos-atomupd,overlays/etc/{upper/NetworkManager/system-connections,work}}}
+echo "slot B" | tee /run/b/boot/own > /run/b/lib/steamos-atomupd/rootfs.caibx
+echo old | tee /run/b/lib/a-program > /run/b/lib/removed
+printf '[connection]\ntype=wifi\n\nid=home\n' > /run/b/lib/overlays/etc/upper/NetworkManager/system-connections/home.nmconnection
+umount /run/b
+mount "$var_a" /var
+mkdir -p /var/{boot,mnt,log,lib/{steamos-atomupd,overlays/etc/{upper/NetworkManager/system-connections,work}}}
+echo "slot A" | tee /var/boot/own > /var/lib/steamos-atomupd/rootfs.caibx
+echo old | tee /var/lib/a-program > /var/lib/removed
+echo pairing > /var/lib/bluetooth
+printf '[connection]\ntype=wifi\ninterface-name=wlan0\nid=home\n' > /var/lib/overlays/etc/upper/NetworkManager/system-connections/home.nmconnection
+for link in shared/esp:a self/efi:b A/efi:b other/efi:c B/efi:c B/rootfs:d self/var:e A/var:e B/var:f shared/home:g; do
+  echo "KERNEL==\"ubd${link#*:}\", SYMLINK+=\"disk/by-partsets/${link%:*}\""
+done > /run/udev/rules.d/90-partsets.rules
+# udev needs no more than the partitions' names here.
+cp /usr/lib/udev/rules.d/99-systemd.rules /run/udev/rules.d/
+mkdir /run/no-rules
+mount --bind /run/no-rules /usr/lib/udev/rules.d
+mount --options-source disable -o remount,ro /
+exec /usr/lib/systemd/systemd
+SH
+chmod +x "$root"/{owner,start}
+
+machine() { # CASE ARGUMENT...
+  local disk=$work/$1
+  shift
+  timeout 120 "$work/uml/usr/bin/linux.uml" mem=600M noreboot root=/dev/root rootfstype=hostfs rootflags="$root" rw init=/start \
+    ubd0="$disk/esp" ubd1="$disk/efi-A" ubd2="$disk/efi-B" ubd3="$disk/rootfs-B" ubd4="$disk/var-A" ubd5="$disk/var-B" ubd6="$disk/home" \
+    uml_dir="$disk" con=null con0=null,fd:1 console=tty0 loglevel=4 systemd.gpt_auto=0 plymouth.enable=0 systemd.default_device_timeout_sec=15 "$@" < /dev/null >> "$disk/console" 2>&1
+}
+# CASE END: that machine, then what it left, in results/CASE.
+run() {
+  mkdir "$work/$1" "$root/results/$1"
+  truncate -s 64M "$work/$1"/{esp,efi-A,efi-B,rootfs-B}
+  truncate -s 256M "$work/$1"/{var-A,var-B,home}
+  machine "$1" "test.case=$1" "test.end=$2" && : > "$work/$1/ended"
+  machine "$1" "test.case=$1" -- look || :
+}
+# All at once: most of the time they wait.
+run restart reboot & run shutdown poweroff & run no-update reboot & run no-slot reboot &
+wait
+
+checks=0 failed=()
+check() { # WHAT COMMAND...
+  local what=$1
+  shift
+  checks=$(( checks + 1 ))
+  if "$@"; then
+    echo "ok    $what"
+  else
+    echo "FAIL  $what"
+    [[ " ${failed[*]} " == *" $case "* ]] || failed+=("$case")
+  fi
+}
+ended() { # CASE WHAT
+  case=$1 results=$root/results/$1
+  check "$2: the machine ends by itself" [ -e "$work/$1/ended" ]
+}
+is() { [[ -f $results/$1 && $(< "$results/$1") == "$2" ]]; } # FILE CONTENT
+says() { grep -aq -- "$1" "$results/journal"; }
+line() { grep -anm 1 -- "$1" "$results/journal" | cut -d: -f1; }
+steamos_unit=$(sed -n 's/^Description=//p' "$work/valve/usr/lib/systemd/system/holo-post-update-shutdown.service")
+connections=lib/overlays/etc/upper/NetworkManager/system-connections
+updated() {
+  check "  the new slot has the last changes in /var" eval 'is lib/a-program saved && [[ ! -e $results/lib/removed ]]'
+  check "  and in /etc" is lib/overlays/etc/upper/hostname renamed
+  check "  and what the user had already" is lib/bluetooth pairing
+  check "  and what a service changed when it stopped" [ -e "$results/$connections/late.nmconnection" ]
+  # With both at once, it is a matter of luck.
+  check "  and the screen's brightness" eval 'is lib/systemd/backlight/screen 70 && (( $(line "Stopped Brightness") < $(line "Stopping Hook for the Restart") ))'
+  check "  while the layer is still there" eval '(( $(line "slot B is up to date") < $(line "Stopping Extensions") ))'
+  # The slot has that file only once steamos-finalize-install ran in it.
+  check "  and SteamOS's migrations over them" eval '[[ -e $results/lib/steamos-atomupd/system-updated ]] && ! grep -q "^interface-name" "$results/$connections"/*.nmconnection'
+  # (Which is where Aurora's test kit looks.)
+  check "  and the journal says so" says "finish-update: slot B is up to date"
+  check "  and still what is its own" eval 'is boot/own "slot B" && is lib/steamos-atomupd/rootfs.caibx "slot B"'
+  # Once /var is unmounted, it would copy the root file system's empty one.
+  check "  SteamOS's own unit does not run too" eval "! says 'Starting $steamos_unit'"
+  check "  no unit failed" eval '! says "Failed with result"'
+}
+ended restart "a restart after an update"
+updated
+ended shutdown "a shutdown after an update"
+updated
+ended no-update "a restart without an update"
+check "  leaves the other slot as it is" is lib/a-program old
+check "  no unit failed" eval '! says "Failed with result"'
+ended no-slot "a restart when the new slot's /var is gone"
+check "  says that it failed" says "Failed with result 'exit-code'"
+for case in "${failed[@]}"; do
+  echo "== $case: the end of its journal, or of its console"
+  tail -n 60 "$root/results/$case/journal" 2> /dev/null || tail -n 40 "$work/$case/console"
+done
+(( ! ${#failed[@]} )) || exit 1
+echo "test-update-restart: all $checks checks passed"

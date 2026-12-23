@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# The last step of an update, when SteamOS shuts down or restarts after it
+# (steamos-aurora-finish-update.service): copy what changed in /var and /etc
+# since the update to the new slot, and run the new slot's migrations over that
+# again. SteamOS's own tools do both, as in its holo-post-update-shutdown, but
+# nothing here needs /efi: it is an automount that is gone after a minute
+# without use, and systemd mounts nothing any more once it shuts down.
+#
+# layer/valve-interfaces pins the SteamOS scripts this follows.
+set -euo pipefail
+log() { echo "steamos-aurora finish-update: $*" >&2; }
+
+# post-install.sh writes it when an update is complete: the slot it ran in.
+trigger=/run/steamos-atomupd/holo-booted-slot-sync-trigger
+[[ -e $trigger ]] || exit 0
+booted=$(< "$trigger")
+case $booted in
+  A) target=B ;;
+  B) target=A ;;
+  *) log "the updated slot is not known: '$booted' is neither A nor B"; exit 1 ;;
+esac
+log "copying the last changes to slot $target"
+status=0
+
+# holo-sync-var works on /mnt and /mnt/var.
+mount -o ro "/dev/disk/by-partsets/$target/rootfs" /mnt
+mount "/dev/disk/by-partsets/$target/var" /mnt/var
+/usr/lib/steamos/holo-sync-var catchup || { log "the last changes did not all get to slot $target"; status=1; }
+# SteamOS's script takes the first where the new slot has it.
+migrate=steamos-finalize-install
+[[ ! -x /mnt/usr/bin/holo-finalize-install ]] || migrate=holo-finalize-install
+umount /mnt/var /mnt
+
+# Also after a copy that failed. --allow-self leaves out steamos-chroot's look
+# for the booted slot, which needs /efi: the trigger says which one it is.
+steamos-chroot --allow-self --partset "$target" -- "$migrate" --no-boot-install \
+  || { log "SteamOS's migrations in slot $target failed"; status=1; }
+(( status )) || log "slot $target is up to date"
+exit "$status"
