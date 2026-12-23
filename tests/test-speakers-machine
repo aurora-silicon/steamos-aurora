@@ -259,6 +259,10 @@ if [[ $1 == init ]]; then
   mount -t proc proc /proc; mount -t sysfs sysfs /sys; mount -t tmpfs -o mode=755 tmpfs /run
   mkdir -p "$kit" "$report" /run/systemd/system
   mount -t hostfs none "$report" -o "hostfs=$3"
+  # What the watch on the outputs writes stays in here until the end, as in the
+  # kit. Outside, the user's files belong to whoever runs this, and the user
+  # could not open them again where that is another number than 1000.
+  mkdir "$report/sinks" && mount -t tmpfs tmpfs "$report/sinks"
   cp -r "$report/kit/." "$kit/"
   echo 'A checks' > /run/kit-task
   echo 1 > "$kit/step"; echo "$case" > "$kit/case"
@@ -295,8 +299,6 @@ ExecStart=$this meddle"
   # In the place of the kit's checks, and of sddm with gamescope and Steam.
   printf '[Service]\nExecStart=\nExecStart=%s end\n' "$this" | unit /run/systemd/system/kit-checks.service.d/90-test.conf
   printf '[Service]\nExecStart=\nExecStart=/usr/bin/touch /run/loud\n' | unit /run/systemd/system/kit-loud.service.d/90-test.conf
-  # Files outside belong to whoever runs this, also those that the user made.
-  printf '[Service]\nUMask=0000\n' | unit /run/systemd/user/kit-sinks.service.d/90-test.conf
   # Who plays something, zeros included.
   mv /usr/bin/pw-cat /usr/lib/pw-cat
   printf '#!/bin/bash\necho played >> /tmp/played\nexec /usr/lib/pw-cat "$@"\n' > /usr/bin/pw-cat; chmod +x /usr/bin/pw-cat
@@ -456,6 +458,7 @@ case $1 in
     echo "checked $(journalctl -b -u kit-sound.service -o cat | grep -c '^kit: ok neither') time" >> "$report/facts"
     cp /run/opened "$report/opened"
     cp /tmp/results.txt "$report/later.txt" 2> /dev/null
+    cp -r "$report/sinks" "$report/watch"
     journalctl -b --no-pager > "$report/journal"
     : > "$report/done"
     systemctl --force --force poweroff ;;

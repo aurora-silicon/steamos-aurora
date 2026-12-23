@@ -87,4 +87,5 @@ esac
   | sort -n -k 2 | awk '$2 > 0 {printf "%s ", $1} END {print ""}' > "$report/order"
 cat /proc/asound/cards > "$report/cards"
 journalctl -b --no-pager > "$report/journal"
+cp -r "$report/sinks" "$report/watch"
 systemctl --force --force poweroff

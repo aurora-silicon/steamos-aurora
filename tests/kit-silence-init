@@ -10,6 +10,10 @@ mount -t tmpfs -o mode=755 tmpfs /run
 kit=/run/initramfs/kit
 mkdir -p "$kit" /run/initramfs/report /run/systemd/system/graphical.target.wants
 mount -t hostfs none /run/initramfs/report -o "hostfs=$report"
+# What the watch on the outputs writes stays in here until the end, as in the
+# kit. Outside, the user's files belong to whoever runs this, and the user
+# could not open them again where that is another number than 1000.
+mkdir /run/initramfs/report/sinks && mount -t tmpfs tmpfs /run/initramfs/report/sinks
 cp -r /mnt/kit/. "$kit/"
 printf 'A checks\n' > /run/kit-task
 echo 1 > "$kit/step"
@@ -50,12 +54,10 @@ for unit in speakerguardd-v2 aurora-speaker-upgrade; do
   mkdir -p /etc/systemd/system/multi-user.target.wants
   ln -s "/usr/lib/systemd/system/$unit.service" /etc/systemd/system/multi-user.target.wants/
 done
-# The end of the test, should an output be loud, and a file that outside belongs
-# to whoever runs this.
+# The end of the test, should an output be loud.
 if [[ $case != without ]]; then
-  mkdir -p /run/systemd/system/kit-loud.service.d /run/systemd/user/kit-sinks.service.d
+  mkdir -p /run/systemd/system/kit-loud.service.d
   printf '[Service]\nExecStart=\nExecStart=/usr/bin/touch /run/initramfs/report/ended\n' > /run/systemd/system/kit-loud.service.d/90-test.conf
-  printf '[Service]\nUMask=0000\n' > /run/systemd/user/kit-sinks.service.d/90-test.conf
 fi
 # In the place of what needs a Mac: the checks, and the session.
 cp /mnt/tests/kit-silence-checks "$kit/checks"
