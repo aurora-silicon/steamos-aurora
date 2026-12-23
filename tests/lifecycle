@@ -263,10 +263,17 @@ RUN
 kill "$killer" 2> /dev/null || :
 [[ -e $work/test/cut/writing && ! -e $work/test/cut.done ]] || fail "the update was over before it could be cut off"
 
+# While it runs, SteamOS's updater is asked for, as Steam does some seconds after
+# a start: that must not stop it.
 say "slot A: the update, to its end"
-start_slot A update <<< "bash slot-update update $bundle_url"
+start_slot A update <<RUN
+systemctl is-active atomupd.service > update/updater-before.txt
+{ until pgrep -x rauc; do sleep 0.2; done; sleep 2; systemctl start atomupd.service; } > /dev/null 2>&1 &
+bash slot-update update $bundle_url
+RUN
 finished update
 cat "$work"/test/update/{rauc,bootconf}.txt
+[[ $(< "$work/test/update/updater-before.txt") == inactive ]] || fail "SteamOS's updater ran before the update, so this shows nothing"
 grep -qx 'rauc exit 0' "$work/test/update/rauc.txt" || { tail -n 60 "$work/test/update/rauc-journal.txt"; fail "the update failed"; }
 
 say "slot B: checks, then slot A is asked for"
