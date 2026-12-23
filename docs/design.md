@@ -61,6 +61,8 @@ SteamOS for ARM is the Steam Frame's build: its Game Mode is a VR session (games
 
 `tools/assemble-layer` stops when a release has a unit or udev rule running Frame or VR code (`layer/frame-patterns`) that is neither masked nor reviewed in `layer/kept`, so a new Frame service in a later release is decided on, not run.
 
+Steam has its own switch for Bluetooth, off by default, and sets the adapter to it at each start, also on the sign-in page. Only its setup of a new Steam Deck or Frame turns the switch on, to pair a controller, and Steam doesn't show that setup on a Mac. So before Steam starts, `steamos-aurora/steam-bluetooth-default` adds `System/Bluetooth/Enabled` to Steam's `config.vdf`, if Steam has no such setting. One the user made, on or off, stays. The sign-in page has no way to pair a keyboard, so there it has to be paired already.
+
 ## Rules this design keeps
 
 - One kernel tree and one command line for every Mac: Aurora's, from its packages, as on Aurora's other systems.

@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Bluetooth is on in Steam until the user turns it off (Settings,
+Bluetooth). Steam's own default is off: at each start it turns the adapter
+off, also on the sign-in page, which has no way to turn it on again. On the
+devices it is made for, Steam's first setup turns Bluetooth on to pair a
+controller; on a Mac Steam goes straight to the sign-in page. A Mac mini, Mac
+Studio or iMac may have no other keyboard and mouse.
+
+Runs before Steam starts (Steam reads config.vdf at start) and only adds the
+setting when Steam has none. Steam writes "0" when the user turns Bluetooth
+off, so that stays."""
+import os
+import sys
+
+PATH = ('InstallConfigStore', 'System', 'Bluetooth')
+data = os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share')
+config = os.path.join(data, 'Steam/config/config.vdf')
+
+
+def switch_on(lines):
+    """Adds Enabled "1" to PATH in Steam's own layout (one key per line, tab
+    indents). Returns whether it did, or None if the file isn't laid out as
+    Steam writes it. Steam finds keys in any case."""
+    start, end = 0, len(lines)
+    for depth, key in enumerate(PATH):
+        tabs = '\t' * depth
+        at = next((i for i in range(start, end) if lines[i].lower() == f'{tabs}"{key}"'.lower()), None)
+        if at is None:
+            if depth == 0:
+                return None
+            at = end
+            lines[at:at] = [f'{tabs}"{key}"', f'{tabs}{{', f'{tabs}}}']
+        try:
+            start, end = at + 2, lines.index(f'{tabs}}}', at)
+        except ValueError:
+            return None
+        if lines[at + 1] != f'{tabs}{{':
+            return None
+    tabs = '\t' * len(PATH)
+    if any(line.lower().startswith(f'{tabs}"enabled"') for line in lines[start:end]):
+        return False
+    lines.insert(end, f'{tabs}"Enabled"\t\t"1"')
+    return True
+
+
+def main():
+    try:
+        with open(config, encoding='utf-8', errors='surrogateescape') as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ''
+    lines = (text or '"InstallConfigStore"\n{\n}\n').split('\n')
+    added = switch_on(lines)
+    if added is None:
+        print(f'steam-bluetooth-default: {config} is not laid out as Steam writes it; '
+              'Steam keeps its Bluetooth setting', file=sys.stderr)
+        return 1
+    if not added:
+        return 0
+    os.makedirs(os.path.dirname(config), exist_ok=True)
+    with open(config + '.aurora', 'w', encoding='utf-8', errors='surrogateescape') as f:
+        f.write('\n'.join(lines))
+    os.replace(config + '.aurora', config)
+    print('steam-bluetooth-default: Bluetooth is on until it is turned off in Steam')
+    return 0
+
+
+sys.exit(main())
