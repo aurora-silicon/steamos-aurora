@@ -9,7 +9,8 @@ It checks what CI cannot: Aurora's kernel and drivers with this layer, Game Mode
 The kit never starts the internal SSD, and never reads or writes data on it.
 
 - [load](load) changes the Mac's device tree before it sends it ([ssd_out.py](ssd_out.py)). As it is in the kit, nearly every one tells aura to prepare the Secure Enclave for Linux, and for that aura starts the SSD and reads from it. `load` takes that out (`aurora,sep-handoff-version`) and switches the SSD off for Linux. It looks at the changed tree again before it sends it, and in the Mac's memory before aura gets it. No option turns that off.
-- Two things aura does on a Mac with an M4 that no loader can turn off. It reads which memory the SSD's controller may use (its SART registers), and it switches on the power of PCIe, and with it that of the SSD's part. Neither starts the SSD.
+- On a Mac with an M4 or newer, aura switches on the power of PCIe, and with it that of the SSD's part. No loader can turn that off. That does not start the SSD. The aura before the kit's must have switched the SSD's controller off, and `load` asks the power manager: with a running one, the kit's aura may fail. A controller that is off doesn't answer when aura reads which memory it may use (its SART registers). aura 1.0.0b23.1 fails then too, and the Mac restarts, so `load` keeps those registers out of its sight.
+- Linux switches off the power of what nothing uses. `load` marks the domains that the SSD's nodes used (`apple,always-on`), so that they stay as with the SSD in use: PCIe shares parts with them.
 - The kernel refuses the drivers of internal storage for as long as it runs: `module_blacklist=nvme_apple,mmc_block,spi_nor` and `initcall_blacklist=nvme_init` ([cmdline](cmdline)). `spi_nor` is the chip that holds the Mac's boot settings. None of these drivers is in the kit's initramfs either.
 - [storage-guard](storage-guard) is the first thing the kit runs, before any driver loads. It stops unless those arguments are in force, none of the drivers is in the kernel, and every disk is a RAM disk, a loop device or on USB. It runs again before each start, and in the installed SteamOS.
 - A udev rule restarts the Mac at once if such a disk appears all the same.
@@ -23,23 +24,34 @@ The kit never starts the internal SSD, and never reads or writes data on it.
 - Whatever card appears, only root can open its devices, and PipeWire ignores it ([72-aurora-kit-silent.rules](run/udev/rules.d/72-aurora-kit-silent.rules)). Steam, games and everything else in the session run as SteamOS's user and have no sound output. Nothing of SteamOS that runs as root is known to play sound, but nothing stops root from it.
 - Before each start of Game Mode, [sound-gate](sound-gate) looks whether that holds. If the user can open any sound device, or PipeWire may use a card, Game Mode does not start and the test ends.
 - The checks fail if PipeWire has a sound device, the user can open one, or anything plays, after Steam started and again after the games.
+- **Every output PipeWire makes is at 0 and muted**, from before any program can see it until PipeWire ends, although none leads anywhere: the dummy output that Steam plays into, a program's own, and with `--audio` the speakers'. Nothing sets them back to 0. PipeWire makes them so and refuses every later change ([silent.conf](silent.conf)), also that of aurora-audio, which otherwise sets the speakers' output to 50 % and unmutes it when no volume is stored, as in the kit. Without that file PipeWire does not start.
+- A watch on all outputs starts with PipeWire, before everything that could change a volume ([sinks](sinks)). When an output is above 0 or not muted, does not say so, or the watch cannot see it, PipeWire is killed at once and does not start again, and the test ends. The report has every value it saw. A change that is taken back within a few milliseconds could escape it.
+- The volumes that a sound card itself has stay as its driver made them: nothing in the kit loads stored ones, or sets those that SteamOS gives a card on a new system ([90-alsa-restore.rules](run/udev/rules.d/90-alsa-restore.rules)). The test ends if anybody changes one ([mixer](mixer)). Only speakerguardd's self-check may, see below.
 - Every kit masks the units that turn a Mac's speakers on (`speakerguardd-v2`, `aurora-speaker-upgrade`), and the one that connects them with PipeWire, for every user (`speakerguardd-v2-session`). Nothing in the kit unmasks that last one.
 - **There is no kit with `--audio` for now**, one with the Mac's own sound card: `kit/build-kit` refuses to build it, `kit/load` to load it, and its first program to start it. No option lifts that. Its check of the speakers' protection ([sound](sound), [speakers](speakers)) has to be reviewed first, and has run on no Mac.
 
 ### What a kit with `--audio` would do
 
-At every start of SteamOS, before Game Mode, it goes through steps 1 to 3 of [speaker-test.md](../docs/speaker-test.md) and then through "Afterwards". There is nothing in it for step 4, in which the amplifiers are connected. No volume and no mute is part of what keeps the speakers silent. Nothing that plays gets to them:
+At every start of SteamOS, before Game Mode, it goes through steps 1 to 3 of [speaker-test.md](../docs/speaker-test.md) and then through "Afterwards". There is nothing in it for step 4, in which the amplifiers are connected. Nothing that plays gets to the speakers, whatever a volume says:
 
 - Only root can open a sound device, as in every kit. PipeWire runs as SteamOS's user, so it has no card at all: it cannot make the amplifiers' node, and what a program plays into the speakers' output ends there. The headphone jack and a screen's sound are closed the same way, so this check says nothing about them.
 - `speakerguardd-v2-session`, which would connect that output with the amplifiers, stays masked. A sink or a link that leads to them ends the check.
 - PipeWire is masked until step 3.
 - After each step, no PCM that plays may be open on the card of the speakers. That includes PCM 0, the headphone jack's: on many Macs the driver sends it to the speakers until something switches it over.
 
-**What can still open the speakers is speakerguardd's own self-check**, which runs as root. On a Mac whose speakers report voltage and current it sends zeros to them, which powers the amplifiers. Whether that clicks is not known. So steps 2 and 3 run only with `kit.speakers=selfcheck`. Without it, step 1 alone runs, and the result says `not tried: the speakers' protection`. On a Mac without such a report, such as the J773g, nothing opens them. The check does not take that for granted: from before speakerguardd's first start it records every sound device that anybody opens, and fails if one is opened that the self-check has no reason to. It also fails if that record breaks off.
+Nothing is played and speakerguardd does not start unless an argument asks for it. The result names what was not tried.
+
+| Arguments | What the check does | What is played | Can it power the amplifiers? |
+| --- | --- | --- | --- |
+| none | step 1 | nothing | no |
+| `kit.speakers=selfcheck` | steps 1 to 3 | only what speakerguardd's self-check plays: zeros, straight to the amplifiers, on a Mac whose speakers report voltage and current | **yes, on those Macs** |
+| `kit.zeros=1` as well | also a stream of zeros into the speakers' output, which leads nowhere | the same, and that stream | the stream cannot, the self-check as above |
+
+**`kit.speakers=selfcheck` breaks the rule "nothing is played, no volume is raised" on every Mac whose speakers report voltage and current.** The self-check runs as root, past all of the above. By speakerguardd's sources the kernel holds the amplifiers' own volume at its limit for as long as that takes, not at mute. Whether it clicks is not known. Do not use it on a Mac that must stay silent. Without such a report, as on the J773g, the self-check opens nothing, by the same sources. The check does not take that for granted: from before speakerguardd's first start it records every sound device that anybody opens, and fails if one is opened that the self-check has no reason to. It also fails if that record breaks off. But it sees that only afterwards.
 
 A Mac whose speakers speakerguardd refuses passes, with the reason in the report. If anything else is not as speaker-test.md says, the check stops there, Game Mode does not start, and the whole test ends. However it ends, also killed or at its time limit, PipeWire and speakerguardd are then stopped and masked. Only after a check that passed can PipeWire start again, for Game Mode, without a sound device.
 
-[tests/kit-silence](../tests/kit-silence) shows with virtual cards that appear at the wrong moments, and with a card the user can open, that no kit makes a sound. [tests/test-speakers](../tests/test-speakers) runs the check of the speakers with systemd, PipeWire and a virtual card, and stand-ins for speakerguardd: every way it can go and end, and what happens without each of its safeguards. No Mac's card or speakers have been tried.
+[tests/kit-silence](../tests/kit-silence) shows with virtual cards that appear at the wrong moments, with a card the user can open, and with a program that raises every output again and again, that no kit makes a sound and no output leaves 0. [tests/test-speakers](../tests/test-speakers) runs the check of the speakers with systemd, PipeWire and a virtual card, and stand-ins for speakerguardd: every way it can go and end, and what happens without each of its safeguards. No Mac's card or speakers have been tried.
 
 ## Which Mac
 
@@ -96,7 +108,8 @@ These may follow the device tree:
 | `kit.stages=all` | update into slot B as well, whatever the memory |
 | `kit.hold=MINUTES` | after the first checks, leave Game Mode to a person for so long |
 | `kit.sleep=s2idle` or `deep` | with `kit.hold`: sleep once in this way, until someone wakes the Mac |
-| `kit.speakers=selfcheck` | only in a kit with `--audio`: start speakerguardd, whose self-check may power the speakers' amplifiers (see above) |
+| `kit.speakers=selfcheck` | only in a kit with `--audio`: start speakerguardd, whose self-check powers the speakers' amplifiers on many Macs ([see above](#what-a-kit-with---audio-would-do)) |
+| `kit.zeros=1` | only with `kit.speakers=selfcheck`: play zeros into the speakers' output, which leads nowhere |
 | `kit.wait=SECONDS` | how long the summary stays on the screen (600) |
 
 No partition, boot entry or file on the Mac is needed, and none may be made for it.
@@ -121,7 +134,7 @@ With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They 
 
 When checks fail, the step gets to its end and the test goes on with the next one: one thing that does not work must not cost all the others. The test ends early only
 
-- when the storage guard refuses, anything could play a sound, or a look at the sound devices finds something or cannot be made (`sound-gate`, and `sound` with `--audio`);
+- when the storage guard refuses, anything could play a sound, an output was not at 0 and muted (at once then), somebody changed a sound card's volumes, or a look at the sound devices finds something or cannot be made (`sound-gate`, and `sound` with `--audio`);
 - when the kernel reports a bug, an oops or a GPU fault (in the words of the GPU's drivers, [gpu-faults](gpu-faults)), or its messages can't be read;
 - when a step left no result, because it hung, was ended after 90 minutes or did not start;
 - when the installation or an update failed, an update was not refused as it must be, or the disk does not start the slot the next step expects.
@@ -138,9 +151,15 @@ It lives in RAM, so take it off before the Mac restarts, one of these ways:
 
 It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody chose one, and the account's name if someone signed in to Steam. Hardware addresses are taken out. Do not post it in public.
 
-`summary.txt` has the results. Each step has a directory with `result`, the journal, the kernel's messages (`dmesg.txt`, in `kernel-faults.txt` those that end the test, and in `gpu-words.txt` those of the GPU's drivers with words such as "fault", which a healthy start has too) and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (with `--audio` also `sound-card.txt`, and with `kit.speakers=selfcheck` `speakers.txt` and `sound-opened.txt`, every sound device that was opened during the check), `sound-gate.txt` (every sound card with what udev knows about it), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
+`summary.txt` has the results. Each step has a directory with `result`, the journal of that start, the kernel's messages (`dmesg.txt`, in `kernel-faults.txt` those that end the test, and in `gpu-words.txt` those of the GPU's drivers with words such as "fault", which a healthy start has too) and what its checks collected: `A/checks.txt` (the layer, FEX, Steam's client), `graphics.txt`, `sound.txt` (with `--audio` also `sound-card.txt`, and with `kit.speakers=selfcheck` `speakers.txt` and `sound-opened.txt`, every sound device that was opened during the check), `sound-gate.txt` (every sound card with what udev knows about it), `mixer.txt` (each card's own volumes at the end), `screen.png`, `rauc.txt`, `starts.txt`, and `failed-units.txt`. A step fails if any unit of the system or the session did, except those in [failed-units](failed-units), each for the reason given there. `disk.json` and `disk-before.json` are the partition tables.
+
+`sinks/N` has every output that PipeWire had in step N, each with its volumes and whether it is muted, at first and after each change, up to the end of that start. `sinks/loud` is there only if one was not at 0 and muted, or nobody could see it, and says which. `sinks/mixer-N` has every change of a sound card's own controls.
 
 `partsets.txt` lists, for every start of SteamOS, each link in `/dev/disk/by-partsets` that the slot's initramfs should have made, and what `steamos-partsets.service` logged. A step fails if one is missing. Without the link to its root file system the start ends in the initramfs, after a minute and a half: the summary then says "the system stopped in emergency mode" and names the links. udev can drop the message that tells it of new rules; `steamos-partsets` then repeats it and logs `try N`, and the summary says how often that happened, also when every start succeeded (`lost-reloads.txt`). The network is not up at that point, so that report comes only with the last archive, on a `KITREPORT` drive, or as a photo of the summary. Do not just start the kit again: the report is what shows why a link was missing.
+
+The `journal.txt` beside `summary.txt` has all starts of SteamOS in one, and how each but the last ended. The kernel's messages are in it again for every start.
+
+At the end of a start, systemd gives a program 20 seconds to end and then kills it. The summary names what it had to kill (`killed.txt`), for the last start only what was left after the units had stopped. That is a note and no failure.
 
 `results.txt` has every check of a step, also the ones that passed, and what was not tried. `peripherals/` has the Mac's input devices, network interfaces and Bluetooth.
 
@@ -177,7 +196,7 @@ Before the first boot there is no network, and a stop is only on the screen. So 
 | 220, after the test disk's own time | the test disk could not be made. This one tries to send its reason too, as `0-summary` |
 | `kit.wait` or more | the first boot started, and the summary was on the screen |
 
-**When to reset the Mac.** No watchdog runs from the moment aura starts the kernel until the kit's first program does, so a kernel that hangs there stays. Without any network the kit still ends by itself: at most five minutes until the first boot starts, two minutes in which that waits for a network, and `kit.wait` with the summary on the screen. If one of its programs hangs before the first boot, the watchdog is no longer fed after 15 minutes. So if there was no sign of life, and the Mac's serial device is not back 20 minutes after `load` ended (or `kit.wait` and ten minutes, if that is longer), only a reset from outside helps. That is for whoever looks after that Mac to do, and never sooner: the kit may be writing its report. After a sign of life, a hang restarts the Mac by itself.
+**When to reset the Mac.** `load` starts the Mac's watchdog right before the kernel, for 178 seconds. The kernel feeds it as soon as its driver is there, until the kit's first program takes over. So a kernel that dies early restarts the Mac, unless `load` said that aura can't start this Mac's watchdog. One that only waits for something, forever, stays. Without any network the kit still ends by itself: at most five minutes until the first boot starts, two minutes in which that waits for a network, and `kit.wait` with the summary on the screen. If one of its programs hangs before the first boot, the watchdog is no longer fed after 15 minutes. So if there was no sign of life, and the Mac's serial device is not back 20 minutes after `load` ended (or `kit.wait` and ten minutes, if that is longer), only a reset from outside helps. That is for whoever looks after that Mac to do, and never sooner: the kit may be writing its report. After a sign of life, a hang restarts the Mac by itself.
 
 **Have a computer ready for the Mac when the kit ends, also after a pass.** The Mac restarts then. If it has a Stage 1 that waits for a computer, that restarts the Mac again and again, every 178 seconds, until it gets a proxy request; an open serial port is not enough. Up to 1.0.0b13, aura does not clear the Mac's own count of failed starts on most chips, and after a few of these the Mac stops in recoveryOS. [hold-stage1](hold-stage1) is that computer's part. Start it on the computer that started the kit, as soon as `load` has ended, and leave it running:
 

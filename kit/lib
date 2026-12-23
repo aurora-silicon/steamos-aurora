@@ -21,10 +21,11 @@ argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" "$kit/arguments"; }
 # The session's user.
 as_user() { runuser -u "$(id -nu 1000)" -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
 
-# No sound can leave the Mac: the session's user can open no sound card, and
-# PipeWire has none, so there is no output anybody could turn up.
+# No sound can leave the Mac: the session's user can open no sound card,
+# PipeWire has none, and its outputs are at 0 and muted.
 silent() {
   local dump names status
+  quiet
   dump=$(as_user pw-dump 2> /dev/null)
   if jq -e 'any(.[]; .type == "PipeWire:Interface:Core")' <<< "$dump" > /dev/null 2>&1; then
     names=$(jq -r '.[] | .info.props // {}
@@ -38,6 +39,33 @@ silent() {
   for status in /proc/asound/card*/pcm*p/sub*/status; do
     [[ ! -e $status || $(< "$status") == closed ]] || stop "something plays on ${status#/proc/asound/}"
   done
+}
+# Every output that PipeWire had in this start was at 0 and muted all the time
+# (sinks), and nobody changed the volumes of a sound card itself (mixer).
+loud() { head -n 1 "$report/sinks/loud" 2> /dev/null; }    # why PipeWire was ended
+quiet() {
+  local loud step seen=1 outputs changed card
+  step=$(< "$kit/step")
+  pgrep -u 1000 -x pipewire > /dev/null
+  (( $? == 1 )) || as_user bash "$kit/sinks" asked || seen=
+  loud=$(loud)
+  if [[ -n $loud ]]; then stop "$loud"
+  elif [[ -z $seen ]]; then stop "whether every output is at 0 and muted is not known: the watch on them does not answer"
+  else
+    outputs=$(sed -n 's/^[^ ]* sink \(.*\) ([0-9]*): .*/\1/p' "$report/sinks/$step" 2> /dev/null | sort -u | paste -sd,)
+    pass "every output was at 0 and muted all the time: ${outputs:-there was none}"
+  fi
+
+  for card in /proc/asound/card[0-9]*; do [[ ! -e $card ]] || amixer -c "${card##*card}" contents; done > "$out/mixer.txt" 2>&1
+  compgen -G '/dev/snd/controlC*' > /dev/null || return 0
+  # (It takes a moment to follow a card that has just appeared.)
+  for _ in $(seq 30); do pgrep -x alsactl > /dev/null && break; sleep 0.1; done
+  pgrep -x alsactl > /dev/null || stop "whether a sound card's volumes were changed is not known: alsactl does not run"
+  # (2 is a mixer's control. The others are a plug that somebody puts in, and a screen's.)
+  changed=$(sed -n 's/^node \([^,]*\), #[0-9]* (2,[0-9]*,[0-9]*,\(.*\),[0-9]*) .*VALUE.*/\1 \2/p' "$report/sinks/mixer-$step" | sort -u | paste -sd,)
+  if [[ -z $changed ]]; then pass "nobody changed a sound card's volumes"
+  elif [[ $(argument speakers) == selfcheck ]]; then note "changed while speakerguardd could check the speakers: $changed"
+  else stop "something changed a sound card's volumes: $changed"; fi
 }
 closed_to_user() {
   local nodes pcm node
@@ -84,12 +112,27 @@ send_report() { # NAME
   tar -C "$report" -cz . | curl -sSf --connect-timeout 15 --max-time 120 -T - "${url%/}/$1.tar.gz" || echo "kit: the report could not be sent"
 }
 
+# The journal of all starts so far, once, both slots' (-m). Only that has how the
+# start before ended: which units systemd had to kill. (What the units left:
+# kit/start.) journald takes the kernel's log over again in every start, with
+# what systemd wrote there, so only the marks come from it here.
+journals() {
+  local step boot late
+  step=$(< "$kit/step") boot=_BOOT_ID=$(tr -d - < /proc/sys/kernel/random/boot_id)
+  journalctl -m "$boot" --no-pager > "$report/journal.txt" 2>&1 || note "the journal of all starts could not be read (journal.txt)"
+  (( step > 1 )) || return 0
+  late=$(journalctl -m "$boot" SYSLOG_IDENTIFIER=aurora-kit + "$boot" SYSLOG_IDENTIFIER=systemd _TRANSPORT=journal -o cat --no-pager \
+    | sed -n "/^step $(( step - 1 )) begins\$/,/^step $step begins\$/ s/^\([^ ]*\): State '[a-z-]*' timed out\..*/\1/p" | sort -u | paste -sd ' ')
+  [[ -z $late ]] || echo "in step $(( step - 1 )) systemd had to kill: $late" >> "$report/killed.txt"
+}
+
 finish_step() {
   "$kit/storage-guard" /sys /proc > "$out/storage-guard.txt" || stop "$(tail -n 1 "$out/storage-guard.txt")"
-  journalctl -b --no-pager > "$out/journal.txt" 2>&1
+  bash "$kit/own-journal" > "$out/journal.txt" 2>&1 || fail "the journal of this start could not be read (journal.txt)"
+  journals
   kernel_check
   # Nobody's network or Bluetooth address, this Mac's included.
-  hide_addresses "$out"
+  hide_addresses "$report"
   { cat /proc/meminfo; echo; tail -n +1 /sys/block/zram*/mm_stat; } > "$out/memory.txt" 2> /dev/null
   if (( ${#failures[@]} )); then
     echo "FAIL: ${failures[0]}" > "$out/result"

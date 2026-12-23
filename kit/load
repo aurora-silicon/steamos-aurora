@@ -7,9 +7,10 @@ initramfs: here it gets as much as the kit needs.
 The Mac's internal SSD is never started, and no data on it is read or written.
 aura would do both while it prepares most of the kit's device trees for Linux,
 so the SSD is taken out of the tree first (ssd_out.py), and no option turns that
-off. On a Mac with an M4, aura still reads the SART registers of the SSD's
-controller, and switches on the power of PCIe with the SSD's part of it. Neither
-starts the SSD.
+off. On a Mac with an M4 or newer, aura still switches on the power of PCIe with
+the SSD's part of it, which does not start the SSD. There the aura before the
+kit's must have switched the SSD's controller off: load refuses the start
+otherwise.
 
 usage: load PROXYCLIENT KIT_DIR DTB [ARGUMENT...] [-- LOADER_OPTION...]
   PROXYCLIENT    the proxyclient directory of aura's source, of the kit's version
@@ -155,12 +156,32 @@ def main():
             if there != tree or ssd_out.problems(there):
                 sys.exit("load: the Mac's memory has another device tree than the one without its SSD. Nothing was started")
             print("load: the Mac's SSD is not in its device tree")
+            try:
+                name = ssd_out.unpowered_filter(self, proxy.read32)
+            except ssd_out.Refused as reason:
+                sys.exit(f'load: {reason}. Nothing was started')
+            if name:
+                rename(name, ssd_out.FILTER, ssd_out.HIDDEN)
+                print("load: the SSD's controller has no power, so aura doesn't get to see its filter")
             prepared.append(address)
-            return prepare(address)
+            result = prepare(address)
+            if name:
+                rename(name, ssd_out.HIDDEN, ssd_out.FILTER)
+            return result
+
+        def rename(address, before, after):
+            if self.iface.readmem(address, len(before)) == before:
+                self.iface.writemem(address, after)
+            if self.iface.readmem(address, len(after)) != after:
+                sys.exit("load: the Mac's list of its devices is not as expected. Nothing was started")
 
         def kboot_boot(address):
             if not prepared:
                 sys.exit('load: tools/linux.py starts Linux in a way load does not know. Nothing was started')
+            # For a hang from here on. Linux's driver finds it running, and the kernel feeds
+            # it until the kit's first program does.
+            if proxy.wdt_arm(178):
+                print("load: aura can't start this Mac's watchdog. If the kernel hangs early, only a reset from outside helps")
             return boot(address)
 
         proxy.kboot_prepare_dt, proxy.kboot_boot = prepare_dt, kboot_boot

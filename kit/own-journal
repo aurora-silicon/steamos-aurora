@@ -1,0 +1,17 @@
+#!/bin/bash
+# What the journal has of this start. The kit's starts share one kernel, and so
+# one boot to the journal, and home keeps it from one start to the next. So
+# kit/start writes a mark into the kernel's log right before each. journald takes
+# that log over before anything else: what comes after the last mark is this
+# start's own. Runs in the slot's initramfs too, which has little more than bash.
+#
+# usage: own-journal [ARGUMENT...]
+#   ARGUMENT  journalctl's: what of it, and how
+# Exit status 1, and only a line on stderr: there is no mark of this start.
+export PATH=/usr/bin
+step=$(< /run/initramfs/kit/step) boot=$(< /proc/sys/kernel/random/boot_id)
+# (-m: also what the initramfs logged, for which this is another machine.)
+journal=(journalctl -m "_BOOT_ID=${boot//-/}" --no-pager)
+mark=$("${journal[@]}" -t aurora-kit -n 1 -o cat --show-cursor)
+[[ $mark == "step $step begins"$'\n''-- cursor: '?* ]] || { echo "own-journal: the journal has no mark of step $step" >&2; exit 1; }
+exec "${journal[@]}" --after-cursor "${mark##*$'\n'-- cursor: }" "$@"

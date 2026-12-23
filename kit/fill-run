@@ -1,6 +1,9 @@
 #!/bin/bash
 # What the kit adds to a system it starts, all of it in that system's /run.
 #
+# And beside the kit, in its report, a place for what the session's user writes
+# to: the watch on PipeWire's outputs (sinks).
+#
 # usage: fill-run RUN_DIR SYSTEM AUDIO
 #   SYSTEM  firstboot, A or B
 #   AUDIO   1 in a kit built with --audio
@@ -11,3 +14,4 @@ cp -a "$kit/run/." "$run/"
 if [[ $audio == 1 && $system != firstboot ]]; then
   cp -a "$kit/audio/." "$run/"
 fi
+install -d -m 1777 "$kit/../report/sinks"

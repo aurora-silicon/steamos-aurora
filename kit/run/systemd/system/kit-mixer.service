@@ -1,0 +1,7 @@
+[Unit]
+Description=Aurora kit: what changes the controls of a sound card
+DefaultDependencies=no
+Before=systemd-udev-trigger.service shutdown.target
+Conflicts=shutdown.target
+[Service]
+ExecStart=/bin/bash /run/initramfs/kit/mixer

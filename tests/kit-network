@@ -6,17 +6,18 @@ Each case is a machine of its own (tests/kit-network-machine), User Mode Linux
 that starts the kit's own first program. The kit then runs its plan with real
 systemd, networkd and NetworkManager and real restarts, up to the summary and the
 restart of the machine. Its disk, SteamOS and the checks are stand-ins
-(kit-network.d). This program is the rest of the network: the cable, a DHCP
-server, a server with "SteamOS", and kit/receive-report. Its link counts as a
-Thunderbolt one to udev, which SteamOS's NetworkManager gives no real address
-without the kit's rule.
+(kit-network.d). In systems-on-disk and what goes with it, the disk is the kit's
+own in RAM, and "SteamOS" is installed on it. This program is the rest of the
+network: the cable, a DHCP server, a server with "SteamOS", and
+kit/receive-report. Its link counts as a Thunderbolt one to udev, which SteamOS's
+NetworkManager gives no real address without the kit's rule.
 
 usage: kit-network [--kit DIR] [--jobs N] [--limit SECONDS] MACHINE_DIR WORK [CASE...]
   DIR      another version of kit/, to see what fails with it
-  SECONDS  how long a case may take (600)
+  SECONDS  how long a case may take (600; systems-on-disk always has 2400)
 
 Needs x86_64, user namespaces and /dev/net/tun, no root. What only a Mac shows:
-its adapters and Thunderbolt, their drivers, and SteamOS itself.
+its adapters and Thunderbolt, their drivers, a disk on USB, and SteamOS itself.
 """
 import argparse
 import http.server
@@ -130,6 +131,11 @@ class Outside:
 # at the end. "plug" puts a network adapter into the running machine.
 CASES = {
     'all-steps': {'arguments': 'kit.stages=all', 'result': 'PASS', 'alive': range(1, 9)},
+    # With the slots on the kit's own RAM disk, as SteamOS has them: everything a start had mounted
+    # there has to come off, for the next one to find what it wrote.
+    'systems-on-disk': {'arguments': 'kit.stages=all test.case=systems-on-disk', 'limit': 2400, 'taken apart': True, 'result': 'PASS', 'alive': range(1, 9),
+                        # (Slot A's end, out of the journal that slot B reads.)
+                        'reason': 'in step 7 systemd had to kill: kit-slow.service'},
     # Longer than the installer's own 20 seconds, once for each reason.
     'late-dhcp': {'without': ['no-dhcp'], 'events': [(INSTALLER + '|^Waiting for a network', 75, 'dhcp')], 'result': 'PASS, without the update and slot B'},
     'late-adapter': {'adapter': False, 'events': [(INSTALLER + '|^Waiting for a network', 45, 'plug')], 'result': 'PASS, without the update and slot B'},
@@ -138,7 +144,7 @@ CASES = {
     # The receiver is in reach here, SteamOS is not.
     'no-internet': {'without': ['internet'], 'result': 'FAIL (1. firstboot: install)', 'reason': SENTENCE + 'there is an address', 'reports': ['1-install', '1-summary']},
     # The menu must not open after the kit's own look at the network either.
-    'gone-before-installer': {'events': [(INSTALLER, 1, 'no-cable'), (SUMMARY, 20, 'cable')], 'result': 'FAIL (1. firstboot: install)',
+    'gone-before-installer': {'arguments': 'test.case=gone-before-installer', 'events': [(INSTALLER, 1, 'no-cable'), (SUMMARY, 20, 'cable')], 'result': 'FAIL (1. firstboot: install)',
                               'reason': 'network: FAIL no wired network and no Wi-Fi device', 'reports': ['1-summary']},
     'back-for-the-summary': {'without': ['no-dhcp'], 'events': [(SUMMARY, 15, 'dhcp')], 'result': 'FAIL (1. firstboot: install)', 'reason': SENTENCE, 'reports': ['1-summary']},
     # networkd asks for an address less and less often: after 62 seconds, then after 124.
@@ -152,9 +158,17 @@ CASES = {
     'check-fails': {'arguments': 'kit.stages=all test.case=check-fails', 'result': 'FAIL (2. A: checks)', 'reason': 'a check that fails', 'alive': range(1, 9)},
     'step-stops': {'arguments': 'kit.stages=all test.case=step-stops', 'result': 'FAIL (2. A: checks)', 'reason': 'a check to stop for', 'reports': ['1-install', '2-checks', '2-summary']},
     'emergency': {'arguments': 'test.case=emergency', 'result': 'FAIL (2. A: checks)', 'reason': 'the system stopped in emergency mode', 'reports': ['1-install', '2-summary']},
-    'disk-gone': {'arguments': 'test.case=disk-gone', 'result': 'FAIL (1. firstboot: install)', 'reason': 'the test disk did not come back', 'reports': ['1-summary']},
+    'disk-gone': {'arguments': 'test.case=disk-gone', 'result': 'FAIL (1. firstboot: install)', 'reason': 'the test disk did not come back', 'reports': ['1-summary'], 'starts': False},
     # The kit's own RAM disk, which it makes before any systemd has run.
     'real-disk': {'arguments': 'test.case=real-disk', 'result': 'PASS, without the update and slot B', 'disk': 'Aurora test: another system'},
+    # The slots on that disk, as in systems-on-disk. Something outlives the units
+    # and does not end when systemd asks,
+    'deaf': {'arguments': 'test.case=systems-on-disk test.fault=deaf', 'result': 'PASS, without the update and slot B', 'reason': 'after step 2 systemd had to kill: last'},
+    # or not at all, as a storage daemon in the initramfs may ask of systemd.
+    'disk-in-use': {'arguments': 'kit.stages=all test.case=systems-on-disk test.fault=storage-daemon', 'result': 'FAIL (3. A: update)', 'reason': 'the test disk did not come back', 'reports': ['1-install', '2-checks', '3-summary']},
+    # The slot's own initramfs ends it, before SteamOS starts. Its restart by
+    # itself must not come before the kit's.
+    'no-root': {'arguments': 'test.case=systems-on-disk test.fault=no-root', 'never': 'Starting Restart after a failed start', 'result': 'FAIL (2. A: checks)', 'reason': 'the system stopped in emergency mode', 'reports': ['1-install', '2-summary']},
     'no-drive': {'arguments': 'kit.disk=usb:NONE', 'stopped': 'no USB drive with the serial number NONE', 'reports': ['0-summary']},
     # Without kit.report= nothing of this happens: the menu waits for a person.
     'with-a-person': {'without': ['no-dhcp'], 'report': False, 'menu': True},
@@ -215,10 +229,16 @@ def initramfs(machine, kit, target):
         link(first / 'etc/systemd/system/default.target', '/usr/lib/systemd/system/multi-user.target')
         link(slot / 'etc/systemd/system/default.target', '/usr/lib/systemd/system/graphical.target')
         link(slot / 'etc/systemd/system/multi-user.target.wants/NetworkManager.service', '/usr/lib/systemd/system/NetworkManager.service')
+        # On the test disk (install): SteamOS's file systems, and the Aurora layer's
+        # units and tools, which start it.
+        shutil.copy(STANDINS / 'install', inside / 'systems/install')
+        shutil.copytree(STANDINS / 'disk', inside / 'systems/disk')
+        shutil.copytree(root / 'layer/files/usr/lib/steamos-aurora', inside / 'systems/layer/lib/steamos-aurora')
+        put(inside / 'systems/layer/lib/initcpio/install/steamos-aurora-boot', root / 'layer/files/usr/lib/initcpio/install/steamos-aurora-boot')
         for unit in 'systemd-networkd', 'systemd-networkd.socket', 'kit-sound-gate':
             name = unit if '.' in unit else f'{unit}.service'
             link(slot / 'etc/systemd/system' / name, '/dev/null')
-        for system in both, first, slot:
+        for system in both, first, slot, inside / 'systems/disk':
             run('chmod', '-R', 'a+rX', system)
         with open(target, 'wb') as out:
             names = subprocess.run(['find', '.', '-mindepth', '1', '-print0'], cwd=files, check=True, capture_output=True).stdout
@@ -275,7 +295,7 @@ def play(name, machine, kit, work, memory, limit):
     terminal = os.dup(console)
     machine_runs = subprocess.Popen(
         [machine / 'linux', 'mem=900M', 'noreboot', 'umid=kit', f'uml_dir={work}/uml/', f'initrd={work.parent}/kit-network.img', 'rdinit=/first',
-         f'test.bundle={machine}', f'test.journal={work}', 'con=null', 'con0=null,fd:1', f'con1=null,fd:{terminal}', 'console=tty0', 'loglevel=4', *arguments],
+         f'test.bundle={machine}', f'test.journal={work}', 'con=null', 'con0=null,fd:1', f'con1=null,fd:{terminal}', 'console=tty0', 'loglevel=4', 'log_buf_len=1M', *arguments],
         stdin=subprocess.DEVNULL, stdout=console, stderr=subprocess.STDOUT, pass_fds=[terminal], env={**os.environ, 'TMPDIR': str(memory)})
     os.close(console)
     os.close(terminal)
@@ -292,16 +312,23 @@ def play(name, machine, kit, work, memory, limit):
                 actions[one[1]]()
             time.sleep(0.2)
     threading.Thread(target=clock, daemon=True).start()
-    with open(work / 'screen.log', 'w') as log, open(screen, 'rb') as output:
-        for raw in output:
-            line = CONTROL.sub('', raw.decode(errors='replace')).strip()
-            now = time.monotonic() - started
-            print(f'{now:6.1f} {line}', file=log, flush=True)
-            lines.append((now, line))
-            for event in [event for event in waiting if re.search(event[0], line)]:
-                waiting.remove(event)
-                due.append((time.monotonic() + event[1], event[2]))
-            if case.get('menu') and 'SteamOS downloads about' in line:
+    with open(work / 'screen.log', 'w') as log, open(screen, 'rb', buffering=0) as output:
+        rest, data = b'', True
+        while data:
+            data = output.read(65536)
+            *whole, rest = (rest + data).split(b'\n')
+            if not data and rest:
+                whole = [rest]
+            for raw in whole:
+                line = CONTROL.sub('', raw.decode(errors='replace')).strip()
+                now = time.monotonic() - started
+                print(f'{now:6.1f} {line}', file=log, flush=True)
+                lines.append((now, line))
+                for event in [event for event in waiting if re.search(event[0], line)]:
+                    waiting.remove(event)
+                    due.append((time.monotonic() + event[1], event[2]))
+            # The menu waits for a person without a line break at its end.
+            if case.get('menu') and not menu and any('SteamOS downloads about' in CONTROL.sub('', raw.decode(errors='replace')) for raw in (*whole, rest)):
                 menu = True
                 threading.Timer(20, machine_runs.kill).start()
     killer.cancel()
@@ -335,12 +362,15 @@ def check(case, work, lines, menu, took, limit):
         if f'\n{summary}\n' not in text:
             wrong.append(f'the screen does not say "{summary}"')
         # From the end of the last start to the summary: no longer than before.
-        ends = [at for at, line in lines if re.search('reboot: |Rebooting|== step .* runs|^FAIL  the install|^no network after|test-disk: ', line)]
+        # A report that nobody takes is a part of the start.
+        ends = [at for at, line in lines if re.search('reboot: |Rebooting|Reached target System Reboot|end a start that failed early|== step .* runs|kit: the report could not be sent|^FAIL  the install|^no network after|test-disk: ', line)]
         shown = when('^RESULT: (PASS|FAIL)')
         if shown and ends and shown - max(at for at in ends if at < shown) > 40:
             wrong.append(f'the summary took {shown - max(at for at in ends if at < shown):.0f} seconds')
     if case.get('reason') and case['reason'] not in text:
         wrong.append(f'the screen does not say "{case["reason"]}"')
+    if 'never' in case and case['never'] in text:
+        wrong.append(f'the screen says "{case["never"]}"')
     if case.get('screen') and case['screen'] not in text:
         wrong.append(f'the screen does not say that the report {case["screen"]}')
     # The watchdog, 30 seconds as on a Mac, is fed at every moment that lasts.
@@ -350,8 +380,8 @@ def check(case, work, lines, menu, took, limit):
         wrong.append('the watchdog could not be opened')
     # systemd has it in each start, for as long as kit/start says.
     starts = len(re.findall(r'^Starting \S+ from the test disk', text, re.M))
-    if not starts and 'stopped' not in case:
-        wrong.append('nothing started from the test disk')
+    if bool(starts) != case.get('starts', 'stopped' not in case):
+        wrong.append(f'{starts or "no"} systems started from the test disk')
     for step in range(1, starts + 1):
         journal = work / f'journal-{step}.txt'
         if journal.exists():
@@ -391,6 +421,8 @@ def check(case, work, lines, menu, took, limit):
             wrong.append('the screen does not say that the report arrived')
         if summary not in (work / 'receiver.log').read_text():
             wrong.append("the receiver's screen does not show the result")
+    if case.get('taken apart'):
+        wrong += taken_apart(archives, starts) + own_journals(archives, starts)
     if case.get('alive'):
         alive = (work / 'report/alive.txt').read_text() if (work / 'report/alive.txt').exists() else ''
         for step in case['alive']:
@@ -400,6 +432,47 @@ def check(case, work, lines, menu, took, limit):
             first = next((line for line in alive.splitlines() if f'alive: step {step}-' in line), '')
             if step > 1 and not first.endswith('; no screen: Game Mode was not tried'):
                 wrong.append(f'the first sign of life in step {step} does not say that there is no screen')
+    return wrong
+
+
+def taken_apart(archives, starts):
+    """What systemd's last program had to do at the end of every slot's start, out
+    of the kernel's log. Without that, the case would show nothing."""
+    if not archives:
+        return ['no report says how the starts ended']
+    wrong = []
+    with tarfile.open(archives[-1]) as last:
+        logs = [last.extractfile(name).read().decode(errors='replace') for name in last.getnames() if re.fullmatch(r'\./(\d-[a-z-]*/)?dmesg\.txt', name)]
+    ends = {}
+    for log in logs:
+        for end in re.findall(r'systemd-shutdown\[1\]: Using hardware watchdog.*?systemd-shutdown\[1\]: Entering exitrd', log, re.S):
+            ends[re.search(r'\[ *(\d+\.\d+)\]', end)[1]] = end
+    # The first boot runs from RAM.
+    ends = [end for end in ends.values() if "Unmounting '/home'" in end]
+    if len(ends) != starts - 1:
+        wrong.append(f'the kernel\'s log has the end of {len(ends)} starts from the disk, not of {starts - 1}')
+    for end in ends:
+        for words in "Remounting '/' read-only", "Unmounting '/var'", 'Not all loop devices detached', "Remounting '/run/initramfs' read-only":
+            if words not in end:
+                wrong.append(f'at the end of a start systemd does not say "{words}"')
+    return wrong
+
+
+def own_journals(archives, starts):
+    """SteamOS keeps its journal in home, and all starts have one kernel. Each
+    step's has only its own start, and one more has all of them."""
+    if not archives:
+        return []
+    wrong = []
+    with tarfile.open(archives[-1]) as last:
+        def steps(name):
+            text = last.extractfile(name).read().decode(errors='replace') if name in last.getnames() else ''
+            return sorted({int(step) for step in re.findall('== step ([0-9]) runs|: step ([0-9]) begins', text) for step in step if step})
+        for name in last.getnames():
+            if (found := re.fullmatch(r'\./([2-9])-[a-z-]*/journal\.txt', name)) and steps(name) != [int(found[1])]:
+                wrong.append(f'{name} has the steps {steps(name)}')
+        if steps('./journal.txt') != list(range(1, starts + 1)):
+            wrong.append(f"the journal of all starts has the steps {steps('./journal.txt')}")
     return wrong
 
 
@@ -415,7 +488,7 @@ def main():
     given = parser.parse_args()
     machine, kit, work = given.machine.resolve(), given.kit.resolve(), given.work.resolve()
     if given.inside:
-        wrong = play(given.inside, machine, kit, work, Path(os.environ['TMPDIR']), given.limit)
+        wrong = play(given.inside, machine, kit, work, Path(os.environ['TMPDIR']), max(given.limit, CASES[given.inside].get('limit', 0)))
         for line in wrong:
             print('WRONG', line)
         sys.exit(bool(wrong))

@@ -1,0 +1,4 @@
+# In /run, this takes the place of alsa-utils' rule of the same name, which lets
+# alsactl set the volumes of a card that appears: to what is stored, and on a new
+# system those with a usual name to -20 dB, or 75 % and more, and not muted.
+# alsa-restore.service, masked as well, does the same.

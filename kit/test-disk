@@ -6,8 +6,13 @@
 #        test-disk attach   (again); prints the disk
 set -euo pipefail
 export PATH=/usr/bin
-# What goes wrong is in the report too, there may be nobody at the screen.
-exec 2> >(exec tee -a /report/test-disk.txt >&2)
+# What goes wrong is in the report too, there may be nobody at the screen. The
+# last words are the reason, and the report is packed right after this ends: it
+# waits for them, but not for longer than 5 seconds, should a program that it
+# started still have them open.
+exec 3>&2 2> >(exec tee -a /report/test-disk.txt >&3)
+words=$!
+trap 'exec 2>&3; for _ in {1..50}; do kill -0 "$words" 2> /dev/null || break; sleep 0.1; done' EXIT
 fail() { echo "test-disk: $*" >&2; exit 1; }
 state=/kit/disk
 argument() { sed -n "s/.*\(^\| \)kit\.$1=\([^ ]*\).*/\2/p" /kit/arguments; }
@@ -86,7 +91,9 @@ case ${1:-} in
     read -r kind name < "$state"
     if [[ $kind == ram ]]; then
       loops() { losetup -n -O NAME -j "/dev/$name" || echo "(losetup failed)"; }
-      while read -r loop; do losetup -d "$loop"; done < <(loops)
+      # (One may go away by itself before that: the kernel lets go of it as soon as
+      # nothing uses it any more. What counts is that none is left.)
+      while read -r loop; do losetup -d "$loop" || :; done < <(loops)
       for _ in $(seq 60); do [[ -n $(loops) ]] || break; sleep 0.5; done
       if [[ -n $(loops) ]]; then
         { losetup -l; cat /proc/self/mountinfo; ls -l /proc/[0-9]*/{exe,root,cwd}; } > /report/disk-in-use.txt 2>&1 || :

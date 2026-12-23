@@ -1,0 +1,70 @@
+#!/bin/bash
+# Watches the volume of every output PipeWire has, for as long as PipeWire runs.
+# None may ever be above 0 or not muted. silent.conf keeps them so, and this
+# sees whether it does. Should one be, or should nobody be able to see it,
+# PipeWire is killed at once and does not start again, and kit-loud.service ends
+# the test.
+#
+# kit-sinks.service, a unit of the session's user, runs this. It starts right
+# after PipeWire and before what could change a volume, and stops the other way
+# round.
+#
+# In report/sinks (fill-run), a file for each start of SteamOS says what there
+# was to see, and "loud" why the test had to end:
+#   TIME sink NAME (ID): VOLUMES    an output is new, or something of it changed
+#   TIME LOUD NAME (ID): VOLUMES
+#   TIME watched PID                all that this PipeWire had at first is above
+#   TIME mark MARK                  "asked": all before that is above
+#
+# usage: sinks
+#        sinks asked     exit status 0: the record is complete up to now
+#        sinks stops     kit-sinks.service's ExecStop=
+#        sinks ended     its ExecStopPost=
+export PATH=/usr/bin
+dir=/run/initramfs/report/sinks
+record=$dir/$(< /run/initramfs/kit/step)
+unseen="nobody could see whether every output is at 0 and muted: the watch"
+pipewire() { systemctl --user show -P MainPID pipewire.service; }
+loud() { echo "$*" >> "$dir/loud"; pkill -KILL -u "$UID" -x pipewire; }
+asked() {
+  local i mark
+  mark=$(date +%s%N)
+  timeout 5 pw-metadata -n settings 0 kit.mark "$mark" > /dev/null 2>&1
+  for (( i = 0; i < 100; i++ )); do ! grep -qs " mark $mark\$" "$record" || return 0; sleep 0.1; done
+  return 1
+}
+case ${1:-} in
+  asked) asked; exit ;;
+  stops) [[ $(pipewire) == 0 ]] || asked || [[ $(pipewire) == 0 ]] || loud "$unseen did not answer"; exit 0 ;;
+  ended)
+    [[ $SERVICE_RESULT == success ]] || loud "$unseen broke off ($SERVICE_RESULT)"
+    # So that nobody waits for a PipeWire that will not come.
+    [[ ! -e $dir/loud ]] || systemctl --user --no-block stop pipewire.socket pipewire-pulse.socket
+    exit 0 ;;
+esac
+
+# An output that does not say how loud it is counts as loud. Nobody's Bluetooth
+# address. (What a mark or the end of the first list promises comes last.)
+# shellcheck disable=SC2016
+look='
+  (.[] | select(.type == "PipeWire:Interface:Node" and (.info.props."media.class"? // "" | test("^Audio/(Sink|Duplex)")))
+    | ([.info.params.Props[]? | select(has("mute"))][0] // {}) as $is
+    | (if $is.mute == true and ($is.channelVolumes | length > 0 and all(. == 0)) then "sink" else "LOUD" end)
+      + " \(.info.props."node.name" // "?" | gsub("([0-9a-f]{2}[:_]){5}[0-9a-f]{2}"; "[address]"; "i")) (\(.id)): "
+      + "\($is.channelVolumes // "no volume" | tostring)\(if $is.mute then " muted" else " not muted" end)"),
+  (.[] | select(.type == "PipeWire:Interface:Metadata") | .metadata[]? | select(.key == "kit.mark") | "mark \(.value)"),
+  (if any(.[]; .type == "PipeWire:Interface:Core") then "watched" else empty end)'
+
+exec >> "$record" || exit 1
+pid=$(pipewire)
+while read -r what rest; do
+  [[ $what != watched ]] || rest=$pid
+  printf '%(%T)T %s %s\n' -1 "$what" "$rest"
+  case $what in
+    LOUD) loud "an output was not at 0 and muted: $rest" ;;
+    watched) systemd-notify --ready ;;
+  esac
+done < <(pw-dump --monitor | jq --unbuffered -r "$look")
+# Either this PipeWire has ended, or the watch is broken.
+for (( i = 0; i < 50; i++ )); do [[ -e /proc/$pid ]] || exit 0; sleep 0.1; done
+exit 1

@@ -50,6 +50,13 @@ for unit in speakerguardd-v2 aurora-speaker-upgrade; do
   mkdir -p /etc/systemd/system/multi-user.target.wants
   ln -s "/usr/lib/systemd/system/$unit.service" /etc/systemd/system/multi-user.target.wants/
 done
+# The end of the test, should an output be loud, and a file that outside belongs
+# to whoever runs this.
+if [[ $case != without ]]; then
+  mkdir -p /run/systemd/system/kit-loud.service.d /run/systemd/user/kit-sinks.service.d
+  printf '[Service]\nExecStart=\nExecStart=/usr/bin/touch /run/initramfs/report/ended\n' > /run/systemd/system/kit-loud.service.d/90-test.conf
+  printf '[Service]\nUMask=0000\n' > /run/systemd/user/kit-sinks.service.d/90-test.conf
+fi
 # In the place of what needs a Mac: the checks, and the session.
 cp /mnt/tests/kit-silence-checks "$kit/checks"
 cat > /run/systemd/system/sddm.service <<'UNIT'

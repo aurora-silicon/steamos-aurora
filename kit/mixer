@@ -1,0 +1,14 @@
+#!/bin/bash
+# Records whatever changes a sound card's own controls, its volumes among them:
+# kit-mixer.service runs this from before the first card is there. Nothing in the
+# kit changes one, except speakerguardd's self-check (kit.speakers=selfcheck).
+# lib's quiet reads the record, report/sinks/mixer-STEP.
+export PATH=/usr/bin
+exec >> "/run/initramfs/report/sinks/mixer-$(< /run/initramfs/kit/step)" 2>&1 || exit 1
+while :; do
+  # alsactl does not wait for the first card.
+  until compgen -G '/dev/snd/controlC*' > /dev/null; do sleep 0.1; done
+  echo "$(date +%T) watched"
+  alsactl monitor
+  sleep 0.5
+done

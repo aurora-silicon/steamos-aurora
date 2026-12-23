@@ -2,7 +2,8 @@
 # The gate before Game Mode, in every kit and at every start of SteamOS:
 # kit-sound-gate.service runs this, and sddm, and with it gamescope and Steam,
 # starts after it and only if it succeeds. It passes when no sound device is
-# open to the session's user and PipeWire is told to ignore every card.
+# open to the session's user, PipeWire is told to ignore every card, and the
+# files are in place that keep its outputs at 0 and muted (silent.conf, sinks).
 #
 # A screen's card may appear later. The rule that closes it then is the one
 # whose work is looked at here (run/udev/rules.d/72-aurora-kit-silent.rules),
@@ -11,9 +12,11 @@ export PATH=/usr/bin
 # shellcheck source=lib
 source /run/initramfs/kit/lib && mkdir -p "$out" || exit 1
 
-rule=/run/udev/rules.d/72-aurora-kit-silent.rules
-rules=$(cat "$rule")
-[[ -n $rules && $rules == "$(cat "$kit/${rule#/}")" ]] || stop "the rule that closes the sound devices is not in place"
+files=(udev/rules.d/{72-aurora-kit-silent,90-alsa-restore}.rules systemd/user/kit-sinks.service systemd/user/{pipewire.socket,{pipewire,wireplumber,pipewire-pulse}.service}.d/60-aurora-kit.conf)
+for file in "${files[@]}"; do
+  own=$(cat "$kit/run/$file")
+  [[ -n $own && $own == "$(cat "/run/$file")" ]] || stop "what keeps the kit silent is not in place: /run/$file"
+done
 # The card of a screen that was there from the start gets time to come up.
 for _ in $(seq 10); do compgen -G '/proc/asound/card[0-9]*' > /dev/null && break; sleep 1; done
 udevadm settle --timeout=60 || stop "udev did not come to rest"

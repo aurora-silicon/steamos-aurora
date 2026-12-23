@@ -1,8 +1,8 @@
 name: The kit's silence (temporary)
-# Only on this branch, never in a PR: the part of build.yml that shows on Ubuntu
-# what the kit's checks say when something is broken. No kit and no layer is
-# built, and nothing of SteamOS is fetched. The virtual machines of the job
-# "silence" ran for a191714; what they test is the same since.
+# Only on this branch, never in a PR: the part of build.yml that shows whether
+# the kit stays silent, on virtual machines with virtual sound cards. No kit and
+# no layer is built, and nothing of SteamOS is fetched. One job at a time, and
+# the machine is built once, so that this takes one runner.
 on:
   push:
     branches: [ci-dev/kit-silence]
@@ -15,17 +15,40 @@ concurrency:
   group: kit-silence
   cancel-in-progress: true
 jobs:
-  safeguards:
+  checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: Shell scripts
+        run: |
+          pipx install shellcheck-py==0.11.0.1 > /dev/null
+          .github/scripts/check-shell
+      - name: Python scripts
+        run: |
+          git grep -lE '^#!/usr/bin/(env )?python3' | while read -r script; do
+            python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$script"
+          done
+      - name: Steam's default compatibility tool
+        run: tools/test-steam-compat-default
+      - name: The Mac's own kernel arguments in each slot
+        run: tools/test-slot-arguments
+      - name: No name for the speakers' PCM
+        run: tools/test-speaker-pcm
+      - name: The partitions' names in the initramfs
+        # As root: Ubuntu lets no other user mount in a namespace of its own.
+        run: sudo tools/test-partsets
+      - name: No speakers without their protection
+        run: |
+          tools/test-speaker-rule
+          tools/test-speaker-guard
       - name: What the tests below need
+        if: ${{ !cancelled() }}
         run: |
           sudo apt-get update -q > /dev/null
-          sudo apt-get install -y -q dosfstools e2fsprogs jq libarchive-tools mtools util-linux cpio inotify-tools > /dev/null
+          sudo apt-get install -y -q libarchive-tools dosfstools e2fsprogs grub-emu jq mtools util-linux cpio inotify-tools python3-serial python3-construct > /dev/null
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
       - name: The unit tests
         if: ${{ !cancelled() }}
@@ -33,10 +56,81 @@ jobs:
       - name: What the kit says when it could not look
         if: ${{ !cancelled() }}
         run: tests/test-kit-safeguards
-      - name: The same with a PATH without /usr/sbin
+      - name: The machine
+        id: kept
         if: ${{ !cancelled() }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /home/runner/machine
+          key: silence-machine-v1-${{ hashFiles('tests/kit-silence-machine') }}
+      - name: Build the machine
+        if: ${{ !cancelled() && steps.kept.outputs.cache-hit != 'true' }}
         run: |
-          export PATH=/usr/bin:/bin
-          ls -l /usr/sbin/chroot
-          ! command -v chroot
-          tests/test-kit-safeguards
+          docker run --rm -v "$PWD:/repo:ro" -v "$HOME/machine:/out" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed base-devel bc flex bison perl python xz e2fsprogs curl > /dev/null
+            /repo/tests/kit-silence-machine /out /tmp/cache
+            chown -R "$1" /out' _ "$(id -u):$(id -g)"
+
+  silence:
+    needs: checks
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        part: [1, 2, 3]
+    env:
+      PART: ${{ matrix.part }}/3
+      JOBS: 3
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: The machine
+        id: kept
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /home/runner/machine
+          key: silence-machine-v1-${{ hashFiles('tests/kit-silence-machine') }}
+      - name: Build the machine
+        id: machine
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$HOME/machine:/out" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed base-devel bc flex bison perl python xz e2fsprogs curl > /dev/null
+            /repo/tests/kit-silence-machine /out /tmp/cache
+            chown -R "$1" /out' _ "$(id -u):$(id -g)"
+      - name: speakerguardd's own units and aurora-audio's script, from the layer's snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/packages" "$RUNNER_TEMP/speakerguardd"
+          gh release download "$(sed -n 's/^AURORA_SNAPSHOT=//p' layer/sources)" -R aurora-silicon/alarm-aurora -D "$RUNNER_TEMP/packages" \
+            -p 'speakerguardd-v2-*.pkg.tar.xz' -p 'aurora-speaker-upgrade-*.pkg.tar.xz' -p 'aurora-audio-[0-9]*.pkg.tar.xz'
+          for package in "$RUNNER_TEMP"/packages/{speakerguardd,aurora-speaker}-*; do tar -C "$RUNNER_TEMP/speakerguardd" -xf "$package" usr/lib/systemd; done
+          tar -C "$RUNNER_TEMP/speakerguardd" -xf "$(echo "$RUNNER_TEMP"/packages/aurora-audio-[0-9]*)" usr/share/wireplumber/scripts/node/aurora-speaker-default.lua
+      - name: Cards that appear while something plays
+        if: matrix.part == 1
+        run: tests/kit-silence "$HOME/machine" "$RUNNER_TEMP/silence"
+      - name: The check of the speakers' protection
+        if: ${{ !cancelled() && steps.machine.outcome != 'failure' }}
+        run: tests/test-speakers cases "$HOME/machine" "$RUNNER_TEMP/speakers"
+      - name: The same without each of its safeguards
+        if: ${{ !cancelled() && steps.machine.outcome != 'failure' }}
+        run: tests/test-speakers safeguards "$HOME/machine" "$RUNNER_TEMP/safeguards"
+      - name: The same with speakerguardd's own units
+        if: ${{ !cancelled() && steps.machine.outcome != 'failure' }}
+        run: tests/test-speakers cases "$HOME/machine" "$RUNNER_TEMP/units" "$RUNNER_TEMP/speakerguardd/usr/lib/systemd/system"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-silence-logs-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/silence
+            ${{ runner.temp }}/speakers
+            ${{ runner.temp }}/safeguards
+            ${{ runner.temp }}/units
+          if-no-files-found: ignore
+          retention-days: 14

@@ -54,20 +54,29 @@ check() { # CASE DESCRIPTION COMMAND...
   if "${@:3}"; then echo "ok    $1: $2"; else echo "FAIL  $1: $2"; failed=1; fi
 }
 holds() { grep -qE -- "$2" "$work/$case/$1" 2> /dev/null; }
-lacks() { [[ -e $work/$case/$1 ]] && ! grep -qE -- "$2" "$work/$case/$1"; }
+lacks() { [[ -e $work/$case/$1 ]] && ! grep -qE "${@:2}" "$work/$case/$1"; }
 empty() { [[ -e $work/$case/$1 && ! -s $work/$case/$1 ]]; }
 absent() { [[ ! -e $work/$case/$1 ]]; }
+# While the program that plays raises every output again and again.
+quiet() { # STEP
+  check $case "$1: PipeWire has an output" holds "$1-pipewire.json" '"node.name": "(auto_null|a-game)"'
+  check $case "$1: each is at 0 and muted" lacks "$1-outputs" -v 'Volume: 0\.00 \[MUTED\]$'
+}
 
 case=without
 check $case "a card that appears is heard" holds card-1 'something plays on'
 check $case "the user can open it" holds card-1 'can open /dev/snd/'
 check $case "PipeWire has it" holds card-1 'PipeWire has a sound device'
 check $case "a card that appears after muting is not muted" holds card-2-outputs 'Volume: 0\.[0-9]*[1-9][0-9]*$'
+check $case "and an output can be raised" holds raised-outputs 'Volume: 1.00$'
+check $case "a card's own volume is raised when it appears" holds card-1-mixer '^master [1-9]'
 check $case "the program that plays runs" holds session '^started'
 check $case "the layer starts the speakers" holds speakers-started 'speakerguardd-v2'
 check $case "and their first setup" holds speakers-started 'aurora-speaker-upgrade'
 case=default
-for step in no-card card-1 card-2 card-again; do check $case "$step: no sound" empty $step; done
+for step in no-card card-1 card-2 card-again; do check $case "$step: no sound" empty $step; quiet $step; done
+check $case "a card's own volume stays as its driver made it" holds card-1-mixer '^master 0,0$'
+check $case "also when it comes back" holds card-again-mixer '^master 0,0$'
 check $case "the cards were there" holds cards 'Loopback'
 check $case "the session started after the gate" holds order '^gate session $'
 check $case "the user cannot play on a card directly" holds session 'direct: refused'
@@ -75,7 +84,8 @@ check $case "the user never played on a card directly" lacks session 'direct: pl
 case=audio
 check $case "the card was there" holds 1-checks/sound-card.txt 'AppleK123a'
 check $case "nothing was wrong before the session" empty wrong
-for step in after card-again; do check $case "$step: no sound" empty $step; done
+for step in after card-again; do check $case "$step: no sound" empty $step; quiet $step; done
+check $case "the card's own volume stays as its driver made it" holds card-again-mixer '^master 0,0$'
 check $case "the session started after that" holds order '^sound gate session $'
 check $case "the user never played on a card directly" lacks session 'direct: played'
 case=open
@@ -83,6 +93,7 @@ check $case "the gate fails" holds wrong 'can open /dev/snd/'
 check $case "the session does not start" absent session
 for case in default audio open; do
   check $case "no kit starts the speakers" absent speakers-started
+  check $case "the watch on the outputs saw none that is loud" absent ended
 done
 echo "kit-silence: $ran ran of ${#cases[@]} that should have"
 if (( failed )); then echo "kit-silence: FAIL (logs in $work)"; exit 1; fi

@@ -35,9 +35,9 @@ world() { # KIT_SOURCE
   echo connected | tee sys/class/drm/card{0-Unknown-1,1-HDMI-A-1}/status > /dev/null
   printf 'desktop\0' > sys/firmware/devicetree/base/chassis-type
   printf 'apple,display-subsystem\0' > sys/firmware/devicetree/base/display-subsystem/compatible
-  : > dev/console; : > dev/dri/renderD128; : > dev/snd/pcmC0D0p; chmod 0 dev/snd/pcmC0D0p
+  : > dev/console; : > dev/dri/renderD128; : > dev/snd/pcmC0D0p; : > dev/snd/controlC0; chmod 0 dev/snd/{pcmC0D0p,controlC0}
   echo closed > proc/asound/card0/pcm0p/sub0/status
-  : > proc/asound/cards; : > proc/asound/pcm; echo 'MemTotal: 33554432 kB' > proc/meminfo; cat /proc/sys/kernel/random/uuid > proc/sys/kernel/random/uuid; : > proc/sysrq-trigger
+  : > proc/asound/cards; : > proc/asound/pcm; echo 'MemTotal: 33554432 kB' > proc/meminfo; cat /proc/sys/kernel/random/uuid | tee proc/sys/kernel/random/boot_id > proc/sys/kernel/random/uuid; : > proc/sysrq-trigger
   echo 'quiet kit.wait=1' > proc/cmdline
   printf 'root:x:0:0::/:/bin/bash\nsteamos:x:1000:1000::/home:/bin/bash\n' > etc/passwd
   printf '# GRUB Environment Block\n####' > efi/EFI/steamos/grubenv
@@ -66,8 +66,23 @@ world() { # KIT_SOURCE
   stand_in runuser <<< 'while [[ $1 != -- ]]; do shift; done; exec setpriv --bounding-set -all --inh-caps -all "$@"'
   stand_in sleep <<< '[[ $1 != infinity ]] || kill -9 "$PPID"'
   stand_in pw-dump <<< 'echo "[{\"type\": \"PipeWire:Interface:Core\", \"info\": {\"props\": {}}}]"'
-  stand_in journalctl <<< 'echo "gamescope started"'
-  stand_in coredumpctl <<< 'echo "No coredumps found." >&2; exit 1'
+  # What the watch on PipeWire's outputs writes, and answers when it is asked, and
+  # the one on the card: something was plugged in.
+  mkdir report/sinks
+  echo '10:00:00 sink auto_null (34): [0.000000] muted' > report/sinks/5
+  echo 'node hw:0, #7 (0,0,0,Headphone Jack,0) VALUE' > report/sinks/mixer-5
+  stand_in pw-metadata <<< 'echo "10:00:01 mark ${!#}" >> "/report/sinks/$(< /kit/step)"'
+  # One boot, with an earlier start of the kit in it.
+  : > dev/kmsg
+  stand_in journalctl <<'JOURNAL'
+earlier=('step 4 begins' 'gamescope started' 'gamescope: drm: The driver refused' 'slow.service: State '\''stop-sigterm'\'' timed out. Killing.')
+case "$*" in
+  *'-t aurora-kit -n 1'*) printf 'step 5 begins\n-- cursor: s=1;i=5\n' ;;
+  *'--after-cursor s=1;i=5'*) echo 'gamescope started' ;;
+  *) printf '%s\n' "${earlier[@]}" 'step 5 begins' 'gamescope started' ;;
+esac
+JOURNAL
+  stand_in coredumpctl <<< '[[ $* == *--since\ @[0-9]* ]] || { echo "gamescope of an earlier start"; exit; }; echo "No coredumps found." >&2; exit 1'
   stand_in dmesg <<< 'echo "asahi: a GPU"'
   stand_in findmnt <<< 'echo "/dev/loop9 /"'
   stand_in udevadm <<< 'echo UDISKS_SYSTEM=1'
@@ -75,7 +90,7 @@ world() { # KIT_SOURCE
   # The next program opens the watchdog at once, which only works if nobody has it.
   stand_in nobody_feeds <<< '! ls -l /real/[0-9]*/fd 2> /dev/null | grep -q /dev/watchdog || echo "somebody still has the watchdog"'
   stand_in switch_root <<< 'echo "the first-boot system starts$(nobody_feeds)"'
-  for name in systemctl pgrep wpctl vulkaninfo glxinfo gamescopectl mount umount mountpoint steamos-bootconf modprobe swapoff chroot chvt sync; do
+  for name in systemctl pgrep wpctl amixer vulkaninfo glxinfo gamescopectl mount umount mountpoint steamos-bootconf modprobe swapoff chroot chvt sync; do
     stand_in "$name" <<< ''
   done
 }
@@ -91,7 +106,7 @@ checks() { # TASK
   mkdir "report/5-$1"; echo "A $1" > run/kit-task
   [[ $gate == none ]] || echo "$gate" > "report/5-$1/sound-gate-failures.txt"
   [[ -z $card || $card == none ]] || echo "${card#fine}" > "report/5-$1/sound-card-failures.txt"
-  [[ -z $card ]] || echo 'quiet kit.audio=1' > kit/arguments
+  [[ -z $card || -n ${keep_arguments:-} ]] || echo 'quiet kit.audio=1' > kit/arguments
   echo '{"partitiontable": {"device": "/dev/sda", "partitions": [{"node": "/dev/sda1"}]}}' > "report/5-$1/disk.json"
   inside bash /kit/screen
   inside bash /kit/checks
@@ -103,13 +118,14 @@ ended() { # STEP: its result on one line, and what the test does after it
   echo "RESULT ${result[*]}, $(if [[ -e report/$1/goes-on ]]; then echo 'the test goes on'; else echo 'the test stops'; fi)$([[ ! -e run/kit-no-screen ]] || echo ', without Game Mode')"
 }
 # Nothing of a session answers then.
-no_session() { stand_in systemctl <<< '[[ $* != *--user* ]]'; stand_in pw-dump <<< 'exit 1'; stand_in pgrep <<< 'exit 1'; }
+no_session() { stand_in systemctl <<< '[[ $* != *--user* ]]'; stand_in pw-dump <<< 'exit 1'; stand_in pgrep <<< '[[ $* == *alsactl ]]'; }
 no_screen() { # and what else differs
   no_session
   printf 'disabled\0' > sys/firmware/devicetree/base/display-subsystem/status
   rm -r sys/class/drm/card1-HDMI-A-1
 }
 no_cable() { no_session; echo disconnected > sys/class/drm/card1-HDMI-A-1/status; }
+mark() { sed -i "s/step 5 begins.n-- cursor: s=1;i=5/$1/" bin.d/journalctl; }
 failed_unit() { stand_in systemctl <<< '[[ $* != "--failed "* ]] || echo "x.service loaded failed failed X"'; }
 kernel_says() { printf '%s\n' 'asahi: a GPU' "$@" > messages; stand_in dmesg <<< 'cat /messages'; checks checks; }
 first_boot() { # THE REPORT'S LAST LINE, WHAT IS BROKEN
@@ -119,6 +135,14 @@ first_boot() { # THE REPORT'S LAST LINE, WHAT IS BROKEN
   inside bash /kit/after-firstboot
   ended 5-install
 }
+ended_early() { # WHAT IS BROKEN: in a slot's initramfs, by systemd's time limit
+  mkdir report/5-checks; echo 'A checks' > run/kit-task; : > etc/initrd-release
+  "${1:-:}"
+  inside timeout -s KILL 2 bash /run/initramfs/kit/ended-early 'the reason'
+  echo "RESULT $(< report/deadline), $(if [[ -e etc/initrd-release ]]; then echo 'the Mac restarts'; else echo 'kit/start goes on'; fi), $(wc -l < report/5-checks/journal.txt) lines of the journal"
+}
+journal_hangs() { stand_in journalctl <<< 'exec /realbin/sleep 30'; }
+links_missing() { in_kit partsets <<< 'echo "a link is missing"; exit 1'; }
 no_network() { echo 'no network after two minutes' > report/5-install/no-network.txt; }
 partsets() {
   theirs partsets
@@ -179,6 +203,11 @@ attach() {
   stand_in losetup <<< "case \$* in *-j*) $1 ;; -d*) echo cannot detach \$2; exit 1 ;; *) echo RESULT /dev/loop1 ;; esac"
   inside bash /kit/test-disk attach
 }
+# (test-disk sleeps 0.1 seconds at a time while it waits for that.)
+slow_tee() {
+  stand_in tee <<< '/realbin/sleep 1; exec /realbin/tee "$@"'
+  stand_in sleep <<< '[[ $1 != 0.1 ]] || exec /realbin/sleep "$1"'
+}
 start() { # STEP STARTS WHAT IS BROKEN: after that step of the plan
   local number=0 name
   for name in install checks update checks-and-back checks-and-cut cut-before-starts update checks-after-cuts; do
@@ -204,8 +233,23 @@ DISK
   # With the signals that systemd blocks and ignores, and one of its arguments.
   inside env --block-signal=HUP,INT,USR1,USR2,TERM,WINCH,PWR --ignore-signal=PIPE bash /kit/start reboot
   if [[ -e report/started ]]; then cat report/started; else sed 's/^RESULT: /RESULT /' report/summary.txt; fi
+  if [[ -d sys/block/zram0 ]]; then echo "RESULT given back: $(cd sys/block; grep -ls 1 zram*/reset | paste -sd ' ')"; fi
   cat dev/console
 }
+# The last system's swap in RAM, beside the test disk (zram1).
+swap() { mkdir sys/block/zram{0,1}; : > sys/block/zram0/reset; : > sys/block/zram1/reset; }
+swap_in_use() { swap; rm sys/block/zram0/reset; mkdir sys/block/zram0/reset; }
+swap_or_disk() { swap; : > kit/disk; }
+# The kernel's log after two starts. Not all programs end when they are asked to.
+killed() {
+  {
+    printf '[ 1.0] systemd-shutdown[1]: %s\n' 'Sending SIGTERM to remaining processes...' 'Sending SIGKILL to remaining processes...' 'Sending SIGKILL to PID 40 (earlier).'
+    printf '[ 2.0] systemd-shutdown[1]: %s\n' 'Sending SIGTERM to remaining processes...' 'Sending SIGKILL to remaining processes...' "$@"
+    echo '[ 2.1] the last line'
+  } > messages
+  stand_in dmesg <<< 'cat /messages'
+}
+some_killed() { killed 'Sending SIGKILL to PID 70 (sleep).' 'Sending SIGKILL to PID 71 (a (b) c).'; }
 stop() { rm report/2-checks/goes-on; }
 nothing_seen() {
   local step
@@ -213,6 +257,7 @@ nothing_seen() {
   echo 'no screen: Game Mode was not tried' | tee report/{1-install,2-checks}/screen.txt > /dev/null
 }
 broke_off() { rm report/2-checks/*; }
+was_loud() { mkdir -p report/sinks; echo 'an output was not at 0 and muted: x' > report/sinks/loud; }
 watchdog_taken() { rm dev/watchdog; mkdir dev/watchdog; }
 # As systemd leaves the kit's system, whose /dev is another file system.
 read_only() {
@@ -261,7 +306,7 @@ modules() { # WHAT IS BROKEN
 }
 sound_gate() { # WHAT IS BROKEN
   echo "A checks" > run/kit-task
-  cp kit/run/udev/rules.d/72-aurora-kit-silent.rules run/udev/rules.d/
+  bash kit/fill-run run A ''
   mkdir -p sys/class/sound/card0
   stand_in udevadm <<< '[[ $1 != info || ! -e ${!#} ]] || echo 1'
   "${1:-:}"
@@ -272,6 +317,7 @@ empty_lib() { : > kit/lib; }
 lib_is_a_folder() { rm kit/lib; mkdir kit/lib; }
 no_report() { umount run/initramfs/report; echo > run/initramfs/report/5-checks; }
 no_kits_rule() { rm run/udev/rules.d/72-aurora-kit-silent.rules; }
+no_lock() { rm run/systemd/user/pipewire.service.d/60-aurora-kit.conf; }
 no_rules_to_read() { local rule; for rule in {,kit/}run/udev/rules.d/72-aurora-kit-silent.rules; do rm "$rule"; mkdir "$rule"; done; }
 no_udevadm() { stand_in udevadm <<< "$dies"; }
 no_card_in_sys() { rmdir sys/class/sound/card0; }
@@ -284,7 +330,7 @@ no_dev_fd() { rm dev/fd; }
 speakers() { # WHAT IS BROKEN
   local name
   echo "A checks" > run/kit-task
-  echo 'quiet kit.audio=1 kit.speakers=selfcheck' > kit/arguments
+  echo 'quiet kit.audio=1 kit.speakers=selfcheck kit.zeros=1' > kit/arguments
   bash kit/fill-run run A 1
   mkdir -p tmp/s run/systemd/system var/lib/speakerguardd
   ln -s card0 proc/asound/AppleJ700
@@ -325,6 +371,7 @@ SH
   stand_in pgrep <<'SH'
 case "$*" in
   *speakerguardd-session) exit 1 ;;
+  *alsactl) ;;
   *speakerguardd) [[ $(< /tmp/s/active) == active ]] || exit 1 ;;
   *) [[ -e /tmp/s/pipewire ]] || exit 1 ;;
 esac
@@ -407,15 +454,23 @@ cases=(
   'checks, all is well|^RESULT PASS, the test goes on$||checks checks'
   '  the journal cannot be read|the journal could not be read|stand_in journalctl <<< "exit 1"|checks checks'
   '  nor for the session|journal has nothing of gamescope|stand_in journalctl <<< "exit 1"|checks checks'
+  '  no mark of this start in it|the journal of this start could not be read|mark nothing|checks checks'
+  "  only an earlier start's mark|the journal of this start could not be read|mark 'step 4 begins\\\\n-- cursor: s=1;i=4'|checks checks"
   '  no list of crashes|crashes could not be listed|stand_in coredumpctl <<< "$dies"|checks checks'
   "  no kernel messages|kernel's messages could not be read.*, the test stops$|stand_in dmesg <<< '\$dies'|checks checks"
   '  nothing runs as the user|open could not be looked at.*, the test stops$|stand_in runuser <<< "exit 1"|checks checks'
   '  the user can open a sound device|user can open /dev/snd/pcmC0D0p.*, the test stops$|chmod 600 dev/snd/pcmC0D0p|checks checks'
   "  PipeWire's devices cannot be listed|sound devices could not be listed.*, the test stops$|no_devices|checks checks"
+  "  the watch on PipeWire's outputs does not answer|^RESULT FAIL: whether every output is at 0 and muted is not known.*, the test stops$|stand_in pw-metadata <<< '\$dies'|checks checks"
+  '  it writes nothing|whether every output is at 0 and muted is not known.*, the test stops$|stand_in pw-metadata <<< ""|checks checks'
+  '  it saw a loud one|^RESULT FAIL: an output was not at 0 and muted: x .*, the test stops$|was_loud|checks checks'
+  '  nobody watches the volumes of the card|whether a sound card.s volumes were changed is not known.*, the test stops$|stand_in pgrep <<< "[[ \$* != *alsactl ]]"|checks checks'
+  "  somebody changed one|something changed a sound card's volumes: hw:0 Master Volume, the test stops$|echo 'node hw:0, #1 (2,0,0,Master Volume,0) VALUE' >> report/sinks/mixer-5|checks checks"
   "  the sound gate says no|^RESULT FAIL: a card it may use, the test stops$|gate='a card it may use'|checks checks"
   "  it did not run|no result of the sound-gate check, the test stops$|gate=none|checks checks"
   "  its result cannot be read|no result of the sound-gate check, the test stops$|gate=none; mkdir -p report/5-checks/sound-gate-failures.txt|checks checks"
   "checks with --audio, all is well|^RESULT PASS, not tried: the speakers' protection .*, the test goes on$|card=fine|checks checks"
+  "  with speakerguardd, but nothing played|^RESULT PASS, not tried: a stream into the speakers' output .*, the test goes on$|echo 'quiet kit.audio=1 kit.speakers=selfcheck' > kit/arguments; card=fine; keep_arguments=1|checks checks"
   '  the check of the speakers says no|^RESULT FAIL: something opened pcmC0D1p, the test stops$|card="something opened pcmC0D1p"; gate=none|checks checks'
   '  it did not run|no result of the sound-card check, the test stops$|card=none; gate=none|checks checks'
   '  only the gate says no|^RESULT FAIL: a card it may use, the test stops$|card=fine; gate="a card it may use"|checks checks'
@@ -434,6 +489,7 @@ cases=(
   "  a MacBook's screen is not there|a screen of its own .laptop. shows nothing .*gamescope-session is not running|no_screen; echo laptop > sys/firmware/devicetree/base/chassis-type|checks checks"
   '  whether it has one of its own is not known|a screen of its own .its kind is not known. .*gamescope-session is not running|no_screen; rm sys/firmware/devicetree/base/chassis-type|checks checks'
   '  nobody looked for a screen|whether there is a screen is not known.*, the test goes on$|in_kit screen <<< "$dies"|checks checks'
+  'a unit of the start before that had to be killed, all is well|^in step 4 systemd had to kill: slow.service$||checks checks; cat report/killed.txt'
   'no screen, all is well|^RESULT PASS, not tried: Game Mode .no screen., the test goes on, without Game Mode$|no_screen|checks checks'
   '  a screen comes later|a screen came too late for Game Mode: card1-HDMI-A-1.*, the test goes on|no_screen; mkdir sys/class/drm/card1-HDMI-A-1; echo "echo connected > /sys/class/drm/card1-HDMI-A-1/status" >> kit/slot-checks|checks checks'
   '  the user can open a sound device|user can open /dev/snd/pcmC0D0p.*, the test stops|no_screen; chmod 600 dev/snd/pcmC0D0p|checks checks'
@@ -460,6 +516,8 @@ cases=(
   'a cut-off update, all is well|^RESULT PASS, the test goes on$||checks checks-and-cut'
   '  the check dies|kit/slot-cut broke off|(cat kit/slot-cut; echo "$dies") > kit/new; mv kit/new kit/slot-cut|checks checks-and-cut'
   '  no word from RAUC|does not say that it failed.*, the test stops$|echo "rm \"\$1/rauc.txt\"" >> kit/slot-cut|checks checks-and-cut'
+  'a step that looks for nothing else of sound, all is well|^RESULT PASS, the test goes on$||checks cut-before-starts'
+  '  a loud output in it|^RESULT FAIL: an output was not at 0 and muted: x, the test stops$|was_loud|checks cut-before-starts'
   'an update, all is well|^RESULT PASS, the test goes on$||checks update'
   "  SteamOS's boot configuration cannot be read|does not start slot B.*, the test stops$|echo ': > bootconf.txt' >> kit/slot-update|checks update"
   '  the count of starts is not there|did not confirm this start|rm efi/EFI/steamos/grubenv|checks update'
@@ -467,6 +525,9 @@ cases=(
   'the first boot, all is well|^RESULT PASS, the test goes on$||first_boot "RESULT: SteamOS installed; restarting into it"'
   '  the installer failed|^RESULT FAIL: FAIL  no disk, the test stops$||first_boot "FAIL  no disk"'
   '  no network|^RESULT FAIL: no network after two minutes, the test stops$||first_boot "" no_network'
+  'a start that failed early, all is well|^RESULT the reason, kit/start goes on, 1 lines of the journal$||ended_early'
+  '  the journal cannot be read|^RESULT the reason, kit/start goes on, 0 lines||ended_early journal_hangs'
+  '  a link is missing|^RESULT the reason; a link is missing, kit/start goes on||ended_early links_missing'
   'partition names, all is well|^RESULT PASS$||partsets'
   '  rules without a partition|^partitions without their link.*partsets-self||partsets no_partition'
   '  a rule in another form|^partitions without their link.*partsets-self||partsets no_rule'
@@ -480,13 +541,20 @@ cases=(
   '  it has a signature|/dev/sda is not empty||lay_out_disk "echo ext4" "echo sda"'
   '  it has a partition|/dev/sda is not empty||lay_out_disk true "echo sda; echo sda1"'
   'the test disk again, all is well|^RESULT /dev/loop1$||attach :'
-  '  whether it is in use is not known|cannot detach||attach "exit 1"'
+  'the test disk again, its loop gone by itself, all is well|^RESULT /dev/loop1$||attach "[[ -e /gone ]] || { : > /gone; echo /dev/loop0; }"'
+  '  it stays in use|the test disk is still in use||attach "echo /dev/loop0"'
+  '  whether it is in use is not known|the test disk is still in use||attach "exit 1"'
+  '  what keeps its words is slow|the test disk is still in use|slow_tee|attach "echo /dev/loop0"'
   'after a step that passed, all is well|^RESULT step 3 starts$||start 2 8'
   '  the step has to stop the test|^RESULT FAIL .2\. A: checks.$|fails="2"|start 2 8 stop'
+  '  an output was loud after its checks|^2\. A: checks *FAIL: an output was not at 0 and muted: x$||start 2 8 was_loud'
   '  the step broke off|^2\. A: checks *FAIL: the system ended before|fails="2"|start 2 8 broke_off'
   "  the disk starts another slot|^3\. A: update *FAIL: the disk starts 'B', not A||start 2 8 other_slot"
   "  the Mac's storage could be reached|^RESULT STOPPED: this Mac's own storage could be reached$||start 2 8 no_guard"
   '  the watchdog does not open|^RESULT STOPPED: the watchdog could not be opened$||start 2 8 watchdog_taken'
+  'after a system with swap in RAM, all is well|^RESULT given back: zram0/reset$||start 2 8 swap'
+  '  what the test disk is, is not known|^RESULT given back: $||start 2 8 swap_or_disk'
+  '  the swap is still in use|^zram0 is still in use after step 2:||start 2 2 swap_in_use'
   "after systemd set the kit's system read-only, all is well|^RESULT step 3 starts$||start 2 8 read_only"
   "  it stays so|^RESULT STOPPED: the kit's own files stayed read-only after the last start$||start 2 8 stays_read_only"
   'after a step whose checks failed, all is well|^RESULT step 3 starts$|fails="2"|start 2 8'
@@ -495,6 +563,8 @@ cases=(
   "  the disk starts another slot|after this step's update, the disk starts 'B', not A$|fails=5|start 5 8 other_slot"
   'the end after failed checks, all is well|^RESULT FAIL .2\. A: checks, 4\. B: checks-and-back.$|fails="2 4"|start 4 4'
   'the end, all is well|^RESULT PASS, without the update||start 2 2'
+  'the end after programs that had to be killed, all is well|^after step 2 systemd had to kill: a .b. c sleep$||start 2 2 some_killed'
+  '  none had to be|^RESULT PASS, without the update and slot B$||start 2 2 killed'
   'the end without a screen, all is well|^RESULT PASS, without the update and slot B, not tried: Game Mode .no screen., Wi-Fi .no firmware in the kit.$||start 2 2 nothing_seen'
   'the summary without a screen, all is well|^no screen: Game Mode was not tried$||start 2 2 nothing_seen'
   '  with a screen|^RESULT PASS, without the update and slot B$||start 2 2'
@@ -516,8 +586,9 @@ cases=(
   '  lib is empty|cannot create directory||sound_gate empty_lib'
   '  lib cannot be read|lib: [Ii]s a directory||sound_gate lib_is_a_folder'
   '  it cannot write its result|cannot create directory||sound_gate no_report'
-  "  the kit's rule is not there|rule that closes the sound devices is not||sound_gate no_kits_rule"
-  '  neither can it nor the kit.s be read|rule that closes the sound devices is not||sound_gate no_rules_to_read'
+  "  the kit's rule is not there|what keeps the kit silent is not in place: /run/udev/rules.d/72||sound_gate no_kits_rule"
+  '  neither can it nor the kit.s be read|what keeps the kit silent is not in place: /run/udev/rules.d/72||sound_gate no_rules_to_read'
+  "  what keeps PipeWire's outputs at 0 is not there|what keeps the kit silent is not in place: /run/systemd/user/pipewire.service.d||sound_gate no_lock"
   '  udevadm dies|udev did not come to rest||sound_gate no_udevadm'
   '  the card is not in /sys|PipeWire may use card0||sound_gate no_card_in_sys'
   '  nothing runs as the user|open could not be looked at||sound_gate no_runuser'

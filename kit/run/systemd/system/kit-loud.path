@@ -1,0 +1,4 @@
+[Unit]
+Description=Aurora kit: was an output not at 0 and muted
+[Path]
+PathExists=/run/initramfs/report/sinks/loud

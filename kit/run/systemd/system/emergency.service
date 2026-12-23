@@ -1,6 +1,9 @@
 [Unit]
 Description=Aurora kit: end a start that failed early
 DefaultDependencies=no
+# Aurora's initramfs has this for the same moment. It would restart 30 seconds
+# later, whether the report is written or not.
+Before=steamos-aurora-restart.service
 FailureAction=reboot-force
 [Service]
 Type=oneshot

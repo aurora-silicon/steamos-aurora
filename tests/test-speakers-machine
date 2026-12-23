@@ -91,6 +91,30 @@ exit 1
 SH
 }
 
+# What aurora-audio does to the speakers' output each time there is one, without
+# asking first: 50 % and not muted. UNITS may have its own script beside it.
+speaker_default() {
+  local script=/usr/share/wireplumber/scripts/node/aurora-speaker-default.lua
+  mkdir -p "${script%/*}"
+  if [[ -e /units/share/${script#/usr/share/} ]]; then cp "/units/share/${script#/usr/share/}" "$script"
+  else cat > "$script" <<'LUA'
+SimpleEventHook {
+  name = "node/aurora-speaker-default",
+  after = "node/restore-stream",
+  interests = { EventInterest { Constraint { "event.type", "=", "node-added" }, Constraint { "node.name", "matches", "sgv2.voicing.*" } } },
+  execute = function (event)
+    event:get_subject ():set_param ("Props", Pod.Object { "Spa:Pod:Object:Param:Props", "Props",
+      mute = false, channelVolumes = Pod.Array { "Spa:Float", 0.125, 0.125 } })
+  end
+}:register ()
+LUA
+  fi
+  unit /usr/share/wireplumber/wireplumber.conf.d/99-test.conf <<'CONF'
+wireplumber.components = [ { name = node/aurora-speaker-default.lua, type = script/lua, provides = hooks.aurora.speaker-default } ]
+wireplumber.profiles = { main = { hooks.aurora.speaker-default = required } }
+CONF
+}
+
 # As speakerguardd's graph: an output for programs, a node that keeps it going,
 # and the amplifiers' own.
 graph_conf() {
@@ -200,10 +224,9 @@ UNIT
 in_place() { # UNITS
   local name path system=/usr/lib/systemd/system user=/usr/lib/systemd/user
   if [[ $1 != - ]]; then
-    mkdir -p /units; mount -t hostfs none /units -o "hostfs=$1/.."
-    cp /units/system/{speakerguardd-v2*,aurora-speaker-upgrade}.service "$system/"
-    cp /units/user/speakerguardd-v2*.service "$user/"
-    umount /units
+    mkdir -p /units; mount -t hostfs none /units -o "hostfs=$1/../../.."
+    cp /units/lib/systemd/system/{speakerguardd-v2*,aurora-speaker-upgrade}.service "$system/"
+    cp /units/lib/systemd/user/speakerguardd-v2*.service "$user/"
     # Not a Mac, and the stand-ins are scripts.
     sed -i -E '/^ConditionPathExists=.proc.device-tree/d; /^(DevicePolicy|DeviceAllow|ProtectSystem|ProtectHome|CapabilityBoundingSet|NoNewPrivileges)=/d' "$system"/speakerguardd-v2*.service "$system/aurora-speaker-upgrade.service"
   else
@@ -222,6 +245,8 @@ in_place() { # UNITS
   for path in usr/lib/systemd/user/wireplumber.service.d usr/share/steamos-aurora/wireplumber usr/share/wireplumber; do
     mkdir -p "/$path"; cp -r "/mnt/layer/files/$path/." "/$path/"
   done
+  speaker_default
+  [[ $1 == - ]] || umount /units
 }
 
 service() { # NAME WANTED_BY [LINES]
@@ -237,11 +262,27 @@ if [[ $1 == init ]]; then
   cp -r "$report/kit/." "$kit/"
   echo 'A checks' > /run/kit-task
   echo 1 > "$kit/step"; echo "$case" > "$kit/case"
-  echo "kit.audio=1$([[ $case == step-1 ]] || echo ' kit.speakers=selfcheck')" > "$kit/arguments"
+  arguments=kit.audio=1
+  [[ $case == @(step-1|raised-later|mixer-changed) ]] || arguments+=' kit.speakers=selfcheck'
+  [[ $case != @(zeros|no-zeros|raised|watch-ended|watch-hangs|stopped-step-3|killed-step-3|killed-twice) ]] || arguments+=' kit.zeros=1'
+  echo "$arguments" > "$kit/arguments"
   bash "$kit/fill-run" /run A 1
   programs; card_profile; in_place "$4"
   graph_conf | unit /usr/share/test/graph.conf
   systemd-sysusers > /dev/null 2>&1; useradd -m -u 1000 -G audio steamos; systemd-machine-id-setup > /dev/null 2>&1
+
+  # What alsactl would set the card's own volume to.
+  mkdir -p /var/lib/alsa
+  cat > /var/lib/alsa/asound.state <<'END'
+state.AppleJ700 {
+	control.1 {
+		iface MIXER
+		name 'Master Volume'
+		value.0 55
+		value.1 55
+	}
+}
+END
 
   this="/bin/bash $kit/checks"
   cp /mnt/tests/test-speakers-machine "$kit/checks"
@@ -253,6 +294,12 @@ ExecStart=$this card"
 ExecStart=$this meddle"
   # In the place of the kit's checks, and of sddm with gamescope and Steam.
   printf '[Service]\nExecStart=\nExecStart=%s end\n' "$this" | unit /run/systemd/system/kit-checks.service.d/90-test.conf
+  printf '[Service]\nExecStart=\nExecStart=/usr/bin/touch /run/loud\n' | unit /run/systemd/system/kit-loud.service.d/90-test.conf
+  # Files outside belong to whoever runs this, also those that the user made.
+  printf '[Service]\nUMask=0000\n' | unit /run/systemd/user/kit-sinks.service.d/90-test.conf
+  # Who plays something, zeros included.
+  mv /usr/bin/pw-cat /usr/lib/pw-cat
+  printf '#!/bin/bash\necho played >> /tmp/played\nexec /usr/lib/pw-cat "$@"\n' > /usr/bin/pw-cat; chmod +x /usr/bin/pw-cat
   service sddm graphical.target "After=systemd-user-sessions.service systemd-logind.service
 [Service]
 User=steamos
@@ -297,6 +344,15 @@ fi
 
 after() { until grep -qs -- "$1" "$results"; do sleep 0.1; done; }
 as_user() { runuser -u steamos -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
+# Any program can that takes the lock away first. For a moment only.
+raise() {
+  local id
+  id=$(as_user pw-dump | jq -r 'first(.[] | select(.info.props."media.class"? == "Audio/Sink") | .id)')
+  props() { timeout 5 runuser -u steamos -- env XDG_RUNTIME_DIR=/run/user/1000 pw-cli s "$id" Props "$1"; }
+  props '{ params = [ "channelmix.lock-volumes" false ] }'
+  props '{ mute = false channelVolumes = [ 0.001 0.001 ] }'
+  props '{ mute = true channelVolumes = [ 0.0 0.0 ] }'
+}
 kill_it() { systemctl kill --kill-whom=main --signal=KILL kit-sound.service; }
 case $1 in
   # This test's own record of what was opened, from before the card is there.
@@ -306,7 +362,7 @@ case $1 in
     if [[ $case == watch-missing ]]; then : > /run/opened
     else inotifywait -m -e open --format %f /dev/snd > /run/opened 2> /run/watching & until grep -qs established /run/watching; do sleep 0.1; done; fi
     # The virtual card with a profile has no third PCM.
-    if [[ $case == @(sense|sense-*|open-step-3) ]]; then modprobe snd-dummy id=AppleJ700 pcm_devs=3; else modprobe snd-aloop id=AppleJ700; fi
+    if [[ $case == @(step-1|sense|sense-*|open-step-3|mixer-*) ]]; then modprobe snd-dummy id=AppleJ700 pcm_devs=3; else modprobe snd-aloop id=AppleJ700; fi
     udevadm settle
     case $case in
       open-before) sleep infinity 5<> /dev/snd/pcmC0D1p & ;;
@@ -330,6 +386,9 @@ case $1 in
       helper-runs) after 'PipeWire lists.*closed'; as_user /usr/lib/speakerguardd-v2/speakerguardd-session ;;
       graph-stays) after 'speakerguardd killed'; while :; do mkdir -p $graph/pipewire; cp /usr/share/test/graph.conf $graph/pipewire/90-sgv2.conf; sleep 0.1; done ;;
       watch-ends) after '^ok speakerguardd runs'; pkill -KILL -P "$(systemctl show -P MainPID kit-sound.service)" inotifywait ;;
+      raised) after 'zeros into'; raise ;;
+      watch-ended) after 'zeros into'; pkill -KILL -f 'kit/sinks$' ;;
+      watch-hangs) after 'zeros into'; pkill -STOP -u steamos -x jq ;;
       stopped-step-3) after 'zeros into'; systemctl stop kit-sound.service ;;
       killed-step-2 | started-meanwhile) after '^ok speakerguardd runs'; kill_it ;;
       killed-upgrade) until pgrep -f speakerguardd-selfcheck > /dev/null; do sleep 0.1; done; kill_it ;;
@@ -356,22 +415,47 @@ case $1 in
       echo "pcm $(cat /proc/asound/AppleJ700/pcm*p/sub*/status | sort -u | head -n 1)"
       echo "pipewire $(pgrep -x 'pipewire.*|wireplumber' > /dev/null && echo runs || echo none)"
       echo "speakerguardd $(pgrep -f 'speakerguardd-v2/' > /dev/null && echo runs || echo none)"
+      echo "played $(cat /tmp/played 2> /dev/null || echo none)"
+      echo "test $([[ -e /run/loud ]] && echo ended || echo 'goes on')"
+      # The driver of the card with a volume starts it at 0.
+      echo "mixer $(amixer -c 0 cget name='Master Volume' 2> /dev/null | sed -n 's/.*: values=//p')"
     }
     sleep 2
+    # Game Mode, if it is about to start.
+    starts() { [[ ! -e /tmp/session ]] && { systemctl -q is-active sddm.service || [[ $(systemctl show -P Job sddm.service) == [1-9]* ]]; }; }
+    for _ in $(seq 300); do starts || break; sleep 0.2; done
     facts > "$report/facts"
     if [[ -e /tmp/session ]]; then
       # Game Mode's own PipeWire, and nothing of the check again with sddm.
-      as_user systemctl --user start pipewire.service wireplumber.service
+      # (With the last, there is an output also where nothing else makes one.)
+      as_user systemctl --user start pipewire.service wireplumber.service pipewire-pulse.service
       for _ in $(seq 60); do as_user pw-cli info 0 > /dev/null 2>&1 && break; sleep 1; done
       sleep 5
       failures=() out=/tmp
+      started() { as_user systemctl --user show -P "$2TimestampMonotonic" "$1"; }
+      echo "watched-first $(( $(started kit-sinks.service ActiveEnter) < $(started wireplumber.service ExecMainStart) ))" >> "$report/facts"
+      echo "outputs $(as_user pw-dump | jq -r '.[] | select(.info.props."media.class"? == "Audio/Sink") | .id' \
+        | while read -r id; do as_user wpctl get-volume "$id" < /dev/null; done | sort -u | paste -sd,)" >> "$report/facts"
+      case $case in
+        raised-later) raise > /dev/null 2>&1; sleep 5 ;;
+        mixer-changed) amixer -q -c 0 sset Master 50% ;;
+      esac
       silent > /dev/null
+      if [[ $case == raised-later ]]; then
+        # Whoever wants to play now does not get another one, and cannot start one.
+        user() { timeout 5 runuser -u steamos -- env XDG_RUNTIME_DIR=/run/user/1000 "$@" > /dev/null 2>&1; }
+        for _ in 1 2 3; do user pw-cli info 0; done
+        user systemctl --user start pipewire.service wireplumber.service
+        sleep 2
+        echo "later $(pgrep -x 'pipewire|wireplumber' > /dev/null && echo runs || echo none), test $([[ -e /run/loud ]] && echo ended || echo 'goes on')" >> "$report/facts"
+      fi
       systemctl restart sddm.service
       sleep 1
       echo "silent ${failures[*]:-yes}" >> "$report/facts"
     fi
     echo "checked $(journalctl -b -u kit-sound.service -o cat | grep -c '^kit: ok neither') time" >> "$report/facts"
     cp /run/opened "$report/opened"
+    cp /tmp/results.txt "$report/later.txt" 2> /dev/null
     journalctl -b --no-pager > "$report/journal"
     : > "$report/done"
     systemctl --force --force poweroff ;;

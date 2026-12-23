@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Sourced by sound, with kit.speakers=selfcheck: steps 2 and 3 of
 # docs/speaker-test.md. speakerguardd alone, then with PipeWire. There is nothing
-# here for step 4, in which the amplifiers are connected.
+# here for step 4, in which the amplifiers are connected. Nothing here plays
+# anything, except zeros with kit.zeros=1.
 guard=steamos-aurora-speakers-off.service
 opens=$out/sound-opened.txt    # the sound devices that were opened, in this order
 marks=0 seen=0 step=2 refused=
@@ -126,8 +127,20 @@ leads_nowhere() { # WHAT
   none_runs -f speakerguardd-session || quit "$1: what connects the amplifiers runs"
 }
 
+# Only with kit.zeros=1: zeros into the speakers' output, which leads nowhere.
+zeros() {
+  local player
+  head -c 1920000 /dev/zero | as_user timeout 60 pw-cat --playback --raw --target "$name" - &
+  player=$!
+  within 10 zeros_arrive || quit "zeros do not get to $name"
+  leads_nowhere "zeros into $name"
+  look "zeros into $name"
+  wait "$player" || quit "zeros into $name: pw-cat failed"
+  look "after the zeros"
+}
+
 step_3() {
-  local unit name player
+  local unit name
   step=3
   systemctl start user@1000.service
   # Asked of the user's own systemd, for which files in the home folder count too.
@@ -139,18 +152,11 @@ step_3() {
   as_user systemctl --user daemon-reload
   as_user systemctl --user start pipewire.service wireplumber.service || quit "PipeWire does not start"
   within 60 output || quit "PipeWire does not list the speakers' output"
-  # The volumes in it are only for the reader.
   { as_user wpctl status; as_user pw-link -l; as_user pw-dump; } > "$out/speakers.txt" 2>&1
   leads_nowhere "PipeWire lists $name"
   look "PipeWire lists $name"
 
-  head -c 1920000 /dev/zero | as_user timeout 60 pw-cat --playback --raw --target "$name" - &
-  player=$!
-  within 10 zeros_arrive || quit "zeros do not get to $name"
-  leads_nowhere "zeros into $name"
-  look "zeros into $name"
-  wait "$player" || quit "zeros into $name: pw-cat failed"
-  look "after the zeros"
+  if [[ $(argument zeros) == 1 ]]; then zeros; else note "nothing was played into $name (kit.zeros=1)"; fi
 
   systemctl stop "$speakerguardd"
   within 60 no_output || quit "speakerguardd stopped: PipeWire still has its outputs"

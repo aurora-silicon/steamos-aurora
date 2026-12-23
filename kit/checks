@@ -23,7 +23,10 @@ for gate in "${gates[@]}"; do
   while read -r line; do [[ -z $line ]] || stop "$line"; done <<< "$lines"
 done
 if (( ${#failures[@]} > before )); then finish_step; exit; fi
-[[ $(argument audio) != 1 || $(argument speakers) == selfcheck ]] || skip "the speakers' protection (kit.speakers=selfcheck)"
+if [[ $(argument audio) == 1 ]]; then
+  if [[ $(argument speakers) != selfcheck ]]; then skip "the speakers' protection (kit.speakers=selfcheck)"
+  elif [[ $(argument zeros) != 1 ]]; then skip "a stream into the speakers' output (kit.zeros=1)"; fi
+fi
 # Without a screen Game Mode did not start (kit/screen), and nothing here looks
 # for it, for the session it would have, or for a person who sees something.
 no_screen=
@@ -96,12 +99,13 @@ session() {
   as_user systemctl --user --no-pager status > user-units.txt 2>&1
   as_user systemctl --user --failed --no-legend > user-failed.txt 2>&1
   # (As root, who can read it wherever the journal is kept.)
-  journalctl -b _UID=1000 --no-pager > user-journal.txt 2>&1
+  bash "$kit/own-journal" _UID=1000 > user-journal.txt 2>&1 || fail "the session's journal could not be read (user-journal.txt)"
   grep -q gamescope user-journal.txt || fail "the session's journal has nothing of gamescope's (user-journal.txt)"
   if as_user systemctl --user is-active --quiet gamescope-session.service; then pass "Game Mode runs"; else fail "Game Mode's gamescope-session is not running"; fi
   pgrep -x steam > /dev/null && pass "Steam runs" || fail "Steam is not running"
   while read -r line; do fail "gamescope: ${line#*drm: }"; done < <(grep -F 'The driver refused' user-journal.txt)
-  crashes=$(coredumpctl --no-pager --no-legend list 2>&1) || [[ $crashes == *'No coredumps found'* ]] || fail "crashes could not be listed (coredumps.txt)"
+  # Of this start: kit/start writes this file right before it.
+  crashes=$(coredumpctl --no-pager --no-legend --since "@$(stat -c %Y /run/kit-task)" list 2>&1) || [[ $crashes == *'No coredumps found'* ]] || fail "crashes could not be listed (coredumps.txt)"
   echo "$crashes" > coredumps.txt
   if grep -qE 'gamescope|steam|Xwayland|FEX' coredumps.txt; then fail "a program of Game Mode crashed (coredumps.txt)"; fi
   # What is on the screen, for the report.
@@ -172,21 +176,18 @@ failed_units() {
 # drives (99-steamos-aurora-automount.rules) must not start for its partitions:
 # it would mount those that are ext4.
 usb_disk() {
-  local node names since journal mounts before=${#failures[@]}
+  local node names journal mounts before=${#failures[@]}
   case $(< "$kit/disk") in
     ram*) return ;;
     usb*) ;;
     *) fail "what the test disk is could not be read"; return ;;
   esac
   names=$(jq -r '.partitiontable.partitions[].node | sub("^/dev/"; "")' disk.json)
-  # The kit's starts share one kernel, and so one boot to the journal. kit/start
-  # writes this file right before each of them.
-  since=@$(stat -c %Y /run/kit-task)
-  journal=$(journalctl -b --since "$since" -o short-precise --no-pager) && [[ -n $journal ]] || fail "the journal could not be read"
+  journal=$(bash "$kit/own-journal" -o short-precise) && [[ -n $journal ]] || fail "the journal could not be read"
   mounts=$(findmnt -rvno SOURCE,TARGET) && [[ -n $mounts ]] || fail "what is mounted could not be read"
   { lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTLABEL,MOUNTPOINTS "$(jq -r .partitiontable.device disk.json)"
     printf '%s\n' "$mounts" "$journal" | grep -E 'block-device-event|steamos-automount|udisks|/run/media/'; } > usb-disk.txt 2>&1
-  [[ $since == @[0-9]* && -n $names ]] || fail "the test disk's partitions could not be checked"
+  [[ -n $names ]] || fail "the test disk's partitions could not be checked"
   for node in $names; do
     udevadm info -q property "/dev/$node" | grep -qx UDISKS_SYSTEM=1 || fail "udev does not know $node as the system's"
     ! grep -qE "block-device-event\.sh add $node\.?\$" usb-disk.txt || fail "Steam's rule for USB drives started for $node (usb-disk.txt)"
@@ -296,4 +297,6 @@ case $task in
   *) stop "no task $task" ;;
 esac
 usb_disk
+# Up to here, in every start: also those that look for nothing else of sound.
+quiet
 finish_step

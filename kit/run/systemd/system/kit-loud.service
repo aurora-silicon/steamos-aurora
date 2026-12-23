@@ -1,0 +1,13 @@
+[Unit]
+Description=Aurora kit: end a start in which an output may have been loud
+DefaultDependencies=no
+# (emergency.service says why.)
+Before=steamos-aurora-restart.service
+FailureAction=reboot-force
+[Service]
+Type=oneshot
+# Once. The file it starts for stays.
+RemainAfterExit=yes
+TimeoutStartSec=2min
+ExecStart=-/usr/bin/bash /run/initramfs/kit/ended-early "an output was not at 0 and muted, or nobody could see it"
+ExecStart=/usr/bin/systemctl --no-block reboot

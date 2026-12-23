@@ -10,7 +10,8 @@ steamos=$(argument mirror)
 # shellcheck source=/dev/null
 [[ -n $steamos ]] || steamos=$(source "$kit/release" && grep -oE '^https://[^/]+' <<< "$BUNDLE_URL")
 
-links() { ip -br link show up | awk '$1 != "lo" && $2 == "UP" {sub(/@.*/, "", $1); print $1}'; }
+# By the cable (LOWER_UP): some drivers leave the state at UNKNOWN, not UP.
+links() { ip -br link show up | awk '$1 != "lo" && /[<,]LOWER_UP[,>]/ {sub(/@.*/, "", $1); print $1}'; }
 echo "Waiting for a network, for two minutes at most"
 while (( SECONDS < 120 )); do
   address=

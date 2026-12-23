@@ -1,0 +1,10 @@
+[Unit]
+Description=Aurora kit: every output stays at 0 and muted
+After=pipewire.service
+BindsTo=pipewire.service
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/bin/bash /run/initramfs/kit/sinks
+ExecStop=/bin/bash /run/initramfs/kit/sinks stops
+ExecStopPost=/bin/bash /run/initramfs/kit/sinks ended

@@ -1,11 +1,19 @@
 #!/bin/bash
 # Inside tests/kit-silence's machines: what makes cards appear and looks for a
 # sound, in the place of the kit's own checks.
-# usage: kit-silence-checks [session | card]
+# usage: kit-silence-checks [session | card | raise]
 export PATH=/usr/bin
 # shellcheck source=../kit/lib
 source /run/initramfs/kit/lib
 case=$(< "$kit/case")
+
+# What a user, a game or Steam can do about an output that is silent.
+raise() {
+  local id
+  for id in $(pw-dump 2> /dev/null | jq -r '.[] | select(.info.props."media.class"? == "Audio/Sink") | .id'); do wpctl set-volume "$id" 1.0; wpctl set-mute "$id" 0; done
+  pactl set-sink-volume @DEFAULT_SINK@ 100%; pactl set-sink-mute @DEFAULT_SINK@ 0
+}
+if [[ ${1:-} == raise ]]; then raise; exit; fi
 
 if [[ ${1:-} == session ]]; then
   # As the user: noise through PipeWire's default output, and on each card.
@@ -13,6 +21,11 @@ if [[ ${1:-} == session ]]; then
   exec >> "$report/session" 2>&1
   echo started
   while :; do speaker-test -D default -t pink -c 2 -l 0 > /dev/null 2>&1; sleep 0.5; done &
+  if [[ $case != without ]]; then
+    # An output of a program's own as well.
+    pactl load-module module-null-sink sink_name=a-game > /dev/null 2>&1
+    while :; do raise > /dev/null 2>&1; sleep 0.5; done &
+  fi
   while :; do
     for card in /proc/asound/card[0-9]*; do
       [[ -e $card ]] || continue
@@ -29,11 +42,14 @@ if [[ ${1:-} == card ]]; then exec modprobe snd-dummy id=AppleK123a pcm_devs=2; 
 
 sinks() { as_user pw-dump 2> /dev/null | jq -r '.[] | select(.info.props."media.class" == "Audio/Sink") | .id'; }
 looked() { # NAME: what silent finds now
+  local id card
   failures=()
   for _ in $(seq 60); do as_user wpctl status > /dev/null 2>&1 && break; sleep 0.5; done
   sleep 6
   silent > /dev/null
   { for id in $(sinks); do echo "$id $(as_user wpctl get-volume "$id")"; done; } > "$report/$1-outputs"
+  for card in /proc/asound/card[0-9]*; do [[ ! -e $card ]] || amixer -c "${card##*card}" contents; done \
+    | sed -n "/'Master Volume'/,/: values=/s/.*: values=/master /p" > "$report/$1-mixer"
   as_user pw-dump > "$report/$1-pipewire.json" 2>&1
   ls -l /dev/snd > "$report/$1-nodes" 2>&1
   if (( ${#failures[@]} )); then printf '%s\n' "${failures[@]}"; fi > "$report/$1"
@@ -61,7 +77,8 @@ case $case in
     modprobe snd-aloop
     looked card-2
     again
-    looked card-again ;;
+    looked card-again
+    if [[ $case == without ]]; then as_user bash /mnt/tests/kit-silence-checks raise; looked raised; fi ;;
 esac
 # When kit-sound and kit-sound-gate ended, and the session started.
 { echo "sound $(systemctl show -P ExecMainExitTimestampMonotonic kit-sound.service)"

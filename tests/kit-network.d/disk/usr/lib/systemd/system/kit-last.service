@@ -1,0 +1,5 @@
+[Unit]
+Description=A program that systemd ends only after it stopped all units
+DefaultDependencies=no
+[Service]
+ExecStart=/usr/lib/kit-network/last

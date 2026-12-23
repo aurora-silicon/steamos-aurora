@@ -1,10 +1,12 @@
 #!/bin/bash
 # In the place of kit/boot-disk: the system each step expects, made of the kit's
 # own. The first boot has the installer's network and units, a slot has
-# NetworkManager. After the last step the disk starts slot A.
+# NetworkManager. After the last step the disk starts slot A. With the slots on
+# the test disk (install), only the first boot is made so.
 export PATH=/usr/bin
 set -uo pipefail
 step=$(< /kit/step)
+if (( step > 1 )) && grep -q 'test\.case=systems-on-disk' /kit/arguments; then exec /kit/boot-disk.real "$@"; fi
 systems=(- firstboot A A B A A A B A)
 case $1 in
   unpack)
@@ -31,6 +33,7 @@ case $1 in
     mount --bind / /new/run/initramfs
     mount --make-rshared /new
     unit=default.target
-    if (( step == 2 )) && grep -q 'test\.case=emergency' /kit/arguments; then unit=emergency.target; fi
+    # As in a slot's initramfs, where systemd ends otherwise than in SteamOS.
+    if (( step == 2 )) && grep -q 'test\.case=emergency' /kit/arguments; then unit=emergency.target; touch /new/etc/initrd-release; fi
     exec switch_root /new /usr/lib/systemd/systemd --unit=$unit ;;
 esac

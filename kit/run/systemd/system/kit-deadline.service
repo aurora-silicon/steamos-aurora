@@ -1,6 +1,8 @@
 [Unit]
 Description=Aurora kit: end a start that takes too long
 DefaultDependencies=no
+# (emergency.service says why.)
+Before=steamos-aurora-restart.service
 FailureAction=reboot-force
 [Service]
 Type=oneshot

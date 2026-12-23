@@ -1,0 +1,5 @@
+[Unit]
+Description=A program that does not end when it is asked to
+[Service]
+ExecStart=/usr/bin/bash -c 'cd /home/steamos; trap "" TERM; while :; do sleep 1; done'
+TimeoutStopSec=8

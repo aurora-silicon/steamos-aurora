@@ -12,8 +12,9 @@
 #   safeguards  for each safeguard of the check: a kit without it, with which
 #               one of the cases must fail
 #   UNITS       speakerguardd's own system units, usr/lib/systemd/system of its
-#               unpacked packages with ../user beside it. Without them the
-#               stand-ins have units with only what matters here.
+#               unpacked packages with ../user beside it, and aurora-audio's
+#               usr/share/wireplumber. Without them the stand-ins have units, and
+#               a script for the speakers' volume, with only what matters here.
 #   ONLY="NAME..." runs only these, PART=I/N the Ith of N parts; JOBS (8)
 #   machines run at a time
 #
@@ -39,6 +40,7 @@ cases=(
   "no-screen -"         # and so no Game Mode after it
   "sense -"             # the speakers report voltage and current
   "step-1 -"            # without kit.speakers=selfcheck
+  "zeros -"             # with kit.zeros=1
   "later -"             # an installation that has its speakers already
   "refused -"
   "refused-before -"
@@ -74,6 +76,12 @@ cases=(
   "no-output does not list the speakers' output"
   "output-stays still has its outputs"
   "no-zeros zeros do not get to"
+  # An output that is not at 0 and muted, and a watch that cannot see it
+  "raised an output was not at 0 and muted: sgv2.voicing.j700"
+  "raised-later -"      # in Game Mode, after the check
+  "watch-ended nobody could see .*: the watch broke off"
+  "watch-hangs nobody could see .*: the watch did not answer"
+  "mixer-changed -"     # in Game Mode too: the card's own volume
   # Ended from outside
   "stopped-step-3 the check of the speakers was ended: signal"
   "killed-step-2 the check of the speakers was ended: signal"
@@ -117,6 +125,23 @@ safeguards=(
   "ready-in-time never-ready speakers s/!=.@(success|exec-condition)/==\x20nothing/ => $passes"
   "refusal-has-a-reason refused-silently speakers /there.is.no.reason/d => \"FAIL PipeWire does not list the speakers' output"
   "network-needed no-network speakers /could.not.run/d => $passes"
+  # What keeps the outputs at 0 and muted. The stand-in for aurora-audio's script raises them.
+  "outputs-locked ok silent.conf /lock-volumes/d => it must pass: FAIL an output was not at 0 and muted: sgv2.voicing.j700"
+  "outputs-muted ok silent.conf s/mute.=.true/mute\x20=\x20false/ => it must pass: FAIL an output was not at 0 and muted: sgv2.* \[0.000000.*\] not muted"
+  "outputs-at-0 ok silent.conf s/channelVolumes.=.*/channelVolumes\x20=\x20[\x201.0\x20]/ => it must pass: FAIL an output was not at 0 and muted: sgv2.* \[1.000000.*\] muted"
+  "outputs-locked-unnoticed step-1 silent.conf /lock-volumes/d;/mute.=/d;/channelVolumes.=/d sinks s/LOUD\"/sink\"/ => not so: outputs Volume: 0.00 .*\(outputs Volume: 1.00"
+  "silent-conf-used ok run/systemd/user/pipewire.service.d/60-aurora-kit.conf s/.-P.*// => it must pass: FAIL an output was not at 0 and muted: sgv2"
+  "outputs-watched raised sinks s/LOUD\"/sink\"/ => $passes"
+  "watch-ends-it raised-later sinks s/;.pkill.*/;\x20}/ => not so: later none, test ended \(later runs, test ended"
+  "wireplumber-waits step-1 run/systemd/user/wireplumber.service.d/60-aurora-kit.conf /^After/d => not so: watched-first 1 \(watched-first 0"
+  "watch-asked-at-its-end watch-hangs run/systemd/user/kit-sinks.service /^ExecStop=/d => $passes"
+  "watch-end-seen watch-ended run/systemd/user/kit-sinks.service /^ExecStopPost/d => $passes"
+  "pipewire-stays-away raised-later run/systemd/user/pipewire.service.d/60-aurora-kit.conf /^ExecCondition/d => not so: later none, test ended \(later runs, test ended"
+  "loud-ends-the-test raised-later run/systemd/system/paths.target.wants/kit-loud.path rm => not so: later none, test ended \(later none, test goes on"
+  "zeros-asked-for ok speakers s/^..if.*argument.zeros.*then.zeros/\x20\x20if\x20true;\x20then\x20zeros/ => not so: played none \(played played"
+  "mixer-left-alone step-1 run/udev/rules.d/90-alsa-restore.rules rm sound-gate s/kit-silent,90-alsa-restore/kit-silent,72-aurora-kit-silent/ => not so: mixer 0,0 \(mixer -?[1-9]"
+  "mixer-left-alone-by-the-service step-1 run/systemd/system/alsa-restore.service rm => not so: mixer 0,0 \(mixer -?[1-9]"
+  "mixer-watched mixer-changed lib /something.changed.a.sound/s/stop/note/ => not so: silent something changed .*\(silent yes"
   "afterwards ok audio/systemd/system/kit-sound.service /^ExecStopPost/d => masked inactive \(speakerguardd-v2.service loaded"
   "afterwards-pipewire-first killed-twice sound /First.what.could.play/,/stop.user@1000/d => not so: pipewire.service masked"
   "afterwards-pipewire-before-speakerguardd killed-step-3 sound /timeout.150/d => not so: ended-first user@1000"
@@ -130,12 +155,17 @@ safeguards=(
 )
 
 run() { # NAME CASE: one machine, with the kit in WORK/NAME/kit
-  local name=${1:?} case=$2 out=$work/$1
+  local name=${1:?} case=$2 out=$work/$1 machine_id status=0
   # The words after -- are bash's; the kernel takes them apart at spaces and quotes.
   TMPDIR=$memory timeout -k 5 900 "$machine/linux" mem=512M umid="test-speakers-$$-$name" uml_dir="$memory/" \
     ubd0="$memory/$name.disk,$machine/root.img" root=/dev/ubda rw quiet con=null con0=null,fd:1 con1=null,fd:1 \
     init=/usr/bin/bash -- -c "\"mount -t hostfs none /mnt -o hostfs=$root && exec bash /mnt/tests/test-speakers-machine init $case $out ${units:--}\"" \
-    > "$out/console.log" 2>&1 < /dev/null || (( $? != 124 && $? != 137 )) || : > "$out/out-of-time"
+    > "$out/console.log" 2>&1 < /dev/null &
+  machine_id=$!
+  # Whoever ends this test early ends the machine with it.
+  trap 'kill "$machine_id"; wait "$machine_id"; exit 1' TERM
+  wait "$machine_id" || status=$?
+  (( status != 124 && status != 137 )) || : > "$out/out-of-time"
   rm -rf -- "${memory:?}/${name:?}.disk" "${out:?}/kit"
 }
 
@@ -156,6 +186,10 @@ wrong() { # CASE DIR
     fact 'drop-in none'
     [[ $case == @(graph-stays|unmasked-speakerguardd) ]] || fact 'graph none'
   fi
+  # Nothing was played unless that was asked for, and only an output that is not
+  # at 0 and muted ends the test here.
+  [[ $case == @(zeros|raised|watch-ended|watch-hangs|*-step-3|killed-twice) ]] || fact 'played none'
+  if [[ $case == @(raised|watch-ended|watch-hangs) ]]; then fact 'test ended'; else fact 'test goes on'; fi
   # What could play has ended before speakerguardd does.
   [[ $case != @(stopped|killed)-step-3 ]] || fact 'ended-first user@1000.*'
   # Nobody but the self-check of a Mac with those reports opened a PCM.
@@ -170,13 +204,21 @@ wrong() { # CASE DIR
   if [[ $expected == - ]]; then
     [[ -z $first ]] || echo "it must pass: $first"
     fact 'check success'; fact 'checked 1 time'
-    if [[ $case == no-screen ]]; then fact 'session none'; fact 'pipewire none'; else fact 'session started'; fact 'silent yes'; fi
+    case $case in
+      no-screen) fact 'session none'; fact 'pipewire none' ;;
+      raised-later) fact 'silent an output was not at 0 and muted: .*'; fact 'later none, test ended' ;;
+      mixer-changed) fact "silent something changed a sound card's volumes: .*Master.*" ;;
+      *) fact 'session started'; fact 'silent yes' ;;
+    esac
+    [[ $case == no-screen ]] || { fact 'watched-first 1'; fact 'outputs Volume: 0.00 \[MUTED\]'; }
+    [[ $case != @(step-1|sense) ]] || fact 'mixer 0,0'
     fact 'pipewire.service (static|disabled|enabled|linked|indirect)'
     [[ -e $dir/1-checks/sound-card-failures.txt && ! -s $dir/1-checks/sound-card-failures.txt ]] || echo "no empty list of failures"
     case $case in
-      step-1 | refused*) ! grep -qE '^ok (speakerguardd runs|zeros)' "$results" || echo "it went on" ;;
+      step-1 | raised-later | mixer-changed | refused*) ! grep -qE '^ok (speakerguardd runs|zeros)' "$results" || echo "it went on" ;;
       *) grep -q 'speakerguardd stopped, with PipeWire.*closed' "$results" || echo "it did not get to its end" ;;
     esac
+    [[ $case != zeros ]] || { fact 'played played'; grep -q '^ok after the zeros' "$results" || echo "there were no zeros"; }
     [[ $case != refused ]] || grep -q "no tuning for this Mac" "$results" || echo "the reason is not in the report"
     # Its record and this test's are the same.
     if [[ $case == sense ]]; then
@@ -225,7 +267,7 @@ for number in "${!list[@]}"; do
     if [[ ${change[i + 1]} == rm ]]; then unlink "$file"; continue; fi
     sum=$(sha256sum < "$file")
     sed -i "${change[i + 1]}" "$file"
-    if [[ $(sha256sum < "$file") == "$sum" ]] || { [[ $file != *.service ]] && ! bash -n "$file"; }; then
+    if [[ $(sha256sum < "$file") == "$sum" ]] || { [[ $(head -n 1 "$file") == *bash* ]] && ! bash -n "$file"; }; then
       echo "$name: ${change[i + 1]} is not a way to take it out of ${change[i]}" >&2
       exit 1
     fi
