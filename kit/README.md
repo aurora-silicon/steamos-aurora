@@ -11,7 +11,7 @@ The kit never starts the internal SSD, and never reads or writes data on it.
 - [load](load) changes the Mac's device tree before it sends it ([ssd_out.py](ssd_out.py)). As it is in the kit, nearly every one tells aura to prepare the Secure Enclave for Linux, and for that aura starts the SSD and reads from it. `load` takes that out (`aurora,sep-handoff-version`) and switches the SSD off for Linux. It looks at the changed tree again before it sends it, and in the Mac's memory before aura gets it. No option turns that off.
 - On a Mac with an M4 or newer, aura switches on the power of PCIe, and with it that of the SSD's part. No loader can turn that off. That does not start the SSD. The aura before the kit's must have switched the SSD's controller off, and `load` asks the power manager: with a running one, the kit's aura may fail. A controller that is off doesn't answer when aura reads which memory it may use (its SART registers). aura 1.0.0b23.1 fails then too, and the Mac restarts, so `load` keeps those registers out of its sight.
 - Linux switches off the power of what nothing uses. `load` marks the domains that the SSD's nodes used (`apple,always-on`), so that they stay as with the SSD in use: PCIe shares parts with them.
-- The kernel refuses the drivers of internal storage for as long as it runs: `module_blacklist=nvme_apple,mmc_block,spi_nor` and `initcall_blacklist=nvme_init` ([cmdline](cmdline)). `spi_nor` is the chip that holds the Mac's boot settings. None of these drivers is in the kit's initramfs either.
+- The kernel refuses the drivers of internal storage for as long as it runs: `module_blacklist=nvme_apple,mmc_block,spi_nor,phram` and `initcall_blacklist=nvme_init` ([cmdline](cmdline)). `spi_nor` is the chip that holds the Mac's boot settings. `phram` is no storage: it shows aura's logs, which are in memory, as devices of that chip's kind (`mtd`), and the kit tolerates none of these. None of these drivers is in the kit's initramfs either.
 - [storage-guard](storage-guard) is the first thing the kit runs, before any driver loads. It stops unless those arguments are in force, none of the drivers is in the kernel, and every disk is a RAM disk, a loop device or on USB. It runs again before each start, and in the installed SteamOS.
 - A udev rule restarts the Mac at once if such a disk appears all the same.
 - The test disk is never searched for: it is the RAM disk the kit made, or the one USB drive whose serial number you give. A USB drive that holds anything is refused.
@@ -156,7 +156,7 @@ Before the first boot there is no network, and a stop is only on the screen. So 
 
 | Seconds | Why the kit stopped |
 | --- | --- |
-| less than 60 | no stop: the kernel did not get to the kit, broke (it restarts after 10 seconds), or hung (the watchdog's 30) |
+| less than 60 | no stop: the kernel did not get to the kit, broke (it restarts after 10 seconds), or hung (the watchdog's 30). Or the first boot started, and the udev rule saw a device that could be internal storage: that restarts at once, a few seconds after `load` on a fast Mac |
 | 60 | the kernel arguments could not be read |
 | 80 | a kit with `--audio` |
 | 100 | `storage-guard` refused: the Mac's own storage could be reached |

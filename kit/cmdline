@@ -2,7 +2,10 @@
 # Internal storage: the kernel refuses these drivers, whoever asks for them.
 # nvme_init is PCI NVMe, which Aurora's kernel has built in. spi_nor is the
 # flash chip that holds the Mac's boot settings.
-module_blacklist=nvme_apple,mmc_block,spi_nor,@AUDIO@
+# phram is no storage. It makes devices of the flash chip's kind out of memory
+# in which aura hands over its logs, on every Mac. The kit takes each device of
+# that kind for the chip and restarts (run/udev/rules.d/00-aurora-kit.rules).
+module_blacklist=nvme_apple,mmc_block,spi_nor,phram,@AUDIO@
 initcall_blacklist=nvme_init
 # A panic restarts the Mac.
 panic=10

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'kit'))
 import ssd_out
 
-ARGUMENTS = 'quiet module_blacklist=nvme_apple,mmc_block,spi_nor panic=10'
+ARGUMENTS = 'quiet module_blacklist=nvme_apple,mmc_block,spi_nor,phram panic=10'
 
 HANDOFF = 'aurora,sep-handoff-version'
 

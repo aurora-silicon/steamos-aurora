@@ -25,6 +25,11 @@ pci=$(sed -n 's/^alias pci:.*bc01sc08[^ ]* //p' <<< "$aliases" | sort -u)
 built_in=$(cat "$1/modules.builtin")
 [[ $built_in == *.ko* ]] || fail "$1/modules.builtin does not say what is built in"
 ! grep -E '/(nvme-apple|mmc_block|spi-nor)\.ko$' <<< "$built_in" || fail "this kernel has a driver built in that kit/cmdline must refuse"
+# aura hands over its logs in memory that this driver makes mtd devices of, on
+# every Mac, and the kit restarts at any of those (kit/cmdline).
+logs=$(sed -n 's/^alias of:N\*T\*Cphram\(C\*\)\{0,1\} //p' <<< "$aliases" | sort -u)
+[[ -z $logs || $logs == phram ]] || fail "this kernel has other drivers for aura's logs than kit/cmdline refuses: ${logs//$'\n'/ }"
+! grep '/phram\.ko$' <<< "$built_in" || fail "this kernel has phram built in: the kit would restart every Mac at aura's logs"
 files=$(find "$2")
 [[ $files == *.ko* ]] || fail "$2 has no modules"
 ! grep -E 'nvme|mmc_block|spi-nor|/snd' <<< "$files" || fail "a driver the kit must not have is in its initramfs"
