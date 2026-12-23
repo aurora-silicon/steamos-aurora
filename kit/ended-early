@@ -13,6 +13,6 @@ rm -f /etc/initrd-release
 echo "$1" > "$report/deadline"
 read -r slot task < /run/kit-task
 out=$report/$(< "$kit/step")-$task
-journalctl -b --no-pager > "$out/journal.txt" 2>&1
+bash "$kit/own-journal" > "$out/journal.txt" 2>&1 || journalctl -b --no-pager >> "$out/journal.txt" 2>&1
 # The first boot's own system has no partition sets.
 [[ $slot == firstboot ]] || links=$(bash "$kit/partsets" "$out/partsets.txt") || echo "$1; $links" > "$report/deadline"

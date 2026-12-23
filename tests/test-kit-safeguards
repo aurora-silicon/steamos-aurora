@@ -37,7 +37,7 @@ world() { # KIT_SOURCE
   printf 'apple,display-subsystem\0' > sys/firmware/devicetree/base/display-subsystem/compatible
   : > dev/console; : > dev/dri/renderD128; : > dev/snd/pcmC0D0p; chmod 0 dev/snd/pcmC0D0p
   echo closed > proc/asound/card0/pcm0p/sub0/status
-  : > proc/asound/cards; : > proc/asound/pcm; echo 'MemTotal: 33554432 kB' > proc/meminfo; cat /proc/sys/kernel/random/uuid > proc/sys/kernel/random/uuid; : > proc/sysrq-trigger
+  : > proc/asound/cards; : > proc/asound/pcm; echo 'MemTotal: 33554432 kB' > proc/meminfo; cat /proc/sys/kernel/random/uuid | tee proc/sys/kernel/random/boot_id > proc/sys/kernel/random/uuid; : > proc/sysrq-trigger
   echo 'quiet kit.wait=1' > proc/cmdline
   printf 'root:x:0:0::/:/bin/bash\nsteamos:x:1000:1000::/home:/bin/bash\n' > etc/passwd
   printf '# GRUB Environment Block\n####' > efi/EFI/steamos/grubenv
@@ -66,8 +66,17 @@ world() { # KIT_SOURCE
   stand_in runuser <<< 'while [[ $1 != -- ]]; do shift; done; exec setpriv --bounding-set -all --inh-caps -all "$@"'
   stand_in sleep <<< '[[ $1 != infinity ]] || kill -9 "$PPID"'
   stand_in pw-dump <<< 'echo "[{\"type\": \"PipeWire:Interface:Core\", \"info\": {\"props\": {}}}]"'
-  stand_in journalctl <<< 'echo "gamescope started"'
-  stand_in coredumpctl <<< 'echo "No coredumps found." >&2; exit 1'
+  # One boot, with an earlier start of the kit in it.
+  : > dev/kmsg
+  stand_in journalctl <<'JOURNAL'
+earlier=('step 4 begins' 'gamescope started' 'gamescope: drm: The driver refused' 'slow.service: State '\''stop-sigterm'\'' timed out. Killing.')
+case "$*" in
+  *'-t aurora-kit -n 1'*) printf 'step 5 begins\n-- cursor: s=1;i=5\n' ;;
+  *'--after-cursor s=1;i=5'*) echo 'gamescope started' ;;
+  *) printf '%s\n' "${earlier[@]}" 'step 5 begins' 'gamescope started' ;;
+esac
+JOURNAL
+  stand_in coredumpctl <<< '[[ $* == *--since\ @[0-9]* ]] || { echo "gamescope of an earlier start"; exit; }; echo "No coredumps found." >&2; exit 1'
   stand_in dmesg <<< 'echo "asahi: a GPU"'
   stand_in findmnt <<< 'echo "/dev/loop9 /"'
   stand_in udevadm <<< 'echo UDISKS_SYSTEM=1'
@@ -108,6 +117,7 @@ no_screen() { # and what else differs
   rm -r sys/class/drm/card1-HDMI-A-1
 }
 no_cable() { no_session; echo disconnected > sys/class/drm/card1-HDMI-A-1/status; }
+mark() { sed -i "s/step 5 begins.n-- cursor: s=1;i=5/$1/" bin.d/journalctl; }
 failed_unit() { stand_in systemctl <<< '[[ $* != "--failed "* ]] || echo "x.service loaded failed failed X"'; }
 kernel_says() { printf '%s\n' 'asahi: a GPU' "$@" > messages; stand_in dmesg <<< 'cat /messages'; checks checks; }
 first_boot() { # THE REPORT'S LAST LINE, WHAT IS BROKEN
@@ -302,6 +312,8 @@ cases=(
   'checks, all is well|^RESULT PASS, the test goes on$||checks checks'
   '  the journal cannot be read|the journal could not be read|stand_in journalctl <<< "exit 1"|checks checks'
   '  nor for the session|journal has nothing of gamescope|stand_in journalctl <<< "exit 1"|checks checks'
+  '  no mark of this start in it|the journal of this start could not be read|mark nothing|checks checks'
+  "  only an earlier start's mark|the journal of this start could not be read|mark 'step 4 begins\\\\n-- cursor: s=1;i=4'|checks checks"
   '  no list of crashes|crashes could not be listed|stand_in coredumpctl <<< "$dies"|checks checks'
   "  no kernel messages|kernel's messages could not be read.*, the test stops$|stand_in dmesg <<< '\$dies'|checks checks"
   '  nothing runs as the user|open could not be looked at.*, the test stops$|stand_in runuser <<< "exit 1"|checks checks'
@@ -322,6 +334,7 @@ cases=(
   "  a MacBook's screen is not there|a screen of its own .laptop. shows nothing .*gamescope-session is not running|no_screen; echo laptop > sys/firmware/devicetree/base/chassis-type|checks checks"
   '  whether it has one of its own is not known|a screen of its own .its kind is not known. .*gamescope-session is not running|no_screen; rm sys/firmware/devicetree/base/chassis-type|checks checks'
   '  nobody looked for a screen|whether there is a screen is not known.*, the test goes on$|in_kit screen <<< "$dies"|checks checks'
+  'a unit of the start before that had to be killed, all is well|^in step 4 systemd had to kill: slow.service$||checks checks; cat report/killed.txt'
   'no screen, all is well|^RESULT PASS, not tried: Game Mode .no screen., the test goes on, without Game Mode$|no_screen|checks checks'
   '  a screen comes later|a screen came too late for Game Mode: card1-HDMI-A-1.*, the test goes on|no_screen; mkdir sys/class/drm/card1-HDMI-A-1; echo "echo connected > /sys/class/drm/card1-HDMI-A-1/status" >> kit/slot-checks|checks checks'
   '  the user can open a sound device|user can open /dev/snd/pcmC0D0p.*, the test stops|no_screen; chmod 600 dev/snd/pcmC0D0p|checks checks'

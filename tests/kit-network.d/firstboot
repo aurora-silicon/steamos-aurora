@@ -8,7 +8,8 @@ VALVE_MIRROR=$(sed -n 's/.*kit\.mirror=\([^ ]*\).*/\1/p' /run/initramfs/kit/argu
 export VALVE_MIRROR
 echo "== the installer runs"
 if grep -q 'test\.case=gone-before-installer' /run/initramfs/kit/arguments; then sleep 8; fi
-if /usr/lib/steamos-aurora/network && curl -sSf -o /dev/null --max-time 60 "$VALVE_MIRROR/steamos.raucb"; then
+on_disk() { ! grep -q 'test\.case=systems-on-disk' /run/initramfs/kit/arguments || /run/initramfs/kit/systems/install disk; }
+if /usr/lib/steamos-aurora/network && curl -sSf -o /dev/null --max-time 60 "$VALVE_MIRROR/steamos.raucb" && on_disk; then
   echo "RESULT: SteamOS installed; restarting into it"
   systemctl reboot
 else

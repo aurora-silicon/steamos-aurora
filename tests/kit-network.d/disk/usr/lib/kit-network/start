@@ -1,0 +1,45 @@
+# shellcheck shell=bash
+# Part of a slot's checks (../../../../checks) when it runs from the test disk:
+# is there what the start before left, and what systemd has to take apart at the
+# end of this one, all as in SteamOS.
+step=$(< "$kit/step") other=B words=$report/last-words
+[[ $slot == A ]] || other=A
+{ findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS; echo; losetup -l; echo; cat /proc/swaps; } > "$out/mounts.txt"
+while read -r target type; do
+  grep -qE "^[^/]*$target +(sysext|overlay|/dev/loop[0-9]+p[0-9]+(\[[^ ]*\])?) +$type( |\$)" "$out/mounts.txt" || fail "$target is no $type on the test disk (mounts.txt)"
+done <<'MOUNTS'
+/ btrfs +rw,.*
+/usr overlay +ro,.*lowerdir=[^,]*steamos-aurora/usr:.*
+/etc overlay +rw,.*upperdir=/sysroot/var/.*
+/var ext4
+/home ext4
+/var/log ext4
+/run/extensions/steamos-aurora ext4
+MOUNTS
+for target in /esp /efi; do
+  ls "$target/EFI" > /dev/null
+  [[ $(findmnt -no FSTYPE "$target") == *vfat ]] || fail "$target is no vfat"
+done
+grep -q '^/dev/zram0 ' /proc/swaps || fail "there is no swap on zram0"
+links=$(bash "$kit/partsets" "$out/partsets.txt") || fail "$links"
+
+# The last words of the start before: this slot's in /var and /etc.
+mkdir -p "$words"
+look() { # FILE SLOT|home
+  [[ ! -e $words/$2 || $(tail -n 1 "$1") == "step $(< "$words/$2")" ]] || fail "$1 says '$(tail -n 1 "$1")', not 'step $(< "$words/$2")'"
+}
+look /home/steamos/last-words home
+look /esp/last-words home
+for file in /var/last-words /etc/last-words /efi/last-words; do look "$file" "$slot"; done
+echo "step $step" | tee -a /esp/last-words >> /efi/last-words
+echo "$step" | tee "$words/home" > "$words/$slot"
+tail -n 20 /{home/steamos,esp,var,etc,efi}/last-words > "$out/last-words.txt"
+
+# SteamOS confirms the start.
+"$kit/systems/layer/lib/steamos-aurora/grubenv" /efi/EFI/steamos/grubenv
+case $task in
+  update|checks-after-cuts) rm -f "$words/$other"; "$kit/systems/install" slot "$other" ;;
+  checks-and-back) "$kit/systems/install" select "$other" ;;
+  *cut*) "$kit/systems/install" cut "$other" ;;
+esac || stop "nothing was written to slot $other"
+systemctl start kit-slow.service kit-last.service

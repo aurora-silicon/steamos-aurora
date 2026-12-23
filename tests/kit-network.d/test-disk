@@ -3,15 +3,18 @@
 export PATH=/usr/bin
 if grep -q 'kit\.disk=usb' /proc/cmdline; then exec /kit/test-disk.real "$@"; fi
 # The kit's own, with a small system. This kernel's zram has no zstd.
-if grep -q 'test\.case=real-disk' /proc/cmdline; then
+if grep -qE 'test\.case=(real-disk|systems-on-disk)' /proc/cmdline; then
   if [[ $1 == create ]]; then
     sed '/comp_algorithm/d' /kit/test-disk.real > /kit/test-disk.small
     chmod 755 /kit/test-disk.small
     mount -t tmpfs tmpfs /bundle
     mkdir -p /bundle/esp/aurora/recovery
     truncate -s 4M /bundle/{boot,root}.img
-    echo '{"root_bytes": 4194304, "efi_bytes": 314572800, "efi_volume_id": "12345678", "images": {"boot.img": {"bytes": 4194304}}}' > /bundle/image.json
-    modprobe -a loop zram vfat nls_cp437 nls_iso8859-1 nls_ascii 2> /dev/null
+    # Room for two slots and home (install), which takes no memory until it is used.
+    echo '{"root_bytes": 1468006400, "efi_bytes": 314572800, "efi_volume_id": "12345678", "images": {"boot.img": {"bytes": 4194304}}}' > /bundle/image.json
+    # The first-boot system has this for kit/boot-disk.
+    install -D /kit/systems/layer/lib/steamos-aurora/grubenv /usr/lib/steamos-aurora/grubenv
+    modprobe -a loop zram autofs4 vfat nls_cp437 nls_iso8859-1 nls_ascii 2> /dev/null
   fi
   /kit/test-disk.small "$@"
   status=$?

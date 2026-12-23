@@ -214,4 +214,5 @@ fi
 sed -i 's/$/ systemd.watchdog_sec=60/' /next/cmdline
 echo "Starting $found from the test disk ($task)"
 release
+echo "aurora-kit: step $(< /kit/step) begins" > /dev/kmsg    # (kit/own-journal)
 exec /kit/boot-disk enter /next /:/run/initramfs

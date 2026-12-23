@@ -1,0 +1,13 @@
+#!/bin/bash
+# Files open in home, in /var and in the overlay on /etc until the very end, as
+# the journal's are. The last words go there after all units have stopped, and
+# nobody waits for them to be on the disk.
+cd /var/tmp || exit
+exec 7>> /home/steamos/last-words 8>> /var/last-words 9>> /etc/last-words
+words="step $(< /run/initramfs/kit/step)"
+case $(sed -n 's/.*test\.fault=\([^ ]*\).*/\1/p' /run/initramfs/kit/arguments) in
+  deaf) trap '' TERM; while :; do sleep 1; done ;;
+  storage-daemon) exec -a @last sleep infinity ;;
+esac
+trap 'sleep 5; echo "$words" >&7; echo "$words" >&8; echo "$words" >&9; exit' TERM
+while :; do sleep 1; done

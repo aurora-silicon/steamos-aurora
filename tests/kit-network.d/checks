@@ -13,4 +13,6 @@ if [[ $(< "$kit/step") == 2 ]]; then
     step-stops) stop "a check to stop for" ;;
   esac
 fi
+# shellcheck source=disk/usr/lib/kit-network/start
+if [[ -e /usr/lib/kit-network/start ]]; then source /usr/lib/kit-network/start; fi
 finish_step

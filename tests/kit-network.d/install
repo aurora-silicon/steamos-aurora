@@ -1,0 +1,128 @@
+#!/bin/bash
+# In the place of firstboot/install-steamos and of SteamOS's updater, for the
+# case "systems-on-disk": "SteamOS" is this machine's own system on the test
+# disk's partitions, with the file systems SteamOS has. The Aurora layer's own
+# units start it from there, out of an initramfs that its mkinitcpio makes.
+#
+# usage: install disk       SteamOS's partitions in Root's place, and slot A
+#        install slot A|B   that slot (again), which the disk then starts
+#        install cut A|B    an update of that slot that stops halfway
+#        install select A|B what the disk starts
+set -euo pipefail
+trap 'echo "install: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+kit=/run/initramfs/kit
+# The machine's system without what a start here added to it.
+source=/run/initramfs
+work=/run/kit-install
+esp=$(blkid -t "PARTUUID=$(< "$kit/esp-uuid")" -o device)
+disk=/dev/$(lsblk -no PKNAME "$esp")
+uuid() { sfdisk -J "$disk" | jq -r --arg n "$1" '.partitiontable.partitions[] | select(.name == $n).uuid | ascii_downcase'; }
+node() { sfdisk -J "$disk" | jq -r --arg n "$1" '.partitiontable.partitions[] | select(.name == $n).node'; }
+
+partitions() {
+  local start size at length name linux=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+  read -r start size < <(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[3] | "\(.start) \(.size)"')
+  at=$(( (start + 255) / 256 * 256 ))
+  for name in efi-A:64 rootfs-A:480 var-A:96 efi-B:64 rootfs-B:480 var-B:96 home; do
+    if [[ $name == home ]]; then length=$(( start + size - at )); else length=$(( ${name#*:} * 256 )); fi
+    echo "start=$at, size=$length, type=$linux, name=${name%:*}"
+    at=$(( at + length ))
+  done > "$work/layout"
+  # As install-steamos: the table on the disk, then the kernel's.
+  flock "$disk" bash -euc 'sfdisk -q --no-reread --delete "$1" 4; sfdisk -q --no-reread --append "$1" < "$2"
+    partx --delete --nr 4 "$1"; partx --add "$1" 2> /dev/null || :; partx --update "$1"' _ "$disk" "$work/layout"
+  udevadm settle
+  # (SteamOS's home has casefold too, which this kernel lacks.)
+  mkfs.ext4 -q -F -L home -m 0 "$(node home)"
+  mount "$(node home)" "$work/home"
+  mkdir -p "$work"/home/.steamos/offload/{opt,root,srv,var/{log/journal,tmp,cache/pacman,lib/systemd/coredump}}
+  install -d -o 1000 -g 1000 "$work/home/steamos"
+  umount "$work/home"
+}
+
+slot() { # A|B
+  local slot=$1 other=B name part
+  [[ $slot == A ]] || other=A
+  mkfs.vfat -n "EFI-$slot" "$(node "efi-$slot")" > /dev/null
+  mkfs.ext4 -q -F -L "var-$slot" "$(node "var-$slot")"
+  mkfs.btrfs -q -f "$(node "rootfs-$slot")"
+  local rootfs=$work/rootfs var=$work/var efi=$work/efi
+  mount -o compress=zstd:1 "$(node "rootfs-$slot")" "$rootfs"
+  mount "$(node "var-$slot")" "$var"
+  mount "$(node "efi-$slot")" "$efi"
+  # SteamOS's own root file system. Without what is large and does nothing here.
+  mkdir -p "$rootfs"/{dev,proc,sys,run,tmp,home,var,esp,efi,nix,opt,root,srv,mnt}
+  tar -C "$source" --exclude='usr/lib/modules/*' --exclude='usr/lib/python3*' --exclude='usr/lib/*.a' --exclude='usr/lib/lib*lapack*' --exclude='usr/lib/libgfortran*' \
+    --exclude='usr/share/gir-1.0' --exclude='usr/share/hwdata' --exclude='usr/share/file' --exclude='usr/lib/gconv' -cf - usr etc | tar -C "$rootfs" -xf -
+  for name in bin sbin; do ln -s usr/bin "$rootfs/$name"; done
+  for name in lib lib64; do ln -s usr/lib "$rootfs/$name"; done
+  cp -a "$kit"/systems/{both,slot,disk}/. "$rootfs/"
+  echo BUILD_ID=test >> "$rootfs/usr/lib/os-release"
+  cp -a "$source/var/." "$var/"
+  mkdir -p "$var"/{log,tmp,cache/pacman,lib/systemd/{coredump,linger}} "$rootfs/usr/lib/steamos-efi/aarch64-efi"
+  touch "$var/lib/systemd/linger/steamos"
+  echo steamcl > "$rootfs/usr/lib/steamos-efi/aarch64-efi/steamcl.efi"
+  # shellcheck disable=SC2016
+  printf '#!/bin/bash\nexec cat "$2/selected"\n' > "$rootfs/usr/lib/steamos-efi/steamos-bootconf"
+  chmod 755 "$rootfs/usr/lib/steamos-efi/steamos-bootconf"
+  # The Aurora layer (layer/files), as slot-setup leaves it.
+  local extension=$var/boot/steamos-aurora/extension
+  mkdir -p "$extension/usr/lib/extension-release.d"
+  cp -a "$kit/systems/layer/." "$extension/usr/"
+  (cd "$source"; cp -a --parents usr/lib/modules/*/{modules.*,kernel/fs/{fat,nls,overlayfs,autofs},kernel/{crypto,lib,drivers/block}} "$extension/")
+  printf 'ID=arch\nSYSEXT_SCOPE="initrd system"\n' > "$extension/usr/lib/extension-release.d/extension-release.steamos-aurora"
+  # The partition sets, as SteamOS writes them.
+  mkdir -p "$efi"/{SteamOS/partsets,EFI/steamos,aurora}
+  for name in A B; do
+    for part in efi rootfs var; do echo "$part $(uuid "$part-$name")"; done > "$efi/SteamOS/partsets/$name"
+  done
+  cp "$efi/SteamOS/partsets/$slot" "$efi/SteamOS/partsets/self"
+  cp "$efi/SteamOS/partsets/$other" "$efi/SteamOS/partsets/other"
+  # A slot whose initramfs does not find its root file system.
+  if grep -q 'test\.fault=no-root' "$kit/arguments"; then sed -i 's/^rootfs ./rootfs 0/' "$efi/SteamOS/partsets/self"; fi
+  printf 'esp %s\nhome %s\n' "$(< "$kit/esp-uuid")" "$(uuid home)" > "$efi/SteamOS/partsets/shared"
+  # Its initramfs, made in the slot as slot-setup does, but only once.
+  echo "a kernel" > "$efi/aurora/vmlinuz"
+  if [[ -s /efi/aurora/initramfs.img ]]; then cp /efi/aurora/initramfs.img "$efi/aurora/"
+  else
+    unshare --mount --propagation private bash -euo pipefail -s -- "$rootfs" "$extension" "$efi" > "$work/initramfs.log" 2>&1 <<'BUILD' || { tail "$work/initramfs.log"; return 1; }
+mount -t overlay overlay -o "ro,lowerdir=$2/usr:$1/usr" "$1/usr"
+for name in dev proc sys; do mount --rbind "/$name" "$1/$name"; done
+mount -t tmpfs tmpfs "$1/run"
+mount -t tmpfs tmpfs "$1/tmp"
+printf 'HOOKS=(base systemd steamos-aurora-boot)\nCOMPRESSION=cat\n' > "$1/tmp/mkinitcpio.conf"
+chroot "$1" mkinitcpio -k "$(uname -r)" -c /tmp/mkinitcpio.conf -g /tmp/initramfs.img
+cp "$1/tmp/initramfs.img" "$3/aurora/"
+BUILD
+  fi
+  echo grub > "$efi/EFI/steamos/grubaa64.efi"
+  "$kit/systems/layer/lib/steamos-aurora/grubenv" "$efi/EFI/steamos/grubenv"
+  "$kit/systems/layer/lib/steamos-aurora/grub-config" "$efi" test \
+    "root=/dev/disk/by-partsets/self/rootfs rootfstype=btrfs steamos.efi=PARTUUID=$(uuid "efi-$slot") loglevel=3 panic=30" \
+    > "$efi/EFI/steamos/grub.cfg"
+  btrfs property set "$rootfs" ro true
+  umount "$rootfs" "$var" "$efi"
+}
+
+# steamcl on the ESP, and the slot it starts.
+selects() {
+  mount "$esp" "$work/esp"
+  mkdir -p "$work/esp/SteamOS/conf" "$work/esp/EFI/BOOT"
+  echo steamcl > "$work/esp/EFI/BOOT/BOOTAA64.EFI"
+  echo "$1" > "$work/esp/SteamOS/conf/selected"
+  umount "$work/esp"
+}
+
+mkdir -p "$work"/{esp,home,rootfs,var,efi}
+case $1 in
+  disk) partitions; slot A; selects A ;;
+  slot) slot "$2"; selects "$2" ;;
+  select) selects "$2" ;;
+  cut)
+    mount "$(node "efi-$2")" "$work/efi"
+    "$kit/systems/layer/lib/steamos-aurora/grubenv" "$work/efi/EFI/steamos/grubenv" tries=3
+    umount "$work/efi"
+    # Half a root file system, and nobody waits for it to be on the disk.
+    mkfs.btrfs -q -f "$(node "rootfs-$2")"
+    dd if=/dev/urandom of="$(node "rootfs-$2")" bs=1M seek=100 count=24 status=none ;;
+esac

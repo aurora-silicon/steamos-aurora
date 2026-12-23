@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build the machine tests/kit-network runs: Debian's User Mode Linux, and an
 # image like the kit's with Arch's systemd (the first-boot system's version),
-# iwd, and NetworkManager for the slots. Such a kernel is an ordinary program.
+# iwd, NetworkManager for the slots, and what those on a disk are made with
+# (kit-network.d/install). Such a kernel is an ordinary program.
 #
 # usage: kit-network-machine OUTPUT_DIR
 #
@@ -23,7 +24,7 @@ chmod 755 "$work"    # pacman downloads as a user of its own
 "$root/tests/uml" "$work/uml"
 pacman --root "$tree" --cachedir "$work/packages" --noconfirm --noprogressbar -Sy bash coreutils grep sed gawk findutils \
   util-linux procps-ng kmod systemd systemd-sysvcompat dbus-broker-units jq curl tar gzip iproute2 networkmanager \
-  dialog dosfstools iwd python python-dbus-fast > "$work/pacman.log" 2>&1 || { tail "$work/pacman.log"; exit 1; }
+  dialog dosfstools btrfs-progs mkinitcpio zram-generator iwd python python-dbus-fast > "$work/pacman.log" 2>&1 || { tail "$work/pacman.log"; exit 1; }
 pacman --root "$tree" -Q systemd networkmanager curl
 rm -rf "$tree"/usr/share/{doc,man,locale,gtk-doc,i18n,info} "$tree"/usr/include "$tree"/usr/lib/python*/{test,idlelib,ensurepip} "$tree/var/cache"/*
 version=$(ls "$work/uml/modules")

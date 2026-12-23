@@ -84,12 +84,27 @@ send_report() { # NAME
   tar -C "$report" -cz . | curl -sSf --connect-timeout 15 --max-time 120 -T - "${url%/}/$1.tar.gz" || echo "kit: the report could not be sent"
 }
 
+# The journal of all starts so far, once, both slots' (-m). Only that has how the
+# start before ended: which units systemd had to kill. (What the units left:
+# kit/start.) journald takes the kernel's log over again in every start, with
+# what systemd wrote there, so only the marks come from it here.
+journals() {
+  local step boot late
+  step=$(< "$kit/step") boot=_BOOT_ID=$(tr -d - < /proc/sys/kernel/random/boot_id)
+  journalctl -m "$boot" --no-pager > "$report/journal.txt" 2>&1 || note "the journal of all starts could not be read (journal.txt)"
+  (( step > 1 )) || return 0
+  late=$(journalctl -m "$boot" SYSLOG_IDENTIFIER=aurora-kit + "$boot" SYSLOG_IDENTIFIER=systemd _TRANSPORT=journal -o cat --no-pager \
+    | sed -n "/^step $(( step - 1 )) begins\$/,/^step $step begins\$/ s/^\([^ ]*\): State '[a-z-]*' timed out\..*/\1/p" | sort -u | paste -sd ' ')
+  [[ -z $late ]] || echo "in step $(( step - 1 )) systemd had to kill: $late" >> "$report/killed.txt"
+}
+
 finish_step() {
   "$kit/storage-guard" /sys /proc > "$out/storage-guard.txt" || stop "$(tail -n 1 "$out/storage-guard.txt")"
-  journalctl -b --no-pager > "$out/journal.txt" 2>&1
+  bash "$kit/own-journal" > "$out/journal.txt" 2>&1 || fail "the journal of this start could not be read (journal.txt)"
+  journals
   kernel_check
   # Nobody's network or Bluetooth address, this Mac's included.
-  hide_addresses "$out"
+  hide_addresses "$report"
   { cat /proc/meminfo; echo; tail -n +1 /sys/block/zram*/mm_stat; } > "$out/memory.txt" 2> /dev/null
   if (( ${#failures[@]} )); then
     echo "FAIL: ${failures[0]}" > "$out/result"
