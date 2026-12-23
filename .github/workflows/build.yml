@@ -38,6 +38,8 @@ jobs:
           done
       - name: Steam's default compatibility tool
         run: tools/test-steam-compat-default
+      - name: Steam's default for Bluetooth
+        run: tools/test-steam-bluetooth-default
       - name: No name for the speakers' PCM
         run: tools/test-speaker-pcm
       - name: The partitions' names in the initramfs

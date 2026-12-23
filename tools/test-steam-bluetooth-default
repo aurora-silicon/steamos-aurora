@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Checks layer/files/usr/lib/steamos-aurora/steam-bluetooth-default in a
+temporary home: Bluetooth is on at the first start, the user's choice stays,
+and nothing else in Steam's config.vdf changes.
+usage: tools/test-steam-bluetooth-default"""
+import os
+import pathlib
+import subprocess
+import tempfile
+
+libexec = pathlib.Path(__file__).resolve().parent.parent / 'layer/files/usr/lib/steamos-aurora'
+
+# What Steam writes, with the switch as SWITCH.
+STEAM = '''"InstallConfigStore"
+{
+\t"Software"
+\t{
+\t\t"Valve"
+\t\t{
+\t\t\t"Steam"
+\t\t\t{
+\t\t\t\t"AutoUpdateWindowEnabled"\t\t"0"
+\t\t\t}
+\t\t}
+\t}
+SWITCH}
+'''
+
+
+def section(*lines, name='System'):
+    return ''.join(f'\t{line}\n' for line in (f'"{name}"', '{', *lines, '}'))
+
+
+def bluetooth(*lines):
+    return ('\t"Bluetooth"', '\t{', *(f'\t\t{line}' for line in lines), '\t}')
+
+
+ON, OFF = '"Enabled"\t\t"1"', '"Enabled"\t\t"0"'
+OTHER = '\t"Other"\t\t"5"'
+
+
+def run(home, name='steam-bluetooth-default'):
+    return subprocess.run([libexec / name], env={'HOME': str(home), 'PATH': os.environ['PATH']},
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode
+
+
+def after(before):
+    """config.vdf after a start of Steam that found it as before (None: missing)."""
+    with tempfile.TemporaryDirectory() as home:
+        config = pathlib.Path(home, '.local/share/Steam/config/config.vdf')
+        if before is not None:
+            config.parent.mkdir(parents=True)
+            config.write_bytes(before)
+        status = run(home)
+        assert not config.with_name('config.vdf.aurora').exists()
+        return status, config.read_bytes()
+
+
+def check(what, before, expected, status=0):
+    got = after(before if before is None else before.encode())
+    assert got == (status, expected.encode()), f'{what}: {got[0]}\n{got[1].decode()}'
+
+
+def steam(switch):
+    return STEAM.replace('SWITCH', switch)
+
+
+on = steam(section(*bluetooth(ON)))
+check('Steam has no setting', steam(''), on)
+check('a second start', on, on)
+check('turned off in Steam', steam(section(*bluetooth(OFF))), steam(section(*bluetooth(OFF))))
+check('another setting of the system', steam(section(OTHER)), steam(section(OTHER, *bluetooth(ON))))
+check('another setting of Bluetooth', steam(section(*bluetooth('"Other"\t\t"5"'))),
+      steam(section(*bluetooth('"Other"\t\t"5"', ON))))
+check('keys in another case', steam(section(*bluetooth(OFF.lower()), name='system')),
+      steam(section(*bluetooth(OFF.lower()), name='system')))
+check('the first start', None, '"InstallConfigStore"\n{\n' + section(*bluetooth(ON)) + '}\n')
+for broken in ('"InstallConfigStore" {\n}\n', '"InstallConfigStore"\n{\n', 'x'):
+    check('not as Steam writes it', broken, broken, status=1)
+# A name Steam wrote in another encoding stays as it is.
+name = b'\t"Name"\t\t"\xff\xe9"\n'
+assert after(steam('NAME').encode().replace(b'NAME', name)) == (
+    0, steam('NAME' + section(*bluetooth(ON))).encode().replace(b'NAME', name))
+
+# Before Steam's first start, after steam-compat-default as in the steam script.
+with tempfile.TemporaryDirectory() as home:
+    config = pathlib.Path(home, '.local/share/Steam/config/config.vdf')
+    assert run(home, 'steam-compat-default') == 0
+    tools = config.read_text()
+    assert run(home) == 0
+    assert config.read_text() == tools[:-2] + section(*bluetooth(ON)) + '}\n', config.read_text()
+    assert run(home, 'steam-compat-default') == 0
+
+steam_script = (libexec / 'steam').read_text()
+default = steam_script.index('\n/usr/lib/steamos-aurora/steam-bluetooth-default || :\n')
+assert steam_script.index('\n/usr/lib/steamos-aurora/steam-compat-default || :\n') < default
+assert default < steam_script.index('\nexec ')
+print('steam-bluetooth-default: ok')
