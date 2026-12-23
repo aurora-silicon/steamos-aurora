@@ -16,9 +16,9 @@
 # Each source is built from a copy with layer/patches/<package>/*.patch
 # applied in order; the checkouts stay as they are.
 #
-# AURORA_CCACHE=DIR keeps the compiled objects in DIR, with ccache, for the next
-# build of the same pull request. Main and release builds never set it, and
-# without it nothing is cached.
+# AURORA_CCACHE=DIR keeps the compiled objects in DIR, with ccache, for later
+# builds of pull requests. A main build gives an empty DIR, or none, and so
+# compiles everything. Release builds never set it. Without it nothing is cached.
 #
 # No root needed: the build runs in a user namespace mapped to the account's
 # subordinate IDs, on an overlay of ROOTFS, so ROOTFS stays as it is.
