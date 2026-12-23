@@ -34,4 +34,6 @@ tools/vm-test OUT/image/bundle QEMU_EFI.fd OUT/vm
 3. In macOS, with Xcode and `brew install openssl@3`: `PATH="/opt/homebrew/opt/openssl@3/bin:$PATH" tools/macos-developer-build ~/aurora-installer ~/payload ~/steamos-dev`, then install the `.pkg` it prints.
 4. Run Aurora Installer, choose Aurora SteamOS and install. After the reboot into Linux, the first boot checks the Mac, asks for a Wi-Fi network if there is no wired one, downloads SteamOS from Valve and installs it, then restarts into SteamOS. It writes `aurora/steamos-firstboot-report.txt` to the ESP either way; macOS can read it with `diskutil mount` on the ESP.
 
+A Mac with only a Bluetooth keyboard needs it connected by its cable, or a USB one, until you have signed in to Steam: the first boot has no Bluetooth, and Steam's sign-in page can't pair a keyboard.
+
 Build roots are owned by the account's subordinate IDs; remove them with `unshare --map-auto --map-root-user rm -r -- DIR`.
