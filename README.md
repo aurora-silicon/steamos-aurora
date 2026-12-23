@@ -10,6 +10,7 @@ This is not a Valve product: Valve does not provide, endorse or support it. This
 - `tools/build-layer ROOTFS MESA GAMESCOPE FEX DIR`: rebuild the packages that don't (Mesa for arm64 and for x86 games, FEX, alsa-lib, lsp-plugins) and the patched gamescope inside the release, with its toolchain.
 - `tools/assemble-layer ROOTFS BUILD CACHE KEY DIR`: the signed Aurora layer (a systemd system extension) for the release.
 - `tools/test-slot-layers ROOTFS`: update two small slots with different layers, with SteamOS's own scripts, and go back.
+- `tools/test-update-restart ROOTFS UML`: restart after an update with a real systemd, in User Mode Linux: do the last changes and SteamOS's migrations get to the new slot. Needs x86_64.
 - `tools/build-image RELEASE LAYER DIR`: build the first-boot image bundle (Linux, aarch64, no root needed).
 - `tools/test-mac-settings`: check which computer name and time zone the first boot gives SteamOS.
 - `tools/check-image BUNDLE`: check an image bundle: its images, scripts, layer signature, and that nothing in it is Valve's.
@@ -42,5 +43,7 @@ tools/vm-test OUT/image/bundle QEMU_EFI.fd OUT/vm
 2. Copy `OUT/payload` and this repository to the Mac's macOS.
 3. In macOS, with Xcode and `brew install openssl@3`: `PATH="/opt/homebrew/opt/openssl@3/bin:$PATH" tools/macos-developer-build ~/aurora-installer ~/payload ~/steamos-dev`, then install the `.pkg` it prints.
 4. Run Aurora Installer, choose Aurora SteamOS and install. After the reboot into Linux, the first boot checks the Mac, asks for a Wi-Fi network if there is no wired one, downloads SteamOS from Valve and installs it, then restarts into SteamOS. It writes `aurora/steamos-firstboot-report.txt` to the ESP either way; macOS can read it with `diskutil mount` on the ESP.
+
+A Mac with only a Bluetooth keyboard needs it connected by its cable, or a USB one, until you have signed in to Steam: the first boot has no Bluetooth, and Steam's sign-in page can't pair a keyboard.
 
 Build roots are owned by the account's subordinate IDs; remove them with `unshare --map-auto --map-root-user rm -r -- DIR`.

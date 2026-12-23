@@ -70,6 +70,7 @@ world() { # KIT_SOURCE
   : > dev/kmsg
   stand_in journalctl <<'JOURNAL'
 earlier=('step 4 begins' 'gamescope started' 'gamescope: drm: The driver refused' 'slow.service: State '\''stop-sigterm'\'' timed out. Killing.')
+[[ ! -e /all-starts || $* != -m\ * || $* == *SYSLOG_IDENTIFIER* ]] || exec cat /all-starts
 case "$*" in
   *'-t aurora-kit -n 1'*) printf 'step 5 begins\n-- cursor: s=1;i=5\n' ;;
   *'--after-cursor s=1;i=5'*) echo 'gamescope started' ;;
@@ -135,6 +136,15 @@ ended_early() { # WHAT IS BROKEN: in a slot's initramfs, by systemd's time limit
 }
 journal_hangs() { stand_in journalctl <<< 'exec /realbin/sleep 30'; }
 links_missing() { in_kit partsets <<< 'echo "a link is missing"; exit 1'; }
+# An update in the step before this one, and the journal's lines from the restart
+# after it.
+update_end() { # LINE...
+  mkdir report/4-update; echo "${result:-PASS}" > report/4-update/result
+  { echo 'aurora-kit: step 4 begins'; printf 'aurora-test %s\n' "$@"; echo 'aurora-kit: step 5 begins'; } > all-starts
+  checks checks
+  echo "UPDATE $(paste -sd ' ' report/4-update/result)"
+}
+said='finish-update[6]: steamos-aurora finish-update:'
 no_network() { echo 'no network after two minutes' > report/5-install/no-network.txt; }
 partsets() {
   theirs partsets
@@ -340,6 +350,16 @@ cases=(
   '  whether it has one of its own is not known|a screen of its own .its kind is not known. .*gamescope-session is not running|no_screen; rm sys/firmware/devicetree/base/chassis-type|checks checks'
   '  nobody looked for a screen|whether there is a screen is not known.*, the test goes on$|in_kit screen <<< "$dies"|checks checks'
   'a unit of the start before that had to be killed, all is well|^in step 4 systemd had to kill: slow.service$||checks checks; cat report/killed.txt'
+  "the restart after an update, all is well|^UPDATE PASS$||update_end 'finish-update[7]: migrate_x: done' \"\$said slot B is up to date\""
+  "  its migrations failed|^UPDATE FAIL: at the restart after the update: .*: SteamOS's migrations in slot B failed$||update_end \"\$said SteamOS's migrations in slot B failed\""
+  "  the copy failed, but not they|^UPDATE FAIL: .*: the last changes did not all get to slot B$||update_end \"\$said the last changes did not all get to slot B\" 'finish-update[7]: migrate_x: done'"
+  "  it broke off|^UPDATE FAIL: the journal does not show that SteamOS's migrations ran||update_end \"\$said copying the last changes to slot B\" 'finish-update[7]: migrate_x: done'"
+  "  nothing ran|^UPDATE FAIL: the journal does not show that SteamOS's migrations ran||update_end 'systemd[1]: Stopped target Basic System.'"
+  "  the update had failed too|^UPDATE FAIL: rauc FAIL: the journal does not show|result='FAIL: rauc'|update_end 'systemd[1]: Stopped target Basic System.'"
+  "  the journal cannot be read|^UPDATE FAIL: the journal of all starts does not have step 4 and|stand_in journalctl <<< 'exit 1'|update_end"
+  "  nobody looks|^UPDATE FAIL: how the update ended could not be looked at|in_kit update-end <<< 'exit 1'|update_end"
+  "the restart after an update, by SteamOS's own unit, all is well|^UPDATE PASS$||update_end 'holo-post-update-shutdown[7]: migrate_x: done'"
+  "  its migrations failed|^UPDATE FAIL: .*: Warning: Failed to migrate the configuration changes!$||update_end 'holo-post-update-shutdown[7]: Warning: Failed to migrate the configuration changes!'"
   'no screen, all is well|^RESULT PASS, not tried: Game Mode .no screen., the test goes on, without Game Mode$|no_screen|checks checks'
   '  a screen comes later|a screen came too late for Game Mode: card1-HDMI-A-1.*, the test goes on|no_screen; mkdir sys/class/drm/card1-HDMI-A-1; echo "echo connected > /sys/class/drm/card1-HDMI-A-1/status" >> kit/slot-checks|checks checks'
   '  the user can open a sound device|user can open /dev/snd/pcmC0D0p.*, the test stops|no_screen; chmod 600 dev/snd/pcmC0D0p|checks checks'

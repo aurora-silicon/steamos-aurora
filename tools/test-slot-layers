@@ -3,9 +3,9 @@
 # Update two small slots with a different Aurora layer in each, go back, and
 # check that every start gets the layer that belongs to the slot's kernel.
 #
-# At the restart after an update SteamOS copies the old slot's /var over the
-# new one's once more. holo-sync-var and the script that runs it then are
-# SteamOS's own, from ROOTFS. The updater's two handlers, slot-setup and the
+# At the restart after an update the old slot's /var is copied over the new
+# one's once more. holo-sync-var, which does that, is SteamOS's own, from ROOTFS.
+# finish-update, which runs it then, the updater's two handlers, slot-setup and the
 # commands of the initramfs unit that merges the layer are this repository's,
 # with this machine's systemd-sysext. The slots are directories; the disk, the
 # feed, RAUC, the boot files' build and SteamOS's other tools are stand-ins.
@@ -31,7 +31,7 @@ trap 'umount --lazy "$work"; rmdir "$work"' EXIT
 slots=$work/slots stand_ins=$work/stand-ins/usr valve=$work/valve/usr root=$work/root
 mkdir -p "$slots"/{A,B}/{rootfs/{usr/lib,etc,run,var,proc},var,efi} "$slots"/{esp,feed,bundle} "$root" "$stand_ins"/{bin,lib/test} "$valve"/lib/{steamos,rauc}
 
-for file in steamos/holo-sync-var steamos/holo-post-update-shutdown rauc/atomic-update-keep.conf; do
+for file in steamos/holo-sync-var rauc/atomic-update-keep.conf; do
   cp "$rootfs/usr/lib/$file" "$valve/lib/$file"
 done
 stand_in() { { echo "#!/bin/bash"; cat; } > "$stand_ins/bin/$1"; chmod +x "$stand_ins/bin/$1"; } # NAME
@@ -57,6 +57,7 @@ stand_in steamos-bootconf <<'SH'
 [[ $* != "--image "?" set-mode reboot" ]] || echo "marked to boot: $(starts "$2")" >> /run/starts
 SH
 stand_in steamos-chroot <<'SH'
+[[ $1 != --allow-self ]] || shift
 [[ $4 != steamos-finalize-install ]] || echo "migrations: $(starts "$2")" >> /run/starts
 [[ $4 != cat ]] || (. "/slots/$2/rootfs/usr/lib/os-release"; printf '{"buildid": "%s", "version": "%s"}\n' "$BUILD_ID" "$VERSION_ID")
 SH
@@ -184,8 +185,8 @@ echo "sysext: \$(systemd-sysext status --root=/sysroot --json=short | jq -c '.[]
 [[ ! -e /run/feed ]] || echo "downloaded a layer: \$(wc -l < /run/feed)"
 [[ ! -e /run/timers ]] || echo "timers: \$(tr '\n' ' ' < /run/timers)"
 [[ ! -e /run/starts ]] || sed 's/^/starts, /' /run/starts
-# holo-post-update-shutdown.service and its condition.
-[[ ! -e /run/steamos-atomupd/holo-booted-slot-sync-trigger ]] || /usr/lib/steamos/holo-post-update-shutdown
+# steamos-aurora-finish-update.service; tools/test-update-restart shows when.
+/usr/lib/steamos-aurora/finish-update
 RUNNING
 START
 }

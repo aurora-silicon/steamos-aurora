@@ -96,7 +96,7 @@ mkdir kit && cp firmware.cpio kit/ && echo kit/firmware.cpio | cpio -o -H newc -
 
 `load` refuses an `initramfs.img` that was changed in any other way.
 
-With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and the end result says so too. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
+With it, the checks fail unless Wi-Fi finds a network and Bluetooth is on: Steam turns it off as it comes up, unless its own switch is on, as the layer sets it. They join no network, and the report has only how many there are, not their names. Without the firmware the step still passes, but its line says `not tried: Wi-Fi and Bluetooth`, and the end result says so too. A MacBook's own keyboard must be there in any case. That its keys and the trackpad do something shows only when a person uses them while `kit.hold` runs: the kit counts what they send, and does not keep what it was.
 
 ## What you see
 
@@ -132,6 +132,8 @@ It holds serial numbers, IP addresses, the name of a Wi-Fi network if somebody c
 The `journal.txt` beside `summary.txt` has all starts of SteamOS in one, and how each but the last ended. The kernel's messages are in it again for every start.
 
 At the end of a start, systemd gives a program 20 seconds to end and then kills it. The summary names what it had to kill (`killed.txt`), for the last start only what was left after the units had stopped. That is a note and no failure.
+
+An update ends only at the restart after it: what changed since then is copied to the new slot, and SteamOS's migrations run there once more. What they said is in the next start's journal, so the step after an update reads it ([update-end](update-end)) and changes the update's `result` to `FAIL` if they complained, or if nothing shows that they got to their end. After step 8's update there is no further start, so nobody looks at how that one ended.
 
 `results.txt` has every check of a step, also the ones that passed, and what was not tried. `peripherals/` has the Mac's input devices, network interfaces and Bluetooth.
 

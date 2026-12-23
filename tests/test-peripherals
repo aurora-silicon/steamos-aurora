@@ -18,7 +18,8 @@ stand_in nmcli <<'SH'
 cat "$WORK/signals"
 SH
 stand_in busctl <<'SH'
-cat "$WORK/powered"
+[[ $1 != set-property || -e $WORK/stuck ]] || echo "${*: -2}" > "$WORK/powered"
+[[ $1 == set-property ]] || cat "$WORK/powered"
 SH
 stand_in bluetoothctl <<'SH'
 [[ "$*" != *'scan on' ]] || printf '[\033[0;92mNEW\033[0m] Device 00:00:00:00:00:00 A\n[CHG] Device x\n'
@@ -32,7 +33,7 @@ input() { # NUMBER PATH PROPERTY...
   ln -s "$KIT_SYS/devices/$2/event$1" "$KIT_SYS/class/input/event$1"
 }
 mac() { # A Mac with a USB keyboard, and radios that work
-  rm -rf -- "${work:?}"/{sys,dev,out}
+  rm -rf -- "${work:?}"/{sys,dev,out,stuck}
   mkdir -p "$tree/aliases" "$KIT_SYS/class/net/wlan0/phy80211" "$KIT_SYS/class/net/end0"
   touch "$tree"/aliases/{wifi0,bluetooth0}
   input 0 platform/usb1/1-1 ID_INPUT=1 ID_INPUT_KEYBOARD=1
@@ -75,8 +76,13 @@ $bluetooth"
 macbook; rm "$KIT_SYS/class/input/event4" "$work/firmware"; expect "a MacBook in a kit without its firmware" <<< "$keys
 skip the trackpad (no firmware in the kit)
 skip Wi-Fi and Bluetooth (no firmware in the kit)"
-mac; rm -r "$KIT_SYS/class/net/wlan0"; echo 'b false' > "$work/powered"; expect "no Wi-Fi interface, Bluetooth off" <<< "FAIL the Mac has Wi-Fi, but SteamOS has no such interface
-FAIL the Mac has Bluetooth, but SteamOS has it not turned on"
+mac; rm -r "$KIT_SYS/class/net/wlan0"; echo 'b false' > "$work/powered"; expect "no Wi-Fi interface, Bluetooth turned off by Steam" <<< "FAIL the Mac has Wi-Fi, but SteamOS has no such interface
+FAIL Bluetooth is off, although it can be turned on (devices found: 1): Steam turned it off, or bluetoothd left it off"
+if [[ $(< "$work/powered") == 'b false' ]]; then echo "ok    Bluetooth is off again"; else echo "FAIL  Bluetooth is off again"; status=1; fi
+mac; echo 'b false' > "$work/powered"; touch "$work/stuck"; expect "Bluetooth that stays off" <<< "$wifi
+FAIL the Mac has Bluetooth, but it cannot be turned on"
+mac; : > "$work/powered"; expect "no Bluetooth adapter" <<< "$wifi
+FAIL the Mac has Bluetooth, but SteamOS has no such adapter"
 mac; : > "$work/signals"; expect "no network in reach" <<< "FAIL Wi-Fi finds no network (wlan0)
 $bluetooth"
 mac; rm "$tree"/aliases/*; expect "a Mac with neither radio in its device tree" <<< "skip Wi-Fi (not in the device tree)

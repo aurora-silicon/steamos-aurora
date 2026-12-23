@@ -155,7 +155,10 @@ CASES = {
     # One try takes two minutes.
     'receiver-hangs': {'wait': 200, 'events': [(STEP.format(2), 0, 'receiver-hangs')], 'result': 'PASS, without the update and slot B', 'reports': ['1-install'], 'screen': 'has not arrived'},
     # One failed check does not cost the other steps. What has to stop the test does.
-    'check-fails': {'arguments': 'kit.stages=all test.case=check-fails', 'result': 'FAIL (2. A: checks)', 'reason': 'a check that fails', 'alive': range(1, 9)},
+    # Not on a disk, no start has the journal of the one before: how the updates
+    # ended is not known, and that is no pass.
+    'check-fails': {'arguments': 'kit.stages=all test.case=check-fails', 'result': 'FAIL (2. A: checks, 3. A: update, 7. A: update)',
+                    'reason': 'a check that fails', 'alive': range(1, 9)},
     'step-stops': {'arguments': 'kit.stages=all test.case=step-stops', 'result': 'FAIL (2. A: checks)', 'reason': 'a check to stop for', 'reports': ['1-install', '2-checks', '2-summary']},
     'emergency': {'arguments': 'test.case=emergency', 'result': 'FAIL (2. A: checks)', 'reason': 'the system stopped in emergency mode', 'reports': ['1-install', '2-summary']},
     'disk-gone': {'arguments': 'test.case=disk-gone', 'result': 'FAIL (1. firstboot: install)', 'reason': 'the test disk did not come back', 'reports': ['1-summary'], 'starts': False},

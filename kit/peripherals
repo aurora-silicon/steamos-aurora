@@ -44,8 +44,11 @@ enabled() {
   done
 }
 
+# "b true" or "b false"; nothing without an adapter.
+bluetooth() { busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>> "$out/devices.txt"; }
+
 check() {
-  local firmware=$1 node path net='' count what
+  local firmware=$1 node path net='' count what was found
   # (Uniq is a serial number.)
   { grep -v '^U: ' /proc/bus/input/devices; ls "$sys/class/net" "$sys/class/bluetooth"; lsmod; } > "$out/devices.txt" 2>&1
   # A Mac mini's chip has this node as well, in a part that is switched off.
@@ -78,14 +81,25 @@ check() {
   if [[ ! -e $tree/aliases/bluetooth0 ]]; then echo "skip Bluetooth (not in the device tree)"
   else
     for _ in $(seq 6); do
-      if [[ $(busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>> "$out/devices.txt") == 'b true' ]]; then
-        # There may be no Bluetooth device in reach.
-        echo "ok Bluetooth is on (devices found: $(timeout 40 bluetoothctl --timeout 20 scan on 2>&1 | grep -c 'NEW.*Device '))"
-        return
-      fi
+      was=$(bluetooth)
+      [[ -z $was ]] || break
       sleep "${KIT_WAIT:-10}"
     done
-    echo "FAIL the Mac has Bluetooth, but SteamOS has it not turned on"
+    # bluetoothd turns it on, but as Steam comes up it goes by a switch of its
+    # own, which the layer sets to on. Whether the adapter works says more about
+    # one that is off.
+    [[ $was != 'b false' ]] || busctl set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b true 2>> "$out/devices.txt"
+    if [[ -z $was ]]; then echo "FAIL the Mac has Bluetooth, but SteamOS has no such adapter"
+    elif [[ $(bluetooth) != 'b true' ]]; then echo "FAIL the Mac has Bluetooth, but it cannot be turned on"
+    else
+      # There may be no Bluetooth device in reach.
+      found="devices found: $(timeout 40 bluetoothctl --timeout 20 scan on 2>&1 | grep -c 'NEW.*Device ')"
+      if [[ $was == 'b true' ]]; then echo "ok Bluetooth is on ($found)"
+      else
+        echo "FAIL Bluetooth is off, although it can be turned on ($found): Steam turned it off, or bluetoothd left it off"
+        busctl set-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered b false 2>> "$out/devices.txt"
+      fi
+    fi
   fi
 }
 

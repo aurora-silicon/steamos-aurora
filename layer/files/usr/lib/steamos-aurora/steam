@@ -45,6 +45,8 @@ pages=()
 /usr/lib/steamos-aurora/steam-fex || echo "steam: Steam keeps Valve's FEX" >&2
 # Windows games run on Proton Experimental (ARM64), unless the user picks another tool.
 /usr/lib/steamos-aurora/steam-compat-default || :
+# Bluetooth stays on, for a keyboard on the sign-in page, until the user turns it off in Steam.
+/usr/lib/steamos-aurora/steam-bluetooth-default || :
 
 # x86 games run through the layer's FEX, the Steam compatibility tool
 # "FEX (Aurora)", which also reads the 32-bit runtime's library paths. FEX

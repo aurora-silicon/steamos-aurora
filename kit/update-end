@@ -1,0 +1,27 @@
+#!/bin/bash
+# How an update ended. At the restart after it, what changed since then is
+# copied to the new slot, and SteamOS's migrations run over that there. The
+# layer does it (steamos-aurora-finish-update.service), or SteamOS's own
+# holo-post-update-shutdown.service with a layer that leaves it to that. What
+# they said is only in the next start's journal. That they said nothing wrong is
+# not enough: once systemd has taken the journal down, nobody hears them. So
+# they must also have said that they got to the end.
+#
+# usage: update-end STEP < JOURNAL     the journal of all the kit's starts;
+#                                      prints what is wrong with STEP's update
+set -euo pipefail
+awk -v step="${1:?usage: update-end STEP < JOURNAL}" '
+  # Every start has the marks of those before it once more.
+  index($0, "aurora-kit: step " step " begins") { begun = 1 }
+  begun && index($0, "aurora-kit: step " (step + 1) " begins") { ended = 1; exit }
+  !begun { next }
+  match($0, /(holo-post-update-shutdown|finish-update)\[[0-9]+\]: /) {
+    said = substr($0, RSTART + RLENGTH)
+    if (said ~ /^(Warning|Error): |^steamos-aurora finish-update: .*(failed|did not|not known)/) wrong = wrong == "" ? said : wrong
+  }
+  /holo-post-update-shutdown\[[0-9]+\]: migrate_|finish-update\[[0-9]+\]: steamos-aurora finish-update: slot [AB] is up to date/ { done = 1 }
+  END {
+    if (!ended) print "the journal of all starts does not have step " step " and the one after it"
+    else if (wrong != "") print "at the restart after the update: " wrong
+    else if (!done) print "the journal does not show that SteamOS'\''s migrations ran in the new slot at the restart after the update"
+  }'

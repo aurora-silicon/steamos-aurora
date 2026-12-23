@@ -15,4 +15,9 @@ if [[ $(< "$kit/step") == 2 ]]; then
 fi
 # shellcheck source=disk/usr/lib/kit-network/start
 if [[ -e /usr/lib/kit-network/start ]]; then source /usr/lib/kit-network/start; fi
+# What the layer says at the restart after an update, for the next start to read.
+if [[ $task == update ]]; then
+  systemd-run --quiet --unit=finish-update --remain-after-exit --property=Type=oneshot --property=SyslogIdentifier=finish-update \
+    --property='ExecStop=/usr/bin/echo steamos-aurora finish-update: slot B is up to date' /usr/bin/true
+fi
 finish_step

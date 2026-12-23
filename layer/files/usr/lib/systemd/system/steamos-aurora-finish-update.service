@@ -1,0 +1,29 @@
+# At the restart after an update SteamOS copies /var to the new slot once more
+# and runs the new slot's migrations again. Its own unit for that
+# (holo-post-update-shutdown, off in layer/masked) starts while systemd already
+# unmounts everything, and systemd has no way to order a start before that. A
+# stop it can order: this unit is active for as long as SteamOS runs, does the
+# work when it is stopped, and only then lets go of what it came after.
+[Unit]
+Description=Hook for the Restart After a SteamOS Update
+DefaultDependencies=no
+# Stopped after everything that is started normally, NetworkManager and the
+# session among it, and after systemd has saved the brightness of screen and
+# keyboard. Before the file systems and the journal's.
+Before=sysinit.target system-systemd\x2dbacklight.slice
+After=local-fs.target systemd-journal-flush.service
+WantsMountsFor=/var /tmp
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStop=/usr/lib/steamos-aurora/finish-update
+# Like SteamOS's: a slow disk gets the time that the restart itself has, 30 min.
+TimeoutStopSec=infinity
+# Its mounts end with it.
+PrivateMounts=yes
+
+[Install]
+WantedBy=sysinit.target

@@ -40,11 +40,12 @@ done
 holds() { "${@:2}" || { echo "not so in this kit: $1"; exit 1; }; echo "$1"; }
 holds "gamescope from ${GAMESCOPE_COMMIT:0:9}" test -x layer/usr/bin/gamescope
 holds "the /esp fix is in it" test -f layer/usr/lib/systemd/system/aurora-peripherals.service.d/50-steamos-aurora.conf
-for file in usr/lib/steamos-aurora/{steam,fetch-layer,slot-setup} usr/lib/rauc/post-install.sh usr/share/wireplumber/wireplumber.conf.d/60-steamos-aurora-speakers-off.conf; do
+for file in usr/lib/steamos-aurora/{steam,steam-bluetooth-default,fetch-layer,slot-setup,finish-update} usr/lib/rauc/post-install.sh usr/lib/systemd/system/steamos-aurora-finish-update.service usr/share/wireplumber/wireplumber.conf.d/60-steamos-aurora-speakers-off.conf; do
   holds "this commit's $file" cmp "$repo/layer/files/$file" "layer/$file"
 done
 holds "the launcher's FEX fix is in it" grep -q STEAM_COMPAT_DATA_PATH layer/usr/lib/steamos-aurora/steam
 holds "the layer hides the speakers in every profile" grep -q 'alsa\.id' layer/usr/share/wireplumber/wireplumber.conf.d/60-steamos-aurora-speakers-off.conf
+holds "SteamOS's own unit for the end of an update is masked" test "$(readlink layer/usr/lib/systemd/system/holo-post-update-shutdown.service)" = /dev/null
 holds "an update takes the slot's own layer first" grep -q '^for layer in /var/boot/steamos-aurora/layer ' layer/usr/lib/steamos-aurora/fetch-layer
 for unit in speakerguardd-v2 aurora-speaker-upgrade; do
   holds "$unit is masked" test "$(readlink "kit/run/systemd/system/$unit.service")" = /dev/null
