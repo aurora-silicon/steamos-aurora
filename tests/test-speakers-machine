@@ -330,7 +330,7 @@ ExecStart=$this session"
       mv /usr/bin/systemctl /usr/lib/systemd/systemctl
       stand_in /usr/bin/systemctl <<'SH'
 real=/usr/lib/systemd/systemctl
-[[ $* != "kill "*" speakerguardd-v2.service" ]] || exec sleep infinity
+[[ $* != "kill "*" speakerguardd-v2.service" ]] || { : > /run/check-waits; exec sleep infinity; }
 "$real" "$@"; status=$?
 if [[ $case == started-meanwhile && $* == "stop aurora-speaker-upgrade.service speakerguardd-v2.service "* && ! -e /run/started-meanwhile ]]; then
   : > /run/started-meanwhile
@@ -395,7 +395,9 @@ case $1 in
       watch-ended) after 'zeros into'; pkill -KILL -f 'kit/sinks$' ;;
       watch-hangs) after 'zeros into'; pkill -STOP -u steamos -x jq ;;
       stopped-step-3) after 'zeros into'; systemctl stop kit-sound.service ;;
-      killed-step-2 | started-meanwhile) after '^ok speakerguardd runs'; kill_it ;;
+      # Not before it waits: this machine's kernel can panic when a program is
+      # killed while it starts another one.
+      killed-step-2 | started-meanwhile) until [[ -e /run/check-waits ]]; do sleep 0.1; done; kill_it ;;
       killed-upgrade) until pgrep -f speakerguardd-selfcheck > /dev/null; do sleep 0.1; done; kill_it ;;
       killed-failing) until [[ -e /run/systemd/system/speakerguardd-v2.service.d/90-test.conf ]]; do sleep 0.05; done; kill_it ;;
       killed-step-3 | killed-twice) after 'zeros into'; kill_it ;;&

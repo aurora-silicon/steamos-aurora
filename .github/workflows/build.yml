@@ -1,4 +1,4 @@
-name: The kit's silence (temporary)
+name: Build
 # Builds the Aurora layer inside SteamOS's own root filesystem, which each run
 # downloads from Valve and checks against Valve's signature. SteamOS never
 # leaves the runner: no artifact, cache or log holds any of it. Then the
@@ -14,8 +14,8 @@ defaults:
   run:
     shell: bash
 concurrency:
-  group: kit-silence-layer
-  cancel-in-progress: true
+  group: build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   RELEASE: 0.4.5
   WORK: /home/runner/steamos-aurora
@@ -23,9 +23,42 @@ env:
   # head until it merges).
   INSTALLER_COMMIT: 5b2e638a82e273b152b80b51a3b9efdef09dc69a
 jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Shell scripts
+        run: |
+          pipx install shellcheck-py==0.11.0.1 > /dev/null
+          .github/scripts/check-shell
+      - name: Python scripts
+        run: |
+          git grep -lE '^#!/usr/bin/(env )?python3' | while read -r script; do
+            python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$script"
+          done
+      - name: Steam's default compatibility tool
+        run: tools/test-steam-compat-default
+      - name: The Mac's own kernel arguments in each slot
+        run: tools/test-slot-arguments
+      - name: No name for the speakers' PCM
+        run: tools/test-speaker-pcm
+      - name: The partitions' names in the initramfs
+        # As root: Ubuntu lets no other user mount in a namespace of its own.
+        run: sudo tools/test-partsets
+      # The guard's part that needs no container.
+      - name: No speakers without their protection
+        run: |
+          tools/test-speaker-rule
+          tools/test-speaker-guard
+
   image:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
+    outputs:
+      uploaded: ${{ steps.uploaded.outcome }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -82,11 +115,24 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder tools/check-image /work/image/bundle
           sudo chown -R "$(id -u):$(id -g)" "$WORK/image/bundle"
           tar -C "$WORK/image" --sparse -cf - bundle | zstd -T0 -q -o "$WORK/image.tar.zst"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: uploaded
+        with:
+          name: image
+          path: /home/runner/steamos-aurora/image.tar.zst
+          compression-level: 0
+          retention-days: 7
       - name: Assemble and check the installer payload
         run: |
           tools/assemble-payload installer "$WORK/image/bundle" "$WORK/payload"
           tools/check-payload "$WORK/payload" "$WORK/image/bundle" installer
           { echo '### First-boot image'; echo '```'; cat "$WORK/image/bundle/image.json"; ls -l "$WORK/payload" "$WORK/image.tar.zst"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: payload
+          path: /home/runner/steamos-aurora/payload
+          compression-level: 0
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -95,3 +141,342 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  kit:
+    needs: image
+    if: ${{ !cancelled() && needs.image.outputs.uploaded == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    outputs:
+      uploaded: ${{ steps.uploaded.outcome }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image
+          path: /home/runner/steamos-aurora
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: payload
+          path: /home/runner/steamos-aurora/payload
+      - name: Build the builder container
+        run: .github/scripts/builder builder
+      - name: Build the hardware test kit
+        run: |
+          tar -C "$WORK" --sparse -xf "$WORK/image.tar.zst"
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder kit/build-kit /work/bundle /work/payload /work/kit
+          sudo chown -R "$(id -u):$(id -g)" "$WORK/kit"
+          { echo '### Hardware test kit'; echo '```'; ls -l "$WORK/kit"; cat "$WORK/kit/cmdline"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # Before it is looked at: its tests below then run all the same.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: uploaded
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+          compression-level: 0
+          retention-days: 3
+      - name: The kit refuses to start on this machine
+        run: |
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work:ro" -w /src builder tests/kit-refusal /work/kit
+      - name: What is in the kit
+        run: |
+          git show ec2aed082d162badaaf23de6a42adf6e0995d967:layer/sources > "$WORK/pins"
+          docker run --rm --privileged --security-opt apparmor=unconfined \
+            -v "$PWD:/src:ro" -v "$WORK:/work" -w /src builder .github/scripts/kit-content /work/kit /work/pins
+          cat "$WORK/kit/SHA256SUMS"; sha256sum "$WORK/kit/SHA256SUMS"
+
+  # By itself: the tests of the kit don't wait for it.
+  names:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build the builder container
+        run: .github/scripts/builder builder
+      - name: Names and partitions while udev loses reloads or probes the disk
+        run: |
+          units=(systemd-udevd-control.socket systemd-udevd-kernel.socket systemd-udevd.service)
+          sudo systemctl stop "${units[@]}"
+          mkdir -p "$WORK/race"
+          docker run --rm --privileged --security-opt apparmor=unconfined --network host \
+            -v /dev:/dev -v "$PWD:/src:ro" -v "$WORK/race:/work" -e TMPDIR=/work -w /src builder \
+            bash -euc 'tools/test-partsets; tests/partition-race 3; tests/partition-race 5 slow-disk; tests/partition-race 10 slow-disk without-lock'
+          sudo systemctl start "${units[@]}"
+
+  boot:
+    needs: kit
+    if: ${{ !cancelled() && needs.kit.outputs.uploaded == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # A Mac without a screen, where every step passes; and one check that
+        # fails, on a machine with one, which must not end the test.
+        run: [no-screen, failed-check]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+      # In RAM, as on a Mac: two slots take most of what this machine has.
+      - name: The kit, without a Mac
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          sudo modprobe zram || sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null
+          sudo fallocate -l 8G /kit-boot.swap
+          sudo chmod 600 /kit-boot.swap
+          sudo mkswap /kit-boot.swap > /dev/null
+          sudo swapon /kit-boot.swap
+          sudo tests/kit-boot --${{ matrix.run }} "$WORK/kit" "$WORK/kit-boot" "$WORK/valve"
+      - name: What the slots showed, and the memory they took
+        if: always()
+        run: |
+          mkdir "$WORK/last"
+          [[ -d $WORK/kit-boot/report ]] || { echo "the kit did not start"; exit; }
+          last=$(sudo find "$WORK/kit-boot/report" -name '*.tar.gz' | sort | tail -n 1)
+          sudo tar -C "$WORK/last" -xf "$last"
+          for checks in "$WORK"/last/*/[AB]/checks.txt; do
+            echo "== ${checks#"$WORK/last/"}"
+            sudo grep -E '^(slot|hostname|time zone|keyboard|frame|start|steam|fex)' "$checks"
+          done
+          for file in "$WORK"/last/*/{starts.txt,refused/refused.txt,cut/{rauc,starts,bootconf}.txt}; do
+            if sudo test -e "$file"; then echo "== ${file#"$WORK/last/"}"; sudo tail -n 20 "$file"; fi
+          done
+          for links in "$WORK"/last/*/partsets.txt; do
+            echo "== ${links#"$WORK/last/"}"
+            sudo cat "$links"
+          done
+          sudo awk '/^[0-9][0-9]:/ {t = $1} /zram[1-9]\/mm_stat/ {getline; if ($3 > most) {most = $3; when = t; data = $1}}
+            END {printf "The test disk took at most %.2f GiB of RAM (%s, for %.2f GiB); its limit is %.2f GiB\n", most / 2^30, when, data / 2^30, 24200000 * 1024 * 0.6 / 2^30}' "$WORK/kit-boot/memory.log"
+      # Logs only: Valve's files stay on the runner.
+      - name: Collect the logs
+        if: always()
+        run: |
+          mkdir -p "$WORK/logs"
+          sudo cp -r "$WORK"/kit-boot/{*.log,*.txt,report} "$WORK/logs/" || :
+          sudo dmesg > "$WORK/logs/host-dmesg.txt"
+          sudo chown -R "$(id -u)" "$WORK/logs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-boot-logs-${{ matrix.run }}
+          path: /home/runner/steamos-aurora/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # With nobody at the Mac the result must arrive over the network, or the Mac
+  # must say why not and restart.
+  network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the machine
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/machine:/out" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed squashfs-tools e2fsprogs curl xz > /dev/null
+            /repo/tests/kit-network-machine /out
+            chown -R "$1" /out' _ "$(id -u):$(id -g)"
+      - name: Networks that come late, go away or are never there
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          tests/kit-network "$RUNNER_TEMP/machine" "$RUNNER_TEMP/network"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-network-logs
+          path: ${{ runner.temp }}/network
+          if-no-files-found: ignore
+          retention-days: 14
+
+  silence:
+    needs: kit
+    if: ${{ !cancelled() && needs.kit.outputs.uploaded == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    # More than a hundred virtual machines start, for a minute or two each.
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        part: [1, 2, 3]
+    env:
+      PART: ${{ matrix.part }}/3
+      JOBS: 3
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kit
+          path: /home/runner/steamos-aurora/kit
+      # The kit's files from the kit itself in the place of the checkout's.
+      - name: Take the kit apart
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libarchive-tools > /dev/null
+          mkdir "$RUNNER_TEMP/look"
+          zstd -dcf "$WORK/kit/initramfs.img" | sudo bsdtar -C "$RUNNER_TEMP/look" -xf - --exclude '*kit/bundle*'
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/look"
+          cat "$RUNNER_TEMP/look/kit/version"
+          cp -r "$RUNNER_TEMP/look/kit/." kit/
+          git status --short
+      - name: The machine
+        id: kept
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /home/runner/machine
+          key: silence-machine-v1-${{ hashFiles('tests/kit-silence-machine') }}
+      - name: Build the machine
+        id: machine
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -v "$HOME/machine:/out" archlinux:latest bash -euo pipefail -c '
+            pacman -Syu --noconfirm --needed base-devel bc flex bison perl python xz e2fsprogs curl > /dev/null
+            /repo/tests/kit-silence-machine /out /tmp/cache
+            chown -R "$1" /out' _ "$(id -u):$(id -g)"
+      - name: speakerguardd's own units and aurora-audio's script, from the layer's snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/packages" "$RUNNER_TEMP/speakerguardd"
+          gh release download "$(sed -n 's/^AURORA_SNAPSHOT=//p' layer/sources)" -R aurora-silicon/alarm-aurora -D "$RUNNER_TEMP/packages" \
+            -p 'speakerguardd-v2-*.pkg.tar.xz' -p 'aurora-speaker-upgrade-*.pkg.tar.xz' -p 'aurora-audio-[0-9]*.pkg.tar.xz'
+          for package in "$RUNNER_TEMP"/packages/{speakerguardd,aurora-speaker}-*; do tar -C "$RUNNER_TEMP/speakerguardd" -xf "$package" usr/lib/systemd; done
+          tar -C "$RUNNER_TEMP/speakerguardd" -xf "$(echo "$RUNNER_TEMP"/packages/aurora-audio-[0-9]*)" usr/share/wireplumber/scripts/node/aurora-speaker-default.lua
+      - name: Cards that appear while something plays
+        if: matrix.part == 1
+        run: tests/kit-silence "$HOME/machine" "$RUNNER_TEMP/silence"
+      - name: The check of the speakers' protection
+        if: ${{ !cancelled() && steps.machine.outcome != 'failure' }}
+        run: tests/test-speakers cases "$HOME/machine" "$RUNNER_TEMP/speakers"
+      - name: The same without each of its safeguards
+        if: ${{ !cancelled() && steps.machine.outcome != 'failure' }}
+        run: tests/test-speakers safeguards "$HOME/machine" "$RUNNER_TEMP/safeguards"
+      - name: The same with speakerguardd's own units
+        if: ${{ !cancelled() && steps.machine.outcome != 'failure' }}
+        run: tests/test-speakers cases "$HOME/machine" "$RUNNER_TEMP/units" "$RUNNER_TEMP/speakerguardd/usr/lib/systemd/system"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-silence-logs-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/silence
+            ${{ runner.temp }}/speakers
+            ${{ runner.temp }}/safeguards
+            ${{ runner.temp }}/units
+          if-no-files-found: ignore
+          retention-days: 14
+      # The version whose client kit/README.md says to use, which the kit has too.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        with:
+          repository: aurora-silicon/aura
+          ref: 0941b16483614897eaa40525ea19d15421e9be48 # v1.0.0b23.1
+          path: aura
+          persist-credentials: false
+      # Each by itself: one that fails must not hide the others.
+      - name: What the tests below need
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
+          sudo apt-get install -y -q dosfstools e2fsprogs grub-emu jq mtools util-linux cpio inotify-tools python3-serial python3-construct > /dev/null
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+      - name: What load sends to a Mac
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/kit-load aura/proxyclient "$WORK/kit"
+      - name: The unit tests
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: python3 -B -m unittest discover -s tests
+      - name: What the kit says when it could not look
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/test-kit-safeguards
+      - name: What the GPU's drivers print for a fault
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/test-gpu-faults
+      - name: What a kernel unpacks of the kit's initramfs
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
+          tests/uml "$RUNNER_TEMP/uml"
+          tests/kit-unpack "$RUNNER_TEMP/uml" "$RUNNER_TEMP/unpack" "$WORK/kit"
+      - name: A MacBook's panel
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/test-panel
+      - name: Keys pressed on a keyboard that is none
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
+          sudo modprobe uinput || { sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" > /dev/null; sudo modprobe uinput; }
+          sudo timeout 12 kit/panel-keys watch "$RUNNER_TEMP/keys.txt" &
+          sleep 2; sudo kit/panel-keys press shift up; sudo kit/panel-keys press down; wait || :
+          cat "$RUNNER_TEMP/keys.txt"
+          diff <(cut -d' ' -f2- "$RUNNER_TEMP/keys.txt" | grep ^key) <(printf 'key shift+up\nkey down\n')
+      - name: Every step of a reinstall
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tools/test-reinstall
+      - name: The slots' GRUB
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tools/test-boot-menu
+      - name: The drivers that wait for firmware
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: tests/test-peripherals
+
+  lifecycle:
+    needs: image
+    if: ${{ !cancelled() && needs.image.outputs.uploaded == 'success' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: image
+          path: /home/runner/steamos-aurora
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: payload
+          path: /home/runner/steamos-aurora/payload
+      - name: Free the runner's disk
+        run: .github/scripts/free-disk
+      - name: Install, update, go back and remove
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q squashfs-tools > /dev/null
+          tar -C "$WORK" --sparse -xf "$WORK/image.tar.zst"
+          rm "$WORK/image.tar.zst"
+          sudo tests/lifecycle "$WORK/bundle" "$WORK/payload" "$WORK/lifecycle" "$WORK/valve"
+      # Logs only: the disk image and Valve's files stay on the runner.
+      - name: Collect the logs
+        if: always()
+        run: |
+          mkdir -p "$WORK/logs"
+          sudo cp -r "$WORK"/lifecycle/{*.log,*.txt,*.json,test} "$WORK/logs/" 2> /dev/null || :
+          sudo chown -R "$(id -u)" "$WORK/logs"
+          df -h "$WORK"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: lifecycle-logs
+          path: /home/runner/steamos-aurora/logs
+          if-no-files-found: ignore
+          retention-days: 14
