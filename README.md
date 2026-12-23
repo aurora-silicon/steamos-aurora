@@ -35,3 +35,12 @@ tools/vm-test OUT/image/bundle QEMU_EFI.fd OUT/vm
 4. Run Aurora Installer, choose Aurora SteamOS and install. After the reboot into Linux, the first boot checks the Mac, asks for a Wi-Fi network if there is no wired one, downloads SteamOS from Valve and installs it, then restarts into SteamOS. It writes `aurora/steamos-firstboot-report.txt` to the ESP either way; macOS can read it with `diskutil mount` on the ESP.
 
 Build roots are owned by the account's subordinate IDs; remove them with `unshare --map-auto --map-root-user rm -r -- DIR`.
+
+## Licence
+
+[MIT](LICENSE), except for:
+
+- `layer/patches/gamescope/`: under [gamescope's licence](https://github.com/ValveSoftware/gamescope/blob/master/LICENSE), like the code they change.
+- `keys/`: the public keys and certificates of the projects named in [its README](keys/README.md).
+
+What the build puts into the layer and the image also includes the work of others, each under its own licence.
