@@ -195,6 +195,11 @@ attach() {
   stand_in losetup <<< "case \$* in *-j*) $1 ;; -d*) echo cannot detach \$2; exit 1 ;; *) echo RESULT /dev/loop1 ;; esac"
   inside bash /kit/test-disk attach
 }
+# (test-disk sleeps 0.1 seconds at a time while it waits for that.)
+slow_tee() {
+  stand_in tee <<< '/realbin/sleep 1; exec /realbin/tee "$@"'
+  stand_in sleep <<< '[[ $1 != 0.1 ]] || exec /realbin/sleep "$1"'
+}
 start() { # STEP STARTS WHAT IS BROKEN: after that step of the plan
   local number=0 name
   for name in install checks update checks-and-back checks-and-cut cut-before-starts update checks-after-cuts; do
@@ -387,6 +392,7 @@ cases=(
   'the test disk again, its loop gone by itself, all is well|^RESULT /dev/loop1$||attach "[[ -e /gone ]] || { : > /gone; echo /dev/loop0; }"'
   '  it stays in use|the test disk is still in use||attach "echo /dev/loop0"'
   '  whether it is in use is not known|the test disk is still in use||attach "exit 1"'
+  '  what keeps its words is slow|the test disk is still in use|slow_tee|attach "echo /dev/loop0"'
   'after a step that passed, all is well|^RESULT step 3 starts$||start 2 8'
   '  the step has to stop the test|^RESULT FAIL .2\. A: checks.$|fails="2"|start 2 8 stop'
   '  the step broke off|^2\. A: checks *FAIL: the system ended before|fails="2"|start 2 8 broke_off'
