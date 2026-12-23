@@ -8,7 +8,7 @@ if grep -qE 'test\.case=(real-disk|systems-on-disk)' /proc/cmdline; then
     sed '/comp_algorithm/d' /kit/test-disk.real > /kit/test-disk.small
     chmod 755 /kit/test-disk.small
     mount -t tmpfs tmpfs /bundle
-    mkdir -p /bundle/esp/aurora/recovery
+    mkdir -p /bundle/esp/aurora/recovery/
     truncate -s 4M /bundle/{boot,root}.img
     # Room for two slots and home (install), which takes no memory until it is used.
     echo '{"root_bytes": 1468006400, "efi_bytes": 314572800, "efi_volume_id": "12345678", "images": {"boot.img": {"bytes": 4194304}}}' > /bundle/image.json

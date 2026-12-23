@@ -190,7 +190,7 @@ slot_cut() {    # without the other slot's partitions
 }
 lay_out_disk() {    # A file for the disk, and nothing that would write to it.
   sed -i 's/\[\[ -b \$disk \]\]/[[ -f $disk ]]/' kit/lay-out-disk
-  : > dev/sda; mkdir bundle/esp bundle/esp/aurora bundle/esp/aurora/recovery
+  : > dev/sda; mkdir bundle/esp bundle/esp/aurora bundle/esp/aurora/recovery/
   echo '{"efi_bytes": 1048576, "images": {"boot.img": {"bytes": 1048576}}, "root_bytes": 1048576}' > bundle/image.json
   stand_in blockdev <<< '[[ $1 == --getss ]] && echo 4096 || echo 1000000000'
   stand_in flock <<< 'echo "RESULT the disk is written to"; exit 1'
