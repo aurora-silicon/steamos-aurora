@@ -323,13 +323,16 @@ ExecStart=$this session"
     no-zeros) stand_in /usr/bin/pw-cat <<< 'exit 1' ;;
     watch-missing) rm /usr/bin/inotifywait ;;
     no-screen) printf '#!/bin/bash\n: > /run/kit-no-screen\n' > "$kit/screen" ;;
-    # As when a login or an upgrade starts it again.
-    started-meanwhile)
+    # The check waits right before it kills speakerguardd, until meddle has ended
+    # the check: speakerguardd runs then, and is not about to start again. With
+    # the second it does so later, as when a login or an upgrade starts it.
+    killed-step-2 | started-meanwhile)
       mv /usr/bin/systemctl /usr/lib/systemd/systemctl
       stand_in /usr/bin/systemctl <<'SH'
 real=/usr/lib/systemd/systemctl
+[[ $* != "kill "*" speakerguardd-v2.service" ]] || exec sleep infinity
 "$real" "$@"; status=$?
-if [[ $* == "stop aurora-speaker-upgrade.service speakerguardd-v2.service "* && ! -e /run/started-meanwhile ]]; then
+if [[ $case == started-meanwhile && $* == "stop aurora-speaker-upgrade.service speakerguardd-v2.service "* && ! -e /run/started-meanwhile ]]; then
   : > /run/started-meanwhile
   # The layer's speakers-off may hold it back at first.
   for _ in {1..30}; do "$real" start speakerguardd-v2.service; ! "$real" is-active speakerguardd-v2.service || break; sleep 1; done
