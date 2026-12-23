@@ -10,3 +10,6 @@ ExecStart=/usr/lib/steamos-aurora/keyboard-light-keys
 Restart=on-failure
 RestartSec=2
 Slice=session.slice
+
+[Install]
+WantedBy=gamescope-session.service
