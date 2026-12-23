@@ -127,7 +127,7 @@ def inside(client, kit=None, dtb=None, mac='off'):
             elif name == 'P_KBOOT_PREPARE_DT':
                 assert not ssd_out.problems(written[words[0]])
                 # As aura 1.0.0b23.1 on a Mac with an M4: it asks the filter, if it finds it.
-                assert (ssd_out.FILTER in devices) == (mac != 'off'), 'Exception: SYNC. Unhandled exception, rebooting' if mac == 'off' else 'aura needs the filter'
+                assert mac == 'older' or ssd_out.FILTER not in devices, 'Exception: SYNC. Unhandled exception, rebooting'
             elif name == 'P_KBOOT_BOOT':
                 assert not words[0] % (2 << 20) and written[words[0]] == kernel
             return struct.pack('<QqQ', number, 0, value)
@@ -164,7 +164,7 @@ def inside(client, kit=None, dtb=None, mac='off'):
     runpy.run_path(sys.argv[0], run_name='__main__')
     assert set(counts.values()) == {0}, counts
     # In this order, whatever comes between.
-    order = ['P_GET_BASE', 'P_WDT_DISABLE', 'arguments', 'P_KBOOT_SET_INITRD', 'P_KBOOT_PREPARE_DT', 'P_KBOOT_BOOT', 'console']
+    order = ['P_GET_BASE', 'P_WDT_DISABLE', 'arguments', 'P_KBOOT_SET_INITRD', 'P_KBOOT_PREPARE_DT', 'P_WDT_ARM', 'P_KBOOT_BOOT', 'console']
     rest = iter(calls)
     missing = [one for one in order if one not in rest]
     assert not missing, f'no {missing[0]} in its place: {" ".join(calls)}'
@@ -193,11 +193,12 @@ def main():
     version = re.search(r'git clone -b v(\S+) https://github.com/aurora-silicon/aura', (ROOT / 'kit/README.md').read_text())[1]
     failed = 0
 
-    def start(name, *what):
+    def start(name, *what, refused=None):
         nonlocal failed
         done = subprocess.run([sys.executable, '-B', __file__, '--inside', client, *what], capture_output=True, text=True)
-        print(f'{"FAIL" if done.returncode else "ok  "}  {name}')
-        if done.returncode:
+        good = refused in done.stderr if refused and done.returncode else not (refused or done.returncode)
+        print(f'{"ok  " if good else "FAIL"}  {name}')
+        if not good:
             failed += 1
             print('\n'.join(f'        {line}' for line in (done.stdout + done.stderr).splitlines()[-25:]))
     with tempfile.TemporaryDirectory() as directory:
@@ -205,8 +206,8 @@ def main():
             kit = Path(directory) / str(size)
             small_kit(kit, size, version)
             start(f'load: an initramfs of {size} bytes', kit, 'mac.dtb')
-        for mac in 'off', 'on', 'older':
-            start(f"load: the SSD's controller: {mac}", kit, 'mac.dtb', mac)
+        for mac, refused in ('off', None), ('on', "the SSD's controller is not off"), ('older', None):
+            start(f"load: the SSD's controller: {mac}", kit, 'mac.dtb', mac, refused=refused)
     if len(sys.argv) == 3:
         kit = Path(sys.argv[2]).resolve()
         there = re.search(rb'##aura_ver##([!-~]+)\0', (kit / 'aura.bin').read_bytes())[1].decode()

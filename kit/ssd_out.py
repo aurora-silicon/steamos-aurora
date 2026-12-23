@@ -10,6 +10,11 @@ two ways of its own to it, both decided by the tree it is given:
 The nodes stay in the tree: aura looks for the controller's when it has the
 SSD's memory ranges to pass on, and refuses the start without it.
 
+Linux switches off what nothing uses, and in many trees only the SSD's nodes use
+the power domains of the SSD's side of PCIe, or that of its controller. They
+stay on as with the SSD in use (apple,always-on): the rest of PCIe shares parts
+with them, and what that does without is not known.
+
 And find what aura must not look at in its own list of the Mac's devices.
 """
 import re
@@ -17,6 +22,7 @@ import struct
 
 SEP_HANDOFF = 'aurora,sep-handoff-version'
 OFF = b'disabled\0'
+ALWAYS_ON = 'apple,always-on'
 MAGIC = 0xd00dfeed
 FILTER, HIDDEN = b'sart-ans\0', b'sart-off\0'
 # How that list has the name of a device: name, size, value.
@@ -146,12 +152,28 @@ def _ssd(tree):
     return parts, names
 
 
+def _domains(tree, parts):
+    """[(path, node)] of the power domains that the SSD's nodes use."""
+    handles = {node.properties['phandle']: (path, node) for path, node in tree.root.walk() if 'phandle' in node.properties}
+    domains = []
+    for path, node in parts:
+        cells = node.properties.get('power-domains', b'')
+        for at in range(0, len(cells), 4):
+            domain = handles.get(cells[at:at + 4])
+            if not domain or domain[1].properties.get('#power-domain-cells') != bytes(4):
+                raise Refused(f'{path} names a power domain in a way this does not know')
+            domains.append(domain)
+    return domains
+
+
 def problems(blob):
-    """What is left in the tree with which aura, U-Boot or Linux may open the SSD: [] if it is out."""
+    """What is left in the tree with which aura, U-Boot or Linux may open the SSD, or switch off
+    what it shares with the rest: [] if it is out."""
     tree = Tree(blob)
     parts, names = _ssd(tree)
     aliases = tree.root.find('/aliases') or Node('aliases')
     found = [f'{path} is not disabled' for path, node in parts if node.properties.get('status') != OFF]
+    found += [f'{path} may be switched off' for path, node in _domains(tree, parts) if ALWAYS_ON not in node.properties]
     found += [f'the alias {name} is there' for name in sorted({'ans'} & set(aliases.properties) | set(names))]
     found += [f'{path} has {SEP_HANDOFF}' for path, node in tree.root.walk() if SEP_HANDOFF in node.properties]
     # What aura writes when it has taken over the SEP.
@@ -170,6 +192,8 @@ def take_out(blob):
     aliases.properties.pop('ans', None)
     for _, node in parts:
         node.properties['status'] = OFF
+    for _, node in _domains(tree, parts):
+        node.properties[ALWAYS_ON] = b''
     for _, node in tree.root.walk():
         node.properties.pop(SEP_HANDOFF, None)
     changed = tree.blob()
@@ -180,15 +204,20 @@ def take_out(blob):
 
 def unpowered_filter(mac, read32):
     """Where the list of the Mac's devices has the name of the filter that says which memory
-    the SSD's controller may use (its SART), if the controller has no power. None if it has,
-    or if aura doesn't look at the filter.
+    the SSD's controller may use (its SART). None if aura doesn't look at the filter.
 
     On a Mac with an M4 or newer, aura keeps Linux out of that memory. It asks the filter when
     no earlier aura told it the ranges, and one started over the proxy is told nothing, even if
     the aura before it has switched the controller off. A filter without power doesn't answer:
     aura 1.0.0b23.1 takes an exception, and the Mac restarts. A controller without power uses
-    no memory, so aura needs none of this. mac is the proxy client's ProxyUtils; read32 is only
-    used on the power manager, which always answers."""
+    no memory, so aura needs none of this.
+
+    With power it is refused: on an M4, the PCIe setup of an aura that did not start the SSD
+    itself fails on a running controller (the comment in aura's nvme.c, at
+    nvme_post_m4_keeps_live()), and the kit wants it off anyway.
+
+    mac is the proxy client's ProxyUtils; read32 is only used on the power manager, which
+    always answers."""
     devices = mac.adt
     # As aura's nvme_post_m4().
     if '/arm-io/ans' not in devices or not {'nvme-secure-bar', 'nvme-secure-reg-layout'} & set(devices['/arm-io/ans']._properties):
@@ -197,10 +226,9 @@ def unpowered_filter(mac, read32):
     if len(controllers) != 1:
         raise Refused(f"the power manager has {len(controllers)} devices for the SSD's controller, not one")
     power = read32(devices.pmgr_dev_get_addr(controllers[0]))
-    if power >> 4 & 0xf == 0xf:
-        return None
     if power >> 4 & 0xf:
-        raise Refused(f"the SSD's controller is neither on nor off ({power:#x})")
+        raise Refused(f"the SSD's controller is not off ({power:#x}). The aura that starts the kit's has to switch it off, "
+                      'and says "nvme: ANS powered off" then')
     names = [found.end() for found in FILTER_NAME.finditer(mac.get_adt())]
     if len(names) != 1:
         raise Refused(f"the Mac's list of its devices names the SSD's filter {len(names)} times, not once")

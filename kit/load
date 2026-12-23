@@ -7,9 +7,10 @@ initramfs: here it gets as much as the kit needs.
 The Mac's internal SSD is never started, and no data on it is read or written.
 aura would do both while it prepares most of the kit's device trees for Linux,
 so the SSD is taken out of the tree first (ssd_out.py), and no option turns that
-off. On a Mac with an M4 or newer, aura still reads the SART registers of the
-SSD's controller if that has power, and switches on the power of PCIe with the
-SSD's part of it. Neither starts the SSD.
+off. On a Mac with an M4 or newer, aura still switches on the power of PCIe with
+the SSD's part of it, which does not start the SSD. There the aura before the
+kit's must have switched the SSD's controller off: load refuses the start
+otherwise.
 
 usage: load PROXYCLIENT KIT_DIR DTB [ARGUMENT...] [-- LOADER_OPTION...]
   PROXYCLIENT    the proxyclient directory of aura's source, of the kit's version
@@ -177,6 +178,10 @@ def main():
         def kboot_boot(address):
             if not prepared:
                 sys.exit('load: tools/linux.py starts Linux in a way load does not know. Nothing was started')
+            # For a hang from here on. Linux's driver finds it running, and the kernel feeds
+            # it until the kit's first program does.
+            if proxy.wdt_arm(178):
+                print("load: aura can't start this Mac's watchdog. If the kernel hangs early, only a reset from outside helps")
             return boot(address)
 
         proxy.kboot_prepare_dt, proxy.kboot_boot = prepare_dt, kboot_boot
