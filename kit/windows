@@ -109,7 +109,9 @@ show() { # NAME
 
 # One program. All that it started ends with it, also when it hangs.
 run() { # ROUND WORDS PROTON BITS TEST
-  local name=$1-$4-$5 words=$2 proton=$3 status=0 good=0 bad=0 results=3 word rest shower log library program
+  local name=$1-$4-$5 words=$2 proton=$3 status=0 good=0 bad=0 results=3 word rest shower library program
+  local -a logs=()
+  local file size limit=4194304 keep=1048576
   local unit=kit-windows-$name.scope seconds=${KIT_WINDOWS_LIMIT:-90}
   # The first one makes the prefix. A game makes the driver compile a lot.
   [[ -d $work/prefix-$1 && $5 != game-* ]] || seconds=$(( seconds * 2 ))
@@ -128,8 +130,11 @@ run() { # ROUND WORDS PROTON BITS TEST
   mkdir -p "$work/prefix-$1" "$work/logs/$name" "$out/$name"
   show "$name" &
   shower=$!
+  # Suppress +seh/+unwind trace spam (32-bit runs can dump hundreds of MiB into
+  # PROTON_LOG) while keeping err: lines and +loaddll for the native DLL check.
   env -i "${environment[@]}" STEAM_COMPAT_DATA_PATH="$work/prefix-$1" STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam" \
-    SteamAppId="$app" SteamGameId="$app" PROTON_LOG=1 PROTON_LOG_DIR="$work/logs/$name" DXVK_LOG_LEVEL=info VKD3D_DEBUG=info \
+    SteamAppId="$app" SteamGameId="$app" PROTON_LOG=1 PROTON_LOG_DIR="$work/logs/$name" \
+    WINEDEBUG="-all,err+all,+timestamp,+pid,+tid,+loaddll" DXVK_LOG_LEVEL=info VKD3D_DEBUG=info \
     systemd-run --user --scope --quiet --collect --unit="$unit" -p RuntimeMaxSec="$seconds" -p TimeoutStopSec=15 -- \
     "${pages[@]}" "$work/runtime/_v2-entry-point" --verb=waitforexitandrun -- \
     "$proton/proton" waitforexitandrun "${program[@]}" \
@@ -137,7 +142,6 @@ run() { # ROUND WORDS PROTON BITS TEST
   systemctl --user stop "$unit" 2> /dev/null
   kill "$shower" 2> /dev/null; wait "$shower" 2> /dev/null
   [[ -z ${client:-} ]] || layer "${before:-769}"
-  cp -r "$work/logs/$name/." "$out/$name/"; rm -rf -- "${work:?}/logs/$name"
   while read -r word rest; do
     rest=${rest%$'\r'}
     case $word in
@@ -145,14 +149,24 @@ run() { # ROUND WORDS PROTON BITS TEST
       FAIL) bad=1; echo "FAIL $words: $rest" ;;
       note) echo "note $words: $rest" ;;
     esac
-  done < <((( ! results )) || cat "$out/$name/output.txt" 2>&1)
+  done < <((( ! results )) || cat "$work/logs/$name/output.txt" 2>&1)
   # That these are DXVK and vkd3d-proton, on the layer's driver, and not Wine's own.
   if [[ $5 == *d3d1* ]]; then
-    log=$(cat "$out/$name"/steam-*.log 2> /dev/null)
-    echo "note $words: the driver is $(sed -n 's/^.*Found device: //p' <<< "$log" | tail -n 1)"
+    logs=("$work/logs/$name"/steam-*.log)
+    echo "note $words: the driver is $(sed -n 's/^.*Found device: //p' "${logs[@]}" 2> /dev/null | tail -n 1)"
     if [[ $5 == *d3d12 ]]; then library=d3d12core; else library=d3d11; fi
-    grep -qiE "Loaded .*[^a-z0-9]$library\.dll\" .*: native" <<< "$log" || { bad=1; echo "FAIL $words: $5, $4 bit, ran without Proton's own $library.dll ($name/)"; }
+    grep -qiE "Loaded .*[^a-z0-9]$library\.dll\" .*: native" "${logs[@]}" 2> /dev/null || { bad=1; echo "FAIL $words: $5, $4 bit, ran without Proton's own $library.dll ($name/)"; }
   fi
+  # Cap oversized Proton logs before copying into $out (/run/user tmpfs).
+  for file in "$work/logs/$name"/steam-*.log; do
+    [[ -f $file ]] || continue
+    size=$(stat -c %s "$file")
+    if (( size > limit )); then
+      { head -c "$keep" "$file"; printf '\n... truncated %d bytes of %s ...\n' $(( size - 2 * keep )) "${file##*/}"; tail -c "$keep" "$file"; } > "$file.trim"
+      mv "$file.trim" "$file"
+    fi
+  done
+  cp -r "$work/logs/$name/." "$out/$name/"; rm -rf -- "${work:?}/logs/$name"
   # Each test has three things to say, the import nothing.
   (( bad )) || { (( status == 0 && good == results )) || echo "FAIL $words: $5, $4 bit, ended with status $status and $good of $results results ($name/)"; }
 }
