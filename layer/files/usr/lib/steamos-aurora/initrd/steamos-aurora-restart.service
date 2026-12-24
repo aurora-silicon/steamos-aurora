@@ -1,0 +1,12 @@
+[Unit]
+Description=Restart after a failed start
+# The initramfs's emergency mode has no shell (root is locked), so a slot
+# that cannot start would wait there for good. The restart counts as one
+# failed start; after three the slot's GRUB starts the other slot.
+DefaultDependencies=no
+Conflicts=shutdown.target
+SuccessAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sleep 30

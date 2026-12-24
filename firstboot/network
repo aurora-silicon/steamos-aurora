@@ -57,9 +57,10 @@ while :; do
     items+=("$i" "$(printf '%-32s %-10s %s' "$name" "$(printf '%*s' "$bars" '' | tr ' ' '#')" "$security")")
   done
   items+=(scan "Scan again" hidden "Hidden network…")
+  # With its rows counted: left to itself, dialog can leave the last one out.
   choice=$(ask --no-tags --title "Wi-Fi" --cancel-label "Scan again" --menu \
     "SteamOS downloads about 4.5 GB from Valve. Choose a network with the arrow keys and Enter, or connect USB Ethernet and choose Scan again." \
-    0 0 0 "${items[@]}")
+    0 0 $(( ${#items[@]} / 2 )) "${items[@]}")
   case $? in
     0) ;;
     1 | 255) choice=scan ;;  # its Scan again button, or Esc

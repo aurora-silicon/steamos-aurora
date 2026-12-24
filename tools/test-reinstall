@@ -1,0 +1,398 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run the first-boot installer over a finished SteamOS install and stop it at
+# every step, once by an error and once by a power cut, then take the disk as a
+# power cut before every single command would leave it. Up to the first write to the installed system the
+# ESP must stay as it was, so that the Mac starts SteamOS; after it, starting
+# the Mac must resume the install without a question.
+#
+# Installing again promises that games and files stay: home has to come through
+# it as it was, and one that cannot be read has to stop it, not be formatted.
+#
+# The ESP has the Aurora installer's folder, aurora/recovery/, from the start, as
+# on every Mac: it is no sign that SteamOS is installed.
+#
+# firstboot, recovery and install-steamos are the real ones. The disk, the
+# network, the console, slot-setup and Valve's files are stand-ins: the
+# partitions are directories. Only home's holds a real file system, in a file,
+# for the real mkfs.ext4 and blkid. A cut loses no cached writes here, so this
+# checks the order of the steps, not their syncs.
+#
+# usage: test-reinstall     needs jq, setsid, blkid and mkfs.ext4; no root, no
+#                           disk, no network
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+code=$work/code bin=$work/bin homes=$work/homes
+mkdir -p "$code" "$bin" "$homes"
+PATH=$PATH:/usr/sbin:/sbin
+BLKID=$(command -v blkid) MKFS=$(command -v mkfs.ext4)
+export BLKID MKFS
+
+# The scripts, with each path of the running system inside one Mac's directory.
+for script in firstboot recovery install-steamos; do
+  sed -E 's|/usr/lib/steamos-aurora|$MAC/lib|g; s|/run/steamos-firstboot|$MAC/run|g; s|/dev/tty|/dev/null|g
+    s|/sys/firmware/devicetree/base|$MAC/dt|g; s|/dev/disk/by-partuuid|$MAC/by-partuuid|g
+    s|/dev/\$\(lsblk|$MAC/dev/$(lsblk|g; s| -b \$| -e $|g' "$root/firstboot/$script" > "$code/$script"
+  chmod +x "$code/$script"
+done
+cp "$root/firstboot/partitions.conf" "$code/"
+stand_in() { { echo "#!/bin/sh"; cat; } > "$1"; chmod +x "$1"; }
+
+# step NAME: where a run can be stopped (STOP, HOW=error or off).
+stand_in "$bin/step" <<'SH'
+echo "$1" >> "$MAC/steps"
+[ "$1" = "${STOP:-}" ] || exit 0
+[ "$HOW" = off ] && kill -9 0
+exit 1
+SH
+stand_in "$code/keyboard" <<< 'step keyboard'
+stand_in "$code/network" <<< 'step network'
+stand_in "$code/slot-setup" <<'SH'
+step slot-setup || exit 1
+echo "slot A" > "$4/grub.cfg"
+SH
+cat > "$code/valve-bundle.sh" <<'SH'
+valve_die() { echo "valve-bundle: $*" >&2; exit 1; }
+valve_url() { echo "$1"; }
+valve_split() { step split || valve_die "bad signature length"; }
+valve_verify() { step signature || valve_die "signature does not verify"; }
+valve_unpack() { step unpack || valve_die "cannot unpack bundle"; mkdir "$1/bundle"; echo index > "$1/bundle/rootfs.img.caibx"; }
+valve_manifest() {
+  case $2 in
+    update.version) step build && echo 1 || echo 2 ;;
+    image.rootfs.size) step size && echo 1048576 || echo 1048577 ;;
+  esac
+}
+valve_extract() { # DIR STORE TARGET
+  echo "half of a new SteamOS" > "$3/system"
+  step extract || valve_die "rebuilding the rootfs failed"
+  mkdir -p "$3/usr/lib/steamos-efi/aarch64-efi" "$3/var"
+  echo steamcl > "$3/usr/lib/steamos-efi/aarch64-efi/steamcl.efi"
+  cp "$BOOTCONF" "$3/usr/lib/steamos-efi/steamos-bootconf"
+  echo "new SteamOS" > "$3/system"
+}
+SH
+export BOOTCONF=$work/bootconf
+stand_in "$BOOTCONF" <<'SH'
+step bootconf || exit 1
+echo "$*" | sed 's/.*--image/--image/' > "$2/A.conf"
+SH
+
+# The disk: a line "NAME PARTUUID" for each partition in $MAC/parts, its
+# filesystem in $MAC/dev/NAME, its label in $MAC/labels/NAME.
+stand_in "$bin/blkid" <<'SH'
+for last; do :; done
+case $last in */home) [ -e "$last/filesystem" ] || exit 2; exec "$BLKID" "$@/filesystem" ;; esac
+case "$1 $2" in
+  "-t PARTUUID="*) name=$(awk -v u="${2#PARTUUID=}" '$2 == u {print $1}' "$MAC/parts") ;;
+  "-t UUID=boot") name=boot ;;
+  "-o value") cat "$MAC/labels/${last##*/}"; exit ;;
+esac
+[ -n "$name" ] && echo "$MAC/dev/$name"
+SH
+stand_in "$bin/lsblk" <<'SH'
+case $2 in
+  PKNAME) echo disk ;;
+  PARTUUID) awk -v n="${3##*/}" '$1 == n {print $2}' "$MAC/parts" ;;
+esac
+SH
+stand_in "$bin/sfdisk" <<'SH'
+[ "$1" = -J ] || { echo "sfdisk: the test's disk is partitioned already" >&2; exit 1; }
+jq -Rn --arg dev "$MAC/dev" '{partitiontable: {partitions:
+  [inputs | split(" ") | {node: ($dev + "/" + .[0]), uuid: (.[1] | ascii_upcase), start: input_line_number, size: 1}]}}' "$MAC/parts"
+SH
+stand_in "$bin/blockdev" <<'SH'
+case $1 in
+  --getss) echo 4096 ;;
+  --getsize64) step room && echo 1048576 || echo 4096 ;;
+esac
+SH
+stand_in "$bin/udevadm" <<'SH'
+[ "$1" = wait ] || exit 0
+step partitions && [ -e "$3" ]
+SH
+stand_in "$bin/mount" <<'SH'
+for last; do from=${to:-}; to=$last; done
+rmdir "$to" && ln -s "$from" "$to"
+SH
+stand_in "$bin/umount" <<< 'unlink "$1" && mkdir "$1"'
+stand_in "$bin/mountpoint" <<< '[ -L "$2" ]'
+stand_in "$bin/findmnt" <<< 'readlink "$3"'
+stand_in "$bin/mkfs.vfat" <<'SH'
+step mkfs || exit 1
+find "${3:?}/" -mindepth 1 -delete
+echo "$2" > "$MAC/labels/${3##*/}"
+SH
+stand_in "$bin/mkfs.ext4" <<'SH'
+for last; do [ "${previous:-}" = -L ] && label=$last; previous=$last; done
+find "${last:?}/" -mindepth 1 -delete
+echo "$label" > "$MAC/labels/${last##*/}"
+case $last in */home) truncate -s 2M "$last/filesystem"; exec "$MKFS" "$@/filesystem" ;; esac
+SH
+stand_in "$bin/curl" <<'SH'
+step download || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
+while [ "$1" != -o ]; do shift; done
+echo bundle > "$2"
+SH
+# A full ESP: what fits of the copy stays behind.
+stand_in "$bin/cp" <<'SH'
+for last; do :; done
+case $last in *.EFI.new) step esp-copy || { printf part > "$last"; exit 1; } ;; esac
+exec /usr/bin/cp "$@"
+SH
+stand_in "$bin/dialog" <<'SH'
+echo question >> "$MAC/steps"
+case "$ANSWER $*" in
+  "restart "*--menu*) echo restart >&3 ;;
+  *--menu*) step menu || exit 255; echo reinstall >&3 ;;
+  "back "*--yesno*) exit 1 ;;
+  *--yesno*) step confirm || exit 255 ;;
+esac
+SH
+for name in clear dmesg iw sync; do stand_in "$bin/$name" <<< ''; done
+stand_in "$bin/systemctl" <<< 'echo "$1" >> "$MAC/steps"'
+
+# Before each command of the three scripts, while CUTS names a directory: the
+# disk as a power cut would leave it there, once for each change.
+cat > "$work/cuts.sh" <<'SH'
+set -T
+trap '"$SNAPSHOT"' DEBUG
+SH
+export SNAPSHOT=$work/snapshot
+stand_in "$SNAPSHOT" <<'SH'
+printf . >> "$CUTS/commands"
+now=$(cd "$MAC" && find dev labels -printf '%p %i %s %T@\n' | cksum | tr ' ' -)
+[ -e "$CUTS/$now" ] || cp -a "$MAC/dev" "$MAC/labels" "$(mkdir "$CUTS/$now" && echo "$CUTS/$now")/"
+SH
+
+# What a home partition can hold, HOMES/KIND.
+"$MKFS" -q -F -L home "$homes/home" 2M
+"$MKFS" -q -F -L games "$homes/games" 2M
+# Its first 4 KiB are gone, and with them the superblock. The files are there.
+{ head -c 4096 /dev/zero; tail -c +4097 "$homes/games"; } > "$homes/damaged"
+truncate -s 2M "$homes/nothing"
+{ printf 'LUKS\xba\xbe\0\1aes\0'; head -c 4096 /dev/urandom; } > "$homes/luks"
+truncate -s 2M "$homes/luks"
+
+# What the Aurora installer leaves on the ESP for macOS's recovery.
+installer=$work/installer
+mkdir -p "$installer/Aurora Installer.app/Contents/MacOS"
+echo app > "$installer/Aurora Installer.app/Contents/MacOS/OmarchyRecovery"
+echo '{}' > "$installer/omarchy-recovery-app.json"
+
+uuid() { printf '%08x-0000-4000-8000-000000000000' "$1"; }
+new_mac() { # DIR KIND: SteamOS installed, or a first install that has its partitions
+  local mac=${1:?} number=0 name
+  mkdir -p "$mac"/{lib,dt/chosen,by-partuuid,labels,dev/disk} "$mac"/dev/esp/{EFI/BOOT,aurora/recovery/,omarchy} "$mac/dev/boot/steamos"
+  cp "$code"/* "$mac/lib/"
+  cp -r "$installer/." "$mac/dev/esp/aurora/recovery/"
+  printf 'IMAGE_VERSION=test\nBOOT_UUID=boot\nROOT_UUID=root\n' > "$mac/lib/layout"
+  printf 'BUILD_ID=1\nROOTFS_BYTES=1048576\nBUNDLE_URL=bundle\nSTORE_URL=store\n' > "$mac/dev/boot/steamos/release"
+  for name in esp boot efi-A rootfs-A var-A efi-B rootfs-B var-B home; do
+    number=$(( number + 1 ))
+    echo "$name $(uuid $number)" >> "$mac/parts"
+    mkdir -p "$mac/dev/$name"
+    ln -s "$mac/dev/$name" "$mac/by-partuuid/$(uuid $number)"
+    : > "$mac/labels/$name"
+  done
+  uuid 1 > "$mac/dt/chosen/asahi,efi-system-partition"
+  echo encrypt=0 > "$mac/dev/esp/omarchy/install.conf"
+  echo "Aurora's GRUB" > "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI"
+  sed 1,2d "$mac/parts" | cut -d' ' -f2 | tr a-f A-F | jq -Rn '{schema: 1, root: "GONE", partitions: [inputs]}' \
+    > "$mac/dev/esp/aurora/replaced-root.json"
+  [[ $2 == installed ]] || return 0
+  mkdir -p "$mac/dev/esp/SteamOS/conf"
+  mv "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI" "$mac/dev/esp/aurora/firstboot.efi"
+  echo steamcl > "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI"
+  touch "$mac/dev/esp/EFI/BOOT/steamcl-restricted" "$mac/dev/esp/aurora/steamos-installed"
+  echo "slot A as it was" > "$mac/dev/esp/SteamOS/conf/A.conf"
+  for name in efi-A rootfs-A var-A efi-B rootfs-B var-B; do echo "$name as it was" > "$mac/dev/$name/system"; done
+  cp "$homes/home" "$mac/dev/home/filesystem"
+}
+run() { # DIR [NAME=VALUE]...: start the first-boot system once
+  local mac=${1:?}
+  shift
+  rm -rf -- "${mac:?}/run"
+  : > "$mac/steps"
+  { env MAC="$mac" PATH="$bin:$PATH" ANSWER=reinstall "$@" setsid --wait "$mac/lib/firstboot" < /dev/null || :; } 2>&1 \
+    | cat > "$mac/output"
+}
+state() { (cd "$1" && find . -type f ! -name steamos-firstboot-report.txt -print0 | sort -z | xargs -0 -r sha256sum); }
+esp_state() { state "$1/dev/esp"; }
+system_state() {
+  local part
+  for part in efi-A rootfs-A var-A efi-B rootfs-B var-B home; do
+    echo "$part $(< "$1/labels/$part")"
+    state "$1/dev/$part"
+  done
+}
+starts() { case $(< "$1/dev/esp/EFI/BOOT/BOOTAA64.EFI") in steamcl) echo SteamOS ;; "Aurora's GRUB") echo installer ;; *) echo nothing ;; esac; }
+asked() { grep -qx question "$1/steps"; }
+
+check() { # WHAT COMMAND...: the command must succeed
+  local what=$1
+  shift
+  if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fi
+}
+not() { ! "$@"; }
+is() { [[ -f $1 && $(< "$1") == "$2" ]]; } # FILE CONTENT
+holds() { cmp -s "$1/dev/home/filesystem" "$homes/$2"; } # DIR KIND: home is as it was
+new_home() { [[ $("$BLKID" -p -o value -s TYPE -s LABEL "$1/dev/home/filesystem") == $'home\next4' ]]; }
+complete() { # DIR KIND: a finished install, with recovery and home as they
+  # should be: KIND is new_mac's, or what an installed one's home held
+  local mac=$1 esp=$1/dev/esp
+  [[ $(starts "$mac") == SteamOS && -f $esp/aurora/steamos-installed && ! -e $esp/EFI/BOOT/BOOTAA64.EFI.new ]] || return 1
+  diff -r "$installer" "$esp/aurora/recovery/" || return 1
+  is "$esp/aurora/firstboot.efi" "Aurora's GRUB" || return 1
+  is "$esp/SteamOS/conf/A.conf" "--image A set-mode reboot" || return 1
+  is "$mac/dev/rootfs-A/system" "new SteamOS" || return 1
+  is "$mac/dev/efi-A/grub.cfg" "slot A" || return 1
+  case $2 in installed) holds "$mac" home ;; first) new_home "$mac" ;; *) holds "$mac" "$2" ;; esac
+}
+finishes() { complete "$@" && [[ $(tail -n 1 "$1/steps") == reboot ]]; }
+unchanged() { # DIR: as new_mac left it
+  [[ $(starts "$1") == SteamOS && $(esp_state "$1") == "$before_esp" && $(system_state "$1") == "$before_system" ]]
+}
+resumes() { # DIR KIND: the next start finishes the install and asks nothing
+  [[ $(starts "$1") == installer ]] || return 1
+  run "$1"
+  ! asked "$1" && finishes "$1" "$2"
+}
+
+new_mac "$work/before" installed
+before_esp=$(esp_state "$work/before")
+before_system=$(system_state "$work/before")
+
+left_alone() { # ANSWER
+  local mac=$work/mac-$1
+  new_mac "$mac" installed
+  run "$mac" ANSWER="$1"
+  check "asked, and left alone ($1): nothing changed" unchanged "$mac"
+  check "  and restarts into SteamOS" grep -qx reboot "$mac/steps"
+}
+again() {
+  local mac=$work/mac-again
+  new_mac "$mac" installed
+  run "$mac"
+  check "not stopped: SteamOS installed again" finishes "$mac" installed
+  check "  after a question" asked "$mac"
+}
+stopped() { # DIR STEP HOW MESSAGE: it got there, and after an error says what a restart does
+  grep -qx "$2" "$1/steps" || return 1
+  [[ $3 == off ]] || grep -q "$4" "$1/output"
+}
+before_write() { # STEP HOW
+  local mac=$work/mac-$1-$2 message="is unchanged, and restarting starts it"
+  case $1 in menu | confirm) message="RESULT: SteamOS left as it is" ;; esac
+  new_mac "$mac" installed
+  run "$mac" STOP="$1" HOW="$2"
+  check "stopped at $1 ($2): nothing changed" unchanged "$mac"
+  check "  and was there" stopped "$mac" "$1" "$2" "$message"
+}
+after_write() { # STEP HOW
+  local mac=$work/mac-$1-$2
+  new_mac "$mac" installed
+  run "$mac" STOP="$1" HOW="$2"
+  check "stopped at $1 ($2), after the first write" stopped "$mac" "$1" "$2" "starting this Mac again resumes it"
+  check "  and the next start finishes it, without a question" resumes "$mac" installed
+}
+# Homes that do not look like the one this installer makes.
+unread="home cannot be read"
+keeps() { # HOME: installing again keeps it, at once and when it resumes
+  local mac=$work/mac-keeps-$1
+  new_mac "$mac" installed
+  cp "$homes/$1" "$mac/dev/home/filesystem"
+  run "$mac"
+  check "home ($1), installed again: kept" finishes "$mac" "$1"
+  switched "$mac-resumed" "$1"
+  check "home ($1), resumed: kept" resumes "$mac-resumed" "$1"
+}
+refuses() { # HOME: installing again stops before anything changes
+  local mac=$work/mac-refuses-$1 before_system
+  new_mac "$mac" installed
+  cp "$homes/$1" "$mac/dev/home/filesystem"
+  before_system=$(system_state "$mac")
+  run "$mac"
+  check "home ($1), installed again: nothing changed" unchanged "$mac"
+  check "  and says why" grep -q "$unread. Nothing was changed: installing again would have erased it" "$mac/output"
+  check "  and what a restart does" grep -q "is unchanged, and restarting starts it" "$mac/output"
+  switched "$mac-resumed" "$1"
+  run "$mac-resumed"
+  check "home ($1), resumed: not touched" holds "$mac-resumed" "$1"
+  check "  and says why" grep -q "$unread. It was left as it is" "$mac-resumed/output"
+  # Repaired, the install goes on.
+  cp "$homes/games" "$mac-resumed/dev/home/filesystem"
+  check "  and goes on once it can be read" resumes "$mac-resumed" games
+}
+switched() { # DIR HOME: a reinstall cut off after the switch, and its home then
+  new_mac "$1" installed
+  run "$1" STOP=extract HOW=off
+  [[ $(starts "$1") == installer ]] || echo "FAIL  not after the switch"
+  cp "$homes/$2" "$1/dev/home/filesystem"
+}
+formats() { # HOME: a first install does, whatever was on the disk before
+  local mac=$work/mac-formats-$1
+  new_mac "$mac" first
+  cp "$homes/$1" "$mac/dev/home/filesystem"
+  run "$mac"
+  check "first install over an old header ($1): complete, with a new home" finishes "$mac" first
+}
+power_cut() { # KIND SNAPSHOT: start the Mac with the disk a power cut left
+  local mac=$2.mac what
+  new_mac "$mac" "$1"
+  rm -rf -- "${mac:?}/dev" "${mac:?}/labels"
+  mv "$2/dev" "$2/labels" "$mac/"
+  if [[ $(starts "$mac") != SteamOS ]]; then
+    what="$(starts "$mac") starts and finishes the install, without a question"
+    check "$1, power cut: the $what" resumes "$mac" "$1"
+  elif [[ $1 == installed && $(system_state "$mac") == "$before_system" ]]; then
+    # A cut while the switch was being copied leaves the unused copy.
+    rm -f -- "$mac/dev/esp/EFI/BOOT/BOOTAA64.EFI.new"
+    check "$1, power cut: SteamOS starts, nothing changed" unchanged "$mac"
+  else
+    check "$1, power cut: the new SteamOS starts, complete" complete "$mac" "$1"
+  fi
+}
+record() { # KIND: one whole install, with the disk before each command
+  local mac=$work/mac-$1 cuts=$work/cuts-$1
+  new_mac "$mac" "$1"
+  mkdir "$cuts"
+  run "$mac" BASH_ENV="$work/cuts.sh" CUTS="$cuts"
+  check "$1: complete, $(stat -c %s "$cuts/commands") commands" finishes "$mac" "$1"
+  [[ $1 == installed ]] || check "  without a question" not asked "$mac"
+}
+
+# Each on its own Mac, several at a time; their results in order.
+number=0
+start() {
+  number=$(( number + 1 ))
+  while (( $(jobs -rp | wc -l) >= $(nproc) )); do wait -n || :; done
+  "$@" > "$work/$(printf 'result-%04d' $number)" 2>&1 &
+}
+start record installed
+start record first
+for kind in home games; do start keeps $kind; done
+for kind in damaged nothing luks; do start refuses $kind; done
+for kind in games damaged nothing luks; do start formats $kind; done
+start left_alone restart
+start left_alone back
+start again
+for how in error off; do
+  for step in menu confirm keyboard network download split signature unpack build size partitions room esp-copy; do
+    start before_write $step $how
+  done
+  for step in extract mkfs slot-setup bootconf; do start after_write $step $how; done
+done
+wait
+for kind in installed first; do
+  for snapshot in "$work/cuts-$kind"/*/; do start power_cut $kind "${snapshot%/}"; done
+done
+wait
+cat "$work"/result-* | tee "$work/results"
+expected=$(( 3 + 2 * 2 + 3 * 6 + 4 + 2 * 3 + 2 * 2 * 17 + $(find "$work"/cuts-* -mindepth 1 -maxdepth 1 -name '*.mac' | wc -l) ))
+passed=$(grep -c '^ok ' "$work/results" || :)
+(( passed == expected && $(wc -l < "$work/results") == expected )) \
+  || { echo "test-reinstall: $passed of $expected checks passed" >&2; exit 1; }
+echo "test-reinstall: all $expected checks passed"

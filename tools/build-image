@@ -101,8 +101,9 @@ pacman --root "$sysroot" --dbpath "$sysroot/var/lib/pacman" --config "$root/imag
 # slot setup it shares with the Aurora layer, which trusts the layer's key.
 lib=$sysroot/usr/lib/steamos-aurora
 install -Dm755 -t "$lib" "$root/firstboot/firstboot" "$root/firstboot/install-steamos" "$root/firstboot/network" \
-  "$root/firstboot/keyboard" \
-  "$root/layer/files/usr/lib/steamos-aurora/slot-setup" "$root/layer/files/usr/lib/steamos-aurora/keyboard-setup"
+  "$root/firstboot/keyboard" "$root/firstboot/recovery" \
+  "$root/layer/files/usr/lib/steamos-aurora/slot-setup" "$root/layer/files/usr/lib/steamos-aurora/grub-config" \
+  "$root/layer/files/usr/lib/steamos-aurora/grubenv" "$root/layer/files/usr/lib/steamos-aurora/keyboard-setup"
 install -Dm644 "$root/lib/valve-bundle.sh" "$lib/valve-bundle.sh"
 install -Dm644 "$root/firstboot/partitions.conf" "$lib/partitions.conf"
 install -Dm644 -t "$sysroot/usr/share/steamos-aurora" "$root/layer/files/usr/share/steamos-aurora/macos-keyboards"

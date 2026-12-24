@@ -78,6 +78,10 @@ esp=$work/esp.img
 truncate -s "$efi_bytes" "$esp"
 mkfs.vfat -F 32 -i "$(jq -r .efi_volume_id "$bundle/image.json")" "$esp" > /dev/null
 "$mtools/mcopy" -s -i "$esp" "$bundle"/esp/* ::/
+# The Aurora installer's own folder, which the bundle doesn't have: aurora/recovery/.
+mkdir -p "$work/recovery/Aurora Installer.app"
+echo '{}' > "$work/recovery/omarchy-recovery-app.json"
+"$mtools/mcopy" -s -i "$esp" "$work/recovery" ::/aurora/
 # As the Aurora installer writes it, with the layout macOS used and the
 # computer name chosen in it: the first boot must load the layout without
 # asking, since nothing types in the VM.
