@@ -32,15 +32,17 @@ export DISPLAY=:77
 sleep 2
 kill -0 "$screen"
 
-# The two downloads once for all the runs below.
-source "$root/kit/windows-sources"
+# The downloads once for all the runs below.
 mkdir "$out/kit" "$out/downloads"
-cp "$root/kit/windows" "$out/kit/"
-curl -sSfL --retry 3 -o "$out/downloads/proton" "$PROTON_URL"
-curl -sSfL --retry 3 -o "$out/downloads/runtime" "$RUNTIME_URL"
-sources() { # PROTON RUNTIME PROTON_SHA256
-  printf 'PROTON_URL=file://%s\nPROTON_SHA256=%s\nRUNTIME_URL=file://%s\nRUNTIME_SHA256=%s\n' \
-    "$1" "${3:-$(sha256sum "$1" | cut -d ' ' -f 1)}" "$2" "$(sha256sum "$2" | cut -d ' ' -f 1)" > "$out/kit/windows-sources"
+cp "$root"/kit/{windows,windows-game.gd} "$out/kit/"
+while IFS='=' read -r name url; do curl -sSfL --retry 3 -o "$out/downloads/${name%_URL}.${url##*.}" "$url"; done < <(grep '_URL=' "$root/kit/windows-sources")
+sources() { # DIR [LINE]: the files there as windows-sources names them, and a line that is wrong
+  local file name
+  for file in "$1"/*.*; do
+    name=$(basename "${file%.*}")
+    printf '%s_URL=file://%s\n%s_SHA256=%s\n' "$name" "$file" "$name" "$(sha256sum "$file" | cut -d ' ' -f 1)"
+  done > "$out/kit/windows-sources"
+  echo "${2:-}" >> "$out/kit/windows-sources"
 }
 failed=0
 # The output must have each of these lines.
@@ -56,45 +58,59 @@ left() { # Nothing may be left of a run but its logs.
   [[ -z $found ]] || { echo "FAIL  $1 left: $found"; failed=1; }
 }
 
-sources "$out/downloads/proton" "$out/downloads/runtime" "$PROTON_SHA256"
+sources "$out/downloads"
+# These are the files that the kit asks for.
+diff <(grep _SHA256= "$root/kit/windows-sources" | sort) <(grep _SHA256= "$out/kit/windows-sources" | sort)
+# The game with ten frames for each second of it: a processor has to draw them.
+export KIT_WINDOWS_GAME="--resolution 320x180 --fixed-fps 10" KIT_WINDOWS_RATE=0
 SECONDS=0
-"$out/kit/windows" "$out/real" "$out/programs" --software --frames 60 2>&1 | tee "$out/real.txt"
+KIT_WINDOWS_LIMIT=240 "$out/kit/windows" "$out/real" "$out/programs" --software --frames 60 2>&1 | tee "$out/real.txt"
 echo "$SECONDS seconds"
 # Three results of each program, in two rounds, and Aurora's FEX in its place.
-if [[ $(grep -c '^ok ' "$out/real.txt") != $(( 2 * 2 * 3 * 3 + 1 )) ]] || grep -q '^FAIL' "$out/real.txt"; then echo "FAIL  real"; failed=1; fi
+if [[ $(grep -c '^ok ' "$out/real.txt") != $(( 2 * 2 * 5 * 3 + 1 )) ]] || grep -q '^FAIL' "$out/real.txt"; then echo "FAIL  real"; failed=1; fi
 left real
 
-# The same, but the GPU does something else than what must come out of it.
-"$out/kit/windows" "$out/wrong" "$out/programs" --software --frames 60 --wrong > "$out/wrong.txt" 2>&1
-expect wrong '^FAIL .*Direct3D 12, 64 bit: 2048 of 4096 pixels are wrong' '^FAIL .*Direct3D 11, 32 bit: 2048 of 4096 pixels are wrong' '^FAIL .*: 1024 of 1024 computed numbers are wrong'
+# The same, but the GPU does something else than what must come out of it, and
+# the game looks elsewhere and stops too early.
+sed -i 's/^const VIEW := .*/const VIEW := Vector3(0, 40, 0)/' "$out/kit/windows-game.gd"
+KIT_WINDOWS_SECONDS=1 "$out/kit/windows" "$out/wrong" "$out/programs" --software --frames 60 --wrong > "$out/wrong.txt" 2>&1
+expect wrong '^FAIL .*Direct3D 12, 64 bit: 2048 of 4096 pixels are wrong' '^FAIL .*Direct3D 11, 32 bit: 2048 of 4096 pixels are wrong' '^FAIL .*: 1024 of 1024 computed numbers are wrong' \
+  '^FAIL .*a game in Direct3D 12, 64 bit: the view of the level is wrong' '^FAIL .*a game in Vulkan, 32 bit: the view of the level is wrong' '^FAIL .*: [0-4] coins'
 left wrong
 rm -r "$out/downloads"
 
 # Stand-ins for Proton and its container: what does the kit say of theirs?
-stand_in() { # NAME WHAT-PROTON-DOES [SHA256]
-  local proton=$out/stand-in/proton file
+stand_in() { # NAME WHAT-PROTON-DOES [LINE-OF-WINDOWS-SOURCES]
+  local proton=$out/stand-in/proton files=$out/stand-in/files file bits
   rm -rf "$out/stand-in"
-  mkdir -p "$proton"/files/lib/wine/{aarch64-unix,aarch64-windows,dxvk,vkd3d-proton} "$out/stand-in/runtime"
+  mkdir -p "$proton"/files/lib/wine/{aarch64-unix,aarch64-windows,dxvk,vkd3d-proton} "$out/stand-in/runtime" "$files"
   for file in aarch64-unix/lib{arm64ec,wow64}fex.so aarch64-windows/lib{arm64ec,wow64}fex.dll; do echo its own > "$proton/files/lib/wine/$file"; done
   touch "$proton"/files/lib/wine/{dxvk,vkd3d-proton}/version
   echo '1 stand-in' > "$proton/version"
   printf '#!/bin/bash\nshift 2; exec "$@"\n' > "$out/stand-in/runtime/_v2-entry-point"
   cat > "$proton/proton" <<'PROTON'
 #!/bin/bash
-# waitforexitandrun PROGRAM TEST --to Z:FILE
+# waitforexitandrun PROGRAM TEST --to Z:FILE [ARGUMENT...]
+# waitforexitandrun PROGRAM --path Z:DIR ... [-- Z:FILE ...]
 shift
+if [[ $* == *--import* ]]; then mkdir "${3#Z:}/.godot"; exit; fi
+to=$4
+if [[ $2 == --path ]]; then while [[ $1 != -- ]]; do shift; done; to=$2; fi
 windows=$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/system32
 log=$PROTON_LOG_DIR/steam-1.log
 mkdir -p "$windows"
 cp "$(dirname "$0")"/files/lib/wine/aarch64-windows/*.dll "$windows/"
 for library in d3d12core d3d11; do echo "Loaded L\"C:\\\\$library.dll\" at 1: native"; done > "$log"
-exec > "${4#Z:}"
+exec > "${to#Z:}"
 PROTON
   printf '%s\n' "$2" >> "$proton/proton"
   chmod +x "$proton/proton" "$out/stand-in/runtime/_v2-entry-point"
-  tar -C "$out/stand-in" -cf "$out/stand-in/proton.tar" proton
-  tar -C "$out/stand-in" -cf "$out/stand-in/runtime.tar" runtime
-  sources "$out/stand-in/proton.tar" "$out/stand-in/runtime.tar" "${3:-}"
+  tar -C "$out/stand-in" -cf "$files/PROTON.tar" proton
+  tar -C "$out/stand-in" -cf "$files/RUNTIME.tar" runtime
+  mkdir "$out/stand-in/platformer"; touch "$out/stand-in/platformer/project.godot"
+  ( cd "$out/stand-in" && python3 -m zipfile -c files/GAME.zip platformer )
+  for bits in 64 32; do ( cd "$out/stand-in" && touch "Godot_v1_win$bits.exe" && python3 -m zipfile -c "files/ENGINE_$bits.zip" "Godot_v1_win$bits.exe" ); done
+  sources "$files" "${3:-}"
   KIT_WINDOWS_LIMIT=2 "$out/kit/windows" "$out/$1" "$out/programs" > "$out/$1.txt" 2>&1
   left "$1"
 }
@@ -102,12 +118,14 @@ three='printf "ok one\r\nok two\r\nok three\r\n"'
 stand_in fine "$three"
 expect fine "^ok SteamOS put Aurora's FEX into a new Proton by itself" "^ok Aurora's FEX: three$"
 if grep '^FAIL' "$out/fine.txt"; then failed=1; fi
-stand_in changed "$three" 0000000000000000000000000000000000000000000000000000000000000000
+stand_in changed "$three" PROTON_SHA256=0000000000000000000000000000000000000000000000000000000000000000
 expect changed '^FAIL the proton is not the file that the kit expects'
+stand_in gameless "$three" ENGINE_32_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+expect gameless '^FAIL the engine-32 is not the file that the kit expects' "^ok Aurora's FEX: three$"
 stand_in hangs "$three; sleep 1000 & wait"
-expect hangs "^FAIL Aurora's FEX: windows-test d3d12, 32 bit, ended with status [1-9][0-9]* and 3 of 3 results"
+expect hangs "^FAIL Aurora's FEX: d3d12, 32 bit, ended with status [1-9][0-9]* and 3 of 3 results"
 stand_in silent 'exit 0'
-expect silent "^FAIL Proton's own FEX: windows-test cpu, 64 bit, ended with status 0 and 0 of 3 results"
+expect silent "^FAIL Proton's own FEX: cpu, 64 bit, ended with status 0 and 0 of 3 results"
 stand_in crashes "$three; exit 5"
 expect crashes "^FAIL .*ended with status 5 and 3 of 3"
 stand_in copies "$three; echo another > \"\$windows/libwow64fex.dll\""

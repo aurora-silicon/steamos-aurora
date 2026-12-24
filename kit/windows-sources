@@ -6,3 +6,11 @@ PROTON_URL=https://github.com/GloriousEggroll/proton-ge-custom/releases/download
 PROTON_SHA256=edc336d5538bec08a13a60a308ddf6b4062c0a39e5b5c01da627f44c08bf5a71
 RUNTIME_URL=https://repo.steampowered.com/steamrt4/images/4.0.20261110.268882/SteamLinuxRuntime_4-arm64.tar.xz
 RUNTIME_SHA256=f917d8660eec07f2ce436df68f34cfb054bb4fd90bffd19f675d1e4a0412fe34
+# A small open game, "Platformer 3D" of the Godot engine's own demos, and the
+# engine for Windows (all under the MIT licence).
+GAME_URL=https://github.com/godotengine/godot-demo-projects/releases/download/4.7-6ad6167/3d_platformer.zip
+GAME_SHA256=c374250b1e3494b8aabcfb81d3927fd9c1a7e790a1a51400e4bb44dfa0629442
+ENGINE_64_URL=https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win64.exe.zip
+ENGINE_64_SHA256=a7e86c1dcbf8a1846f5f26c3d35a2bdd222459b5fc74c52f13f4422941e38001
+ENGINE_32_URL=https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win32.exe.zip
+ENGINE_32_SHA256=ee28bd0a147e7d05aa3c85353b584f157856daf0f5053f7814fa6aa333b4b9cc

@@ -77,7 +77,7 @@ jobs:
       - name: The programs the kit's checks call are SteamOS's own
         run: |
           missing=0
-          for program in coredumpctl curl df findmnt fstrim jq pgrep pw-dump runuser systemd-run udevadm vulkaninfo wpctl xprop xwininfo; do
+          for program in coredumpctl curl df findmnt fstrim jq pgrep pw-dump python3 runuser systemd-run udevadm vulkaninfo wpctl xprop xwininfo; do
             [[ -x $WORK/rootfs/usr/bin/$program ]] || { echo "SteamOS has no $program"; missing=1; }
           done
           exit "$missing"
@@ -435,7 +435,7 @@ jobs:
         if: always()
         with:
           repository: aurora-silicon/aura
-          ref: 0941b16483614897eaa40525ea19d15421e9be48 # v1.0.0b23.1
+          ref: c4de841f0bb7688824ddddbe892be85ed1edf91e # v1.0.0b23.2
           path: aura
           persist-credentials: false
       # Each by itself: one that fails must not hide the others.

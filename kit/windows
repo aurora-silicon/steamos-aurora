@@ -22,7 +22,7 @@ if (( $(id -u) == 0 )); then
   user=$(id -nu 1000)
   share=/run/user/1000/kit-windows
   install -d -o "$user" "$share" "$share/logs"
-  cp "$here"/{windows,windows-sources} "$programs"/windows-test-*.exe "$share/"
+  cp "$here"/{windows,windows-sources,windows-game.gd} "$programs"/windows-test-*.exe "$share/"
   runuser -u "$user" -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
     bash "$share/windows" "$share/logs" "$share" "${@:3}" || echo "FAIL kit/windows broke off, exit status $?"
   cp -r "$share/logs/." "$out/"
@@ -47,24 +47,29 @@ app=4243
 clean() { rm -rf -- "${work:?}" "${installed:?}" "$sign"; }
 trap clean EXIT
 clean
-mkdir -p "$work"/{proton,runtime,logs} "${installed%/*}"
+mkdir -p "$work/logs" "${installed%/*}"
 # Proton's container shares the home directory, and not /run/user.
 cp "$programs"/windows-test-*.exe "$work/"
 cd "$work" || exit 1
 
 fetch() { # NAME URL SHA256
-  local file=$work/$1.tar
+  local file=$work/$1.archive
   if ! curl -sSfL --connect-timeout 20 --retry 3 --max-time 1200 -o "$file" "$2" 2> "$out/$1-download.txt"; then
     echo "FAIL the $1 could not be downloaded: $(tail -n 1 "$out/$1-download.txt")"; return 1
   fi
   if ! echo "$3  $file" | sha256sum -c --quiet > /dev/null 2>&1; then echo "FAIL the $1 is not the file that the kit expects"; return 1; fi
-  if ! tar -C "$work/$1" --strip-components=1 -xf "$file" 2> "$out/$1-unpack.txt"; then
+  mkdir "$work/$1"
+  if [[ $2 == *.zip ]]; then python3 -I -m zipfile -e "$file" "$work/$1"; else tar -C "$work/$1" --strip-components=1 -xf "$file"; fi 2> "$out/$1-unpack.txt" || {
     echo "FAIL the $1 could not be unpacked: $(tail -n 1 "$out/$1-unpack.txt")"; return 1
-  fi
+  }
   rm "$file"
 }
 fetch proton "$PROTON_URL" "$PROTON_SHA256" || exit 0
 fetch runtime "$RUNTIME_URL" "$RUNTIME_SHA256" || exit 0
+if fetch game "$GAME_URL" "$GAME_SHA256" && fetch engine-64 "$ENGINE_64_URL" "$ENGINE_64_SHA256" && fetch engine-32 "$ENGINE_32_URL" "$ENGINE_32_SHA256"; then
+  mv "$work"/game/*/* "$work/game/"
+  cp "$here/windows-game.gd" "$work/game/"
+fi
 echo "note $(cut -d ' ' -f 2 "$work/proton/version") with $(cat "$work"/proton/files/lib/wine/{vkd3d-proton,dxvk}/version | tr -s ' \n' ' ')"
 
 # As Steam starts a game: in its own environment, on the display for games, and
@@ -92,7 +97,7 @@ show() { # NAME
   [[ -n ${client:-} ]] || return 0
   until [[ -n $window ]]; do
     sleep 0.5
-    window=$(DISPLAY=$games xwininfo -name windows-test 2> /dev/null | sed -n 's/.*Window id: \(0x[0-9a-f]*\).*/\1/p')
+    window=$(DISPLAY=$games xwininfo -root -tree 2> /dev/null | sed -nE 's/^ *(0x[0-9a-f]+) "(windows-test|Platformer 3D).*/\1/p' | head -n 1)
   done
   DISPLAY=$games xprop -id "$window" -f STEAM_GAME 32c -set STEAM_GAME "$app"
   layer "$app"
@@ -102,10 +107,22 @@ show() { # NAME
 
 # One program. All that it started ends with it, also when it hangs.
 run() { # ROUND WORDS PROTON BITS TEST
-  local name=$1-$4-$5 words=$2 proton=$3 status=0 good=0 bad=0 word rest shower log library
+  local name=$1-$4-$5 words=$2 proton=$3 status=0 good=0 bad=0 results=3 word rest shower log library program
   local unit=kit-windows-$name.scope seconds=${KIT_WINDOWS_LIMIT:-90}
-  # The first one makes the prefix.
-  [[ -d $work/prefix-$1 ]] || seconds=$(( seconds * 2 ))
+  # The first one makes the prefix. The import makes the game's files what the engine draws.
+  [[ -d $work/prefix-$1 && $5 != game-import ]] || seconds=$(( seconds * 2 ))
+  program=("$work/windows-test-$4.exe" "$5" --to "Z:$work/logs/$name/output.txt" "${arguments[@]}")
+  if [[ $5 == game-* ]]; then
+    program=("$work/engine-$4"/Godot_*_win"$4".exe --path "Z:$work/game" --audio-driver Dummy)
+    case $5 in
+      game-import) program+=(--headless --import) results=0 ;;
+      game-d3d12) program+=(--rendering-method forward_plus --rendering-driver d3d12) library="Direct3D 12" ;;
+      game-vulkan) program+=(--rendering-method forward_plus --rendering-driver vulkan) library=Vulkan ;;
+    esac
+    # shellcheck disable=SC2206 # more than one argument
+    [[ $5 == game-import ]] || program+=(--resolution 1280x720 --disable-vsync ${KIT_WINDOWS_GAME:-} --script res://windows-game.gd --
+      "Z:$work/logs/$name/output.txt" "Z:$work/logs/$name/game.png" "a game in $library, $4 bit" "${KIT_WINDOWS_SECONDS:-20}" "${KIT_WINDOWS_RATE:-30}")
+  fi
   mkdir -p "$work/prefix-$1" "$work/logs/$name" "$out/$name"
   show "$name" &
   shower=$!
@@ -113,7 +130,7 @@ run() { # ROUND WORDS PROTON BITS TEST
     SteamAppId="$app" SteamGameId="$app" PROTON_LOG=1 PROTON_LOG_DIR="$work/logs/$name" DXVK_LOG_LEVEL=info VKD3D_DEBUG=info \
     systemd-run --user --scope --quiet --collect --unit="$unit" -p RuntimeMaxSec="$seconds" -p TimeoutStopSec=15 -- \
     "${pages[@]}" "$work/runtime/_v2-entry-point" --verb=waitforexitandrun -- \
-    "$proton/proton" waitforexitandrun "$work/windows-test-$4.exe" "$5" --to "Z:$work/logs/$name/output.txt" "${arguments[@]}" \
+    "$proton/proton" waitforexitandrun "${program[@]}" \
     < /dev/null > "$out/$name/proton.txt" 2>&1 || status=$?
   systemctl --user stop "$unit" 2> /dev/null
   kill "$shower" 2> /dev/null; wait "$shower" 2> /dev/null
@@ -126,16 +143,16 @@ run() { # ROUND WORDS PROTON BITS TEST
       FAIL) bad=1; echo "FAIL $words: $rest" ;;
       note) echo "note $words: $rest" ;;
     esac
-  done < <(cat "$out/$name/output.txt" 2>&1)
+  done < <((( ! results )) || cat "$out/$name/output.txt" 2>&1)
   # That these are DXVK and vkd3d-proton, on the layer's driver, and not Wine's own.
-  if [[ $5 != cpu ]]; then
+  if [[ $5 == *d3d1* ]]; then
     log=$(cat "$out/$name"/steam-*.log 2> /dev/null)
     echo "note $words: the driver is $(sed -n 's/^.*Found device: //p' <<< "$log" | tail -n 1)"
-    if [[ $5 == d3d12 ]]; then library=d3d12core; else library=d3d11; fi
+    if [[ $5 == *d3d12 ]]; then library=d3d12core; else library=d3d11; fi
     grep -qiE "Loaded .*[^a-z0-9]$library\.dll\" .*: native" <<< "$log" || { bad=1; echo "FAIL $words: $5, $4 bit, ran without Proton's own $library.dll ($name/)"; }
   fi
-  # Each test has three things to say.
-  (( bad )) || { (( status == 0 && good == 3 )) || echo "FAIL $words: windows-test $5, $4 bit, ended with status $status and $good of 3 results ($name/)"; }
+  # Each test has three things to say, the import nothing.
+  (( bad )) || { (( status == 0 && good == results )) || echo "FAIL $words: $5, $4 bit, ended with status $status and $good of $results results ($name/)"; }
 }
 
 # Whose FEX a Proton has: Aurora's, its own, or some of each.
@@ -147,6 +164,11 @@ whose() { # DIR
 round() { # NAME WORDS PROTON WHOSE
   local bits test found
   for bits in 64 32; do for test in cpu d3d12 d3d11; do run "$1" "$2" "$3" "$bits" "$test"; done; done
+  # A small real game, which plays itself.
+  if [[ -e $work/game/windows-game.gd ]]; then
+    [[ -d $work/game/.godot ]] || run "$1" "$2" "$3" 64 game-import
+    for bits in 64 32; do for test in game-d3d12 game-vulkan; do run "$1" "$2" "$3" "$bits" "$test"; done; done
+  fi
   # Whose FEX the programs really had: Proton's files, and the prefix's.
   found=$(whose "$3/files/lib/wine")
   [[ $found == "$4" ]] || echo "FAIL $2: at the end Proton's FEX was: $found"
