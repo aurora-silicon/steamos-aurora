@@ -51,6 +51,17 @@ hardware() {
     panel sizes
     panel keys
   fi
+  if [[ $task == checks && $(argument windows) == 1 ]]; then windows; fi
+}
+
+# Real Windows programs. A GPU they hang could take the Mac with it, so again
+# what there is, first.
+windows() {
+  if [[ -n $no_screen ]]; then skip "Windows programs (no screen)"; return; fi
+  send_report "$(< "$kit/step")-$task-before-windows"
+  results windows "$out/windows" "$kit/windows-programs"
+  as_user systemctl --user is-active --quiet gamescope-session.service || fail "Game Mode did not survive the Windows programs"
+  sound -after-windows
 }
 
 # A MacBook's screen and keyboard. A Mac without them only gets a note.
@@ -138,7 +149,8 @@ slot_checks() {
   # have, has no FEX.
   [[ -e $kit/other-kernel && ! -e /usr/share/steam/compatibilitytools.d/fex-aurora/usr/bin/FEX ]] \
     || lines+=("fex: runs x86_64" "steam launcher: x86 runtime through FEX"
-      "steam fex app: aurora fex" "steam default tool: proton experimental arm64" "steam proton: aurora fex dlls")
+      "steam fex app: aurora fex" "steam default tool: proton experimental arm64"
+      "steam proton New: aaaa 0" "steam proton Old: --aa 0" "steam proton Mixed: aaaa 0" "steam proton Full: vvvv 0")
   for line in "${lines[@]}"; do
     grep -qxF -- "$line" "$checks" && pass "$line" || fail "slot $slot lacks '$line'"
   done

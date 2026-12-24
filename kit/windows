@@ -1,0 +1,169 @@
+#!/bin/bash
+# Real Windows programs in SteamOS, without a Steam account: kit/windows-test,
+# 64- and 32-bit, with Direct3D 12 and 11, in a Proton for ARM in its container,
+# in Game Mode. First with the FEX that Proton brings, then with Aurora's, which
+# SteamOS must put into a new Proton by itself. So a fault that only the second
+# has is one of Aurora's FEX.
+#
+# usage: windows DIR PROGRAMS [ARGUMENT...]
+#   DIR       gets the logs
+#   PROGRAMS  has windows-test-64.exe and windows-test-32.exe (kit/build-windows-test)
+#   ARGUMENT  for the programs
+#
+# Runs as root in the kit, or as the session's user. Prints "ok ...", "FAIL ..."
+# and "note ..." lines and ends with exit status 0 whatever it found. It leaves
+# nothing behind but the logs: the test disk is in RAM.
+export PATH=/usr/bin
+here=$(dirname "$(realpath "$0")")
+mkdir -p "$1"
+out=$(realpath "$1") programs=$(realpath "$2")
+
+if (( $(id -u) == 0 )); then
+  user=$(id -nu 1000)
+  share=/run/user/1000/kit-windows
+  install -d -o "$user" "$share" "$share/logs"
+  cp "$here"/{windows,windows-sources} "$programs"/windows-test-*.exe "$share/"
+  runuser -u "$user" -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    bash "$share/windows" "$share/logs" "$share" "${@:3}" || echo "FAIL kit/windows broke off, exit status $?"
+  cp -r "$share/logs/." "$out/"
+  rm -rf -- "${share:?}"
+  # What the test disk held of it, back to the Mac's memory.
+  fstrim /home || echo "note the memory of the deleted files could not be given back"
+  exit 0
+fi
+
+source "$here/windows-sources"
+arguments=("${@:3}")
+HOME=$(getent passwd "$(id -u)" | cut -d: -f6)
+export HOME
+steam=$HOME/.local/share/Steam
+work=$HOME/kit-windows
+installed=$steam/steamapps/common/kit-windows
+sign=$steam/steamapps/kit-windows.tmp
+aurora=/usr/share/steam/compatibilitytools.d/fex-aurora/usr/lib/wine
+fex=(aarch64-unix/libarm64ecfex.so aarch64-unix/libwow64fex.so aarch64-windows/libarm64ecfex.dll aarch64-windows/libwow64fex.dll)
+app=4243
+
+clean() { rm -rf -- "${work:?}" "${installed:?}" "$sign"; }
+trap clean EXIT
+clean
+mkdir -p "$work"/{proton,runtime,logs} "${installed%/*}"
+# Proton's container shares the home directory, and not /run/user.
+cp "$programs"/windows-test-*.exe "$work/"
+cd "$work" || exit 1
+
+fetch() { # NAME URL SHA256
+  local file=$work/$1.tar
+  if ! curl -sSfL --connect-timeout 20 --retry 3 --max-time 1200 -o "$file" "$2" 2> "$out/$1-download.txt"; then
+    echo "FAIL the $1 could not be downloaded: $(tail -n 1 "$out/$1-download.txt")"; return 1
+  fi
+  if ! echo "$3  $file" | sha256sum -c --quiet > /dev/null 2>&1; then echo "FAIL the $1 is not the file that the kit expects"; return 1; fi
+  if ! tar -C "$work/$1" --strip-components=1 -xf "$file" 2> "$out/$1-unpack.txt"; then
+    echo "FAIL the $1 could not be unpacked: $(tail -n 1 "$out/$1-unpack.txt")"; return 1
+  fi
+  rm "$file"
+}
+fetch proton "$PROTON_URL" "$PROTON_SHA256" || exit 0
+fetch runtime "$RUNTIME_URL" "$RUNTIME_SHA256" || exit 0
+echo "note $(cut -d ' ' -f 2 "$work/proton/version") with $(cat "$work"/proton/files/lib/wine/{vkd3d-proton,dxvk}/version | tr -s ' \n' ' ')"
+
+# As Steam starts a game: in its own environment, on the display for games, and
+# with 4K pages (steamos-aurora/steam). Without Steam, in this one.
+environment=()
+if client=$(pgrep -u "$(id -u)" -x steam | head -n 1) && [[ -n $client ]]; then
+  while IFS= read -r -d '' line; do
+    [[ $line =~ ^(LD_|STEAM_RUNTIME|DISPLAY=) ]] || environment+=("$line")
+  done < "/proc/$client/environ"
+  games=$(printf '%s\n' "${environment[@]}" | sed -n 's/^STEAM_GAME_DISPLAY_0=//p')
+  environment+=("DISPLAY=${games:=:1}")
+else
+  games=${DISPLAY:-}
+  while IFS= read -r -d '' line; do environment+=("$line"); done < <(env -0)
+fi
+printf '%s\n' "${environment[@]}" > "$out/environment.txt"
+pages=()
+(( $(getconf PAGESIZE) == 4096 )) || pages=(userpages 4k)
+
+# Game Mode shows the window of the game that Steam names. Then a picture of it.
+show() { # NAME
+  local window=''
+  [[ -n ${client:-} ]] || return 0
+  until [[ -n $window ]]; do
+    sleep 0.5
+    window=$(DISPLAY=$games xwininfo -name windows-test 2> /dev/null | sed -n 's/.*Window id: \(0x[0-9a-f]*\).*/\1/p')
+  done
+  DISPLAY=$games xprop -id "$window" -f STEAM_GAME 32c -set STEAM_GAME "$app"
+  DISPLAY=:0 xprop -root -f GAMESCOPECTRL_BASELAYER_APPID 32c -set GAMESCOPECTRL_BASELAYER_APPID "$app"
+  sleep 3
+  GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 gamescopectl screenshot "$out/$1.png" > /dev/null 2>&1
+}
+steams_page() { [[ -z ${client:-} ]] || DISPLAY=:0 xprop -root -f GAMESCOPECTRL_BASELAYER_APPID 32c -set GAMESCOPECTRL_BASELAYER_APPID 769; }
+
+# One program. All that it started ends with it, also when it hangs.
+run() { # ROUND WORDS PROTON BITS TEST
+  local name=$1-$4-$5 words=$2 proton=$3 status=0 good=0 bad=0 word rest shower
+  local unit=kit-windows-$name.scope seconds=${KIT_WINDOWS_LIMIT:-180}
+  # The first one makes the prefix.
+  [[ -d $work/prefix-$1 ]] || seconds=$(( seconds * 2 ))
+  mkdir -p "$work/prefix-$1" "$work/logs/$name" "$out/$name"
+  show "$name" &
+  shower=$!
+  env -i "${environment[@]}" STEAM_COMPAT_DATA_PATH="$work/prefix-$1" STEAM_COMPAT_CLIENT_INSTALL_PATH="$steam" \
+    SteamAppId="$app" SteamGameId="$app" PROTON_LOG=1 PROTON_LOG_DIR="$work/logs/$name" DXVK_LOG_LEVEL=info VKD3D_DEBUG=info \
+    systemd-run --user --scope --quiet --collect --unit="$unit" -p RuntimeMaxSec="$seconds" -p TimeoutStopSec=15 -- \
+    "${pages[@]}" "$work/runtime/_v2-entry-point" --verb=waitforexitandrun -- \
+    "$proton/proton" waitforexitandrun "$work/windows-test-$4.exe" "$5" --to "Z:$work/logs/$name/output.txt" "${arguments[@]}" \
+    < /dev/null > "$out/$name/proton.txt" 2>&1 || status=$?
+  systemctl --user stop "$unit" 2> /dev/null
+  kill "$shower" 2> /dev/null; wait "$shower" 2> /dev/null
+  steams_page
+  cp -r "$work/logs/$name/." "$out/$name/"; rm -rf -- "${work:?}/logs/$name"
+  while read -r word rest; do
+    rest=${rest%$'\r'}
+    case $word in
+      ok) good=$(( good + 1 )); echo "ok $words: $rest" ;;
+      FAIL) bad=1; echo "FAIL $words: $rest" ;;
+      note) echo "note $words: $rest" ;;
+    esac
+  done < <(cat "$out/$name/output.txt" 2>&1)
+  # Each test has three things to say.
+  (( bad )) || { (( status == 0 && good == 3 )) || echo "FAIL $words: windows-test $5, $4 bit, ended with status $status and $good of 3 results ($name/)"; }
+}
+
+# Whose FEX a Proton has: Aurora's, its own, or some of each.
+whose() { # DIR
+  local file same=0
+  for file in "${fex[@]}"; do cmp -s "$1/$file" "$aurora/$file" && same=$(( same + 1 )); done
+  case $same in 0) echo own ;; "${#fex[@]}") echo aurora ;; *) echo "$same of ${#fex[@]} files are Aurora's" ;; esac
+}
+round() { # NAME WORDS PROTON WHOSE
+  local bits test found
+  for bits in 64 32; do for test in cpu d3d12 d3d11; do run "$1" "$2" "$3" "$bits" "$test"; done; done
+  # Whose FEX the programs really had: Proton's files, and the prefix's.
+  found=$(whose "$3/files/lib/wine")
+  [[ $found == "$4" ]] || echo "FAIL $2: at the end Proton's FEX was: $found"
+  for test in libarm64ecfex libwow64fex; do
+    cmp -s "$work/prefix-$1/pfx/drive_c/windows/system32/$test.dll" "$3/files/lib/wine/aarch64-windows/$test.dll" \
+      || echo "FAIL $2: the prefix has another $test.dll than Proton"
+  done
+  rm -rf -- "${work:?}/prefix-$1"
+}
+
+found=$(whose "$work/proton/files/lib/wine")
+if [[ $found != own ]]; then echo "FAIL the downloaded Proton does not have its own FEX: $found"; exit 0; fi
+round 1 "Proton's own FEX" "$work/proton" own
+
+# Then as when Steam installs a Proton: its files, and at last a file beside
+# them (steamos-aurora-steam-fex.path).
+mv "$work/proton" "$installed"
+: > "$sign"
+for _ in $(seq 60); do found=$(whose "$installed/files/lib/wine"); [[ $found != aurora ]] || break; sleep 1; done
+if [[ $found == aurora ]]; then echo "ok SteamOS put Aurora's FEX into a new Proton by itself"
+else
+  echo "FAIL SteamOS did not put Aurora's FEX into a new Proton by itself: $found"
+  /usr/lib/steamos-aurora/steam-fex > "$out/steam-fex.txt" 2>&1
+  found=$(whose "$installed/files/lib/wine")
+  if [[ $found != aurora ]]; then echo "FAIL steam-fex did not do it either: $found"; exit 0; fi
+fi
+round 2 "Aurora's FEX" "$installed" aurora
+exit 0

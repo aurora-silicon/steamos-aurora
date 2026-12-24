@@ -354,6 +354,44 @@ for target in "arm64ec arm64ec-w64-mingw32 arm64ecfex" "wow64 aarch64-w64-mingw3
     -DOVERRIDE_VERSION='"$FEX_DESCRIBE"' -DOVERRIDE_HASH='"$FEX_COMMIT"' -DFMT_MODULE=OFF -DCMAKE_CXX_SCAN_FOR_MODULES=OFF
   cmake --build /build/fex-$1 -j "$JOBS" --target $3
   install -D -m 644 /build/fex-$1/Bin/lib$3.dll $dlls/lib$3.dll
+  # Wine loads them before kernelbase.dll, so they may need nothing but these.
+  imports=$(llvm-readobj --coff-imports $dlls/lib$3.dll | sed -n "s/^ *Name: //p")
+  grep -qx ntdll.dll <<< "$imports"
+  if grep -vx -e ntdll.dll -e wow64.dll <<< "$imports"; then
+    echo "lib$3.dll imports the DLLs above, which Wine has not loaded yet"
+    exit 1
+  fi
+done
+'
+
+# The DLLs' Unix libraries from the same tree: the DLLs call their functions by
+# number, so steam-fex puts all four files in Proton's place as one set. They
+# run in Proton's container, Steam Linux Runtime 4, not on SteamOS: with their
+# own C++ runtime, and no newer glibc than the container has had since its
+# first release.
+build fex-unix '
+tool=/out/fex/usr/share/steam/compatibilitytools.d/fex-aurora
+cmake -S /src/fex/Source/Windows/UnixLib -B /build/fex-unix -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL" \
+  -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib/wine/aarch64-unix
+cmake --build /build/fex-unix -j "$JOBS"
+DESTDIR=$tool cmake --install /build/fex-unix
+container=GLIBC_2.41
+for name in arm64ecfex wow64fex; do
+  library=$tool/usr/lib/wine/aarch64-unix/lib$name.so
+  grep -q " __wine_unix_call_funcs$" <<< "$(nm -D --defined-only $library)"
+  needed=$(readelf -dW $library | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p")
+  grep -qx libc.so.6 <<< "$needed"
+  if grep -vx -e libc.so.6 -e libm.so.6 -e ld-linux-aarch64.so.1 <<< "$needed"; then
+    echo "lib$name.so needs the libraries above, which may differ in the container"
+    exit 1
+  fi
+  newest=$(readelf -VW $library | grep -oE "GLIBC_[0-9.]+" | sort -V | tail -n 1)
+  echo "lib$name.so: needs" $needed "and $newest"
+  if [[ $(printf "%s\n" $newest $container | sort -V | tail -n 1) != "$container" ]]; then
+    echo "lib$name.so needs $newest, the container has $container"
+    exit 1
+  fi
 done
 '
 

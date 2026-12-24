@@ -84,6 +84,7 @@ These may follow the device tree:
 | `kit.stages=all` | update into slot B as well, whatever the memory |
 | `kit.hold=MINUTES` | after the first checks, leave Game Mode to a person for so long |
 | `kit.sleep=s2idle` or `deep` | with `kit.hold`: sleep once in this way, until someone wakes the Mac |
+| `kit.windows=1` | after the first checks, download a Proton for ARM and run Windows programs in it; [see below](#windows-programs) |
 | `kit.wait=SECONDS` | how long the summary stays on the screen (600) |
 
 No partition, boot entry or file on the Mac is needed, and none may be made for it.
@@ -197,6 +198,18 @@ The keyboard's light is tried with a keyboard that is only software: Shift with 
 With a person at the Mac, `kit.hold=MINUTES` waits after that at the smallest size and notes what the brightness keys do. It writes down no other key. `kit.sleep=s2idle` then also puts the Mac to sleep after two minutes. With the RAM disk, everything stays in RAM and no disk is needed for that. With `kit.disk=usb`, SteamOS runs from the drive, which may not come back after sleep: test sleep in a start of its own, from RAM. In `deep` sleep the Mac wakes through its own installed boot object, which the kit neither brings nor checks: if that does not know this way back, the Mac starts its own system and the kit is gone. Wake it with the power button; if it stays dark, hold the button until it is off. The watchdog stands still while a Mac sleeps, so it does not help there. The report is sent before the sizes and before the sleep.
 
 A MacBook's trackpad and light sensor need the Mac's own firmware, as Wi-Fi does (see above). Without it the keyboard works, but its light does not follow the room.
+
+## Windows programs
+
+With `kit.windows=1` the first checks in slot A end with real Windows programs ([windows](windows)). Nobody has to sign in to Steam: the Mac downloads GE-Proton for ARM from GitHub and its container, the Steam Linux Runtime, from Valve, 0.8 GB together ([windows-sources](windows-sources)). Not Valve's Proton, because 11.0-3 crashes on an M4 and Experimental needs a sign-in. So this says nothing about these two.
+
+[windows-test.cpp](windows-test.cpp) is built for 64- and 32-bit x86. With Direct3D 12 and with Direct3D 11 it draws a picture and computes numbers on the GPU, reads both back and compares them, then shows 300 frames of 1000 draws each in a window. A third test looks at the processor that FEX makes of the Mac's: 80-bit floating point, additions by four threads at once, and the order in which another thread sees two writes.
+
+All of that runs twice: first with the FEX that comes with that Proton, then with Aurora's. Before the second round the kit does what Steam does when it installs a Proton, and SteamOS must put Aurora's FEX into it by itself. A failure in both rounds is one of Proton, the GPU's driver or the kernel; one in the second round alone is Aurora's FEX.
+
+`results.txt` has a line for each result, and the speed: compare the two rounds with each other, not with a game. `windows/` has what the programs and Proton wrote, and a picture of each window. The downloads and the prefixes are deleted at the end. A Windows program that fails does not end the test, but a GPU fault does, as always.
+
+To run this and nothing after it, add `kit.stages=install`.
 
 ## Games
 

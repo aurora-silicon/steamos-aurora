@@ -1,0 +1,19 @@
+#!/bin/bash
+# The programs that kit/windows starts, 64- and 32-bit x86, built with the
+# compiler of the layer's own Windows DLLs.
+#
+# usage: build-windows-test DIR    DIR gets windows-test-64.exe and -32.exe
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+out=$(realpath -m "$1")
+source "$root/layer/sources"
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+curl -sSfL --retry 3 -o "$work/llvm-mingw.tar.xz" "$LLVM_MINGW_URL"
+echo "$LLVM_MINGW_SHA256  $work/llvm-mingw.tar.xz" | sha256sum -c --quiet
+tar -C "$work" --strip-components=1 -xf "$work/llvm-mingw.tar.xz"
+for target in x86_64:64 i686:32; do
+  "$work/bin/${target%:*}-w64-mingw32-clang++" -std=c++17 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -static -s \
+    -o "$out/windows-test-${target#*:}.exe" "$root/kit/windows-test.cpp" -ld3d12 -ld3d11 -ldxgi -ld3dcompiler_47 -luser32
+done

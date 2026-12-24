@@ -46,9 +46,20 @@ mkdir -p "$out"
   # Steam's FEX app as Steam installs it, with Valve's launcher.
   mkdir -p $c/steamapps/common/FEX-Emu
   printf '#!/usr/bin/env python3\n' > $c/steamapps/common/FEX-Emu/fex-compat-tool
-  # And Proton ARM64 with Valve's FEX DLLs.
-  w="$c/steamapps/common/Proton 11.0 (ARM64)/files/lib/wine/aarch64-windows"; mkdir -p "$w"
-  echo valve > "$w/libarm64ecfex.dll"; echo valve > "$w/libwow64fex.dll"
+  # And Proton ARM64 with Valve's FEX, its Windows DLLs and their Unix
+  # libraries: as Steam installs it; without the libraries, as 11.0-1 is; with
+  # Aurora's DLLs from before and Valve's libraries; and on a full disk, which
+  # has no room for all four.
+  fex=(aarch64-unix/libarm64ecfex.so aarch64-unix/libwow64fex.so aarch64-windows/libarm64ecfex.dll aarch64-windows/libwow64fex.dll)
+  proton() { echo "$c/steamapps/common/$1 (ARM64)/files/lib/wine"; }
+  for p in Full New Old Mixed; do
+    w=$(proton $p); mkdir -p "$w"
+    [[ $p != Full ]] || mount -t tmpfs -o "size=$(cat "${fex[@]/#/$t/usr/lib/wine/}" | wc -c)" tmpfs "$w"
+    mkdir "$w/aarch64-unix" "$w/aarch64-windows"
+    for f in "${fex[@]}"; do echo valve > "$w/$f"; done
+  done
+  rm "$(proton Old)"/aarch64-unix/*
+  cp $t/usr/lib/wine/aarch64-windows/lib*fex.dll "$(proton Mixed)/aarch64-windows/"
   chmod +x $c/ubuntu12_32/steam-runtime/run.sh $c/steamrtarm64/steam $c/steamapps/common/FEX-Emu/fex-compat-tool
   HOME=$h /usr/lib/steamos-aurora/steam && cat $c/logs/steam_output.log \
     && grep -qx 'runtime /vm-test/lib pages 4096' $c/logs/steam_output.log && echo "steam launcher: x86 runtime through FEX"
@@ -60,8 +71,19 @@ mkdir -p "$out"
   # Windows games' default tool, in the config.vdf the launcher wrote for Steam.
   grep -A2 -x $'\t\t\t\t\t"0"' $c/config/config.vdf | grep -qxF $'\t\t\t\t\t\t"name"\t\t"proton-experimental-arm64"' \
     && echo "steam default tool: proton experimental arm64"
-  cmp -s $t/usr/lib/wine/aarch64-windows/libarm64ecfex.dll "$w/libarm64ecfex.dll" \
-    && cmp -s $t/usr/lib/wine/aarch64-windows/libwow64fex.dll "$w/libwow64fex.dll" && echo "steam proton: aurora fex dlls"
+  # Each Proton's files: a for Aurora's, v for Valve's, - for none; then how
+  # many others are there.
+  for p in New Old Mixed Full; do
+    w=$(proton $p) state=
+    for f in "${fex[@]}"; do
+      if [[ ! -e $w/$f ]]; then state+=-
+      elif cmp -s "$t/usr/lib/wine/$f" "$w/$f"; then state+=a
+      elif [[ $(cat "$w/$f") == valve ]]; then state+=v
+      else state+='?'; fi
+    done
+    echo "steam proton $p: $state $(find "$w" -type f ! -name 'lib*fex.dll' ! -name 'lib*fex.so' | wc -l)"
+  done
+  umount "$(proton Full)"
   # SteamOS marks the start as good, and the layer then clears what the slot's
   # GRUB counted: after three starts without that, the other slot starts.
   for _ in $(seq 120); do

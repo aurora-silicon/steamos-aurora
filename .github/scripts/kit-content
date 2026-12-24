@@ -11,7 +11,7 @@ grep -q 'snd_soc_macaudio' "$kit/cmdline"
 if grep -q 'kit.audio' "$kit/cmdline"; then echo 'a kit with --audio'; exit 1; fi
 for file in "$repo"/kit/*; do
   name=${file##*/}
-  case $name in build-kit|check-modules|cmdline|init|installer-esp|load|hold-stage1|receive-report|ssd_out.py|README.md) continue ;; esac
+  case $name in build-kit|check-modules|cmdline|init|installer-esp|load|hold-stage1|receive-report|ssd_out.py|README.md|build-windows-test|windows-test.cpp) continue ;; esac
   diff -r "$file" "kit/$name"
 done
 echo "the kit's own files are this commit's: $(cat kit/version)"
@@ -50,6 +50,7 @@ holds "an update takes the slot's own layer first" grep -q '^for layer in /var/b
 for unit in speakerguardd-v2 aurora-speaker-upgrade; do
   holds "$unit is masked" test "$(readlink "kit/run/systemd/system/$unit.service")" = /dev/null
 done
+for bits in 64 32; do holds "windows-test, $bits bit" grep -q "^MZ" "kit/windows-programs/windows-test-$bits.exe"; done
 # Beside the kernel and the initramfs, for the computer that starts the kit.
 for file in load ssd_out.py receive-report hold-stage1 README.md; do holds "this commit's $file" cmp "$repo/kit/$file" "$kit/$file"; done
 python3 -B - "$kit" <<'PY'

@@ -1,0 +1,8 @@
+# What kit/windows downloads on the Mac. Nobody has to sign in to Steam for it.
+# Not Valve's own Proton: 11.0-3 (ARM64) crashes on an M4 (ValveSoftware/Proton#10441),
+# and Experimental needs a sign-in. This is the runtime that Proton names in its
+# toolmanifest.vdf, as Valve publishes it.
+PROTON_URL=https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-19/GE-Proton11-19-aarch64.tar.gz
+PROTON_SHA256=edc336d5538bec08a13a60a308ddf6b4062c0a39e5b5c01da627f44c08bf5a71
+RUNTIME_URL=https://repo.steampowered.com/steamrt4/images/4.0.20261110.268882/SteamLinuxRuntime_4-arm64.tar.xz
+RUNTIME_SHA256=f917d8660eec07f2ce436df68f34cfb054bb4fd90bffd19f675d1e4a0412fe34

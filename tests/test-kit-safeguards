@@ -58,7 +58,7 @@ world() { # KIT_SOURCE
   in_kit slot-checks <<< 'mkdir "$1/A"; printf "%s\n" "slot: A, kernel $(uname -r)" "hostname: aurora-test" "time zone: Europe/Brussels" \
     "keyboard: the Mac'\''s keys" "frame mounts: masked" "start: confirmed" "esp: writable" "steam client: loads" "fex: runs x86_64" \
     "steam launcher: x86 runtime through FEX" "steam fex app: aurora fex" "steam default tool: proton experimental arm64" \
-    "steam proton: aurora fex dlls" > "$1/A/checks.txt"'
+    "steam proton New: aaaa 0" "steam proton Old: --aa 0" "steam proton Mixed: aaaa 0" "steam proton Full: vvvv 0" > "$1/A/checks.txt"'
   in_kit slot-update <<< 'mkdir -p "$1"; cd "$1"; echo "rauc exit 0" > rauc.txt; printf "A\nB\nB\n" > bootconf.txt; echo all > starts.txt'
   in_kit slot-refused <<< ''
   in_kit slot-cut <<< 'mkdir "$1"; echo "rauc exit 143" > "$1/rauc.txt"; echo tries=3 > "$1/starts.txt"'
@@ -117,6 +117,7 @@ no_screen() { # and what else differs
   printf 'disabled\0' > sys/firmware/devicetree/base/display-subsystem/status
   rm -r sys/class/drm/card1-HDMI-A-1
 }
+windows() { sed -i 's/$/ kit.windows=1/' kit/arguments; in_kit windows; }
 no_cable() { no_session; echo disconnected > sys/class/drm/card1-HDMI-A-1/status; }
 mark() { sed -i "s/step 5 begins.n-- cursor: s=1;i=5/$1/" bin.d/journalctl; }
 failed_unit() { stand_in systemctl <<< '[[ $* != "--failed "* ]] || echo "x.service loaded failed failed X"'; }
@@ -349,6 +350,10 @@ cases=(
   "  a MacBook's screen is not there|a screen of its own .laptop. shows nothing .*gamescope-session is not running|no_screen; echo laptop > sys/firmware/devicetree/base/chassis-type|checks checks"
   '  whether it has one of its own is not known|a screen of its own .its kind is not known. .*gamescope-session is not running|no_screen; rm sys/firmware/devicetree/base/chassis-type|checks checks'
   '  nobody looked for a screen|whether there is a screen is not known.*, the test goes on$|in_kit screen <<< "$dies"|checks checks'
+  'Windows programs too, all is well|^RESULT PASS, the test goes on$|windows <<< "echo ok one thing"|checks checks'
+  '  a Windows program fails|^RESULT FAIL: a picture, the test goes on$|windows <<< "echo ok one thing; echo FAIL a picture"|checks checks'
+  '  the Windows programs die|kit/windows /run.* broke off.*, the test goes on$|windows <<< "echo ok one thing; $dies"|checks checks'
+  '  Windows programs, and no screen|not tried: Game Mode .no screen..Windows programs .no screen., the test goes on|no_screen; windows <<< "echo FAIL it ran"|checks checks'
   'a unit of the start before that had to be killed, all is well|^in step 4 systemd had to kill: slow.service$||checks checks; cat report/killed.txt'
   "the restart after an update, all is well|^UPDATE PASS$||update_end 'finish-update[7]: migrate_x: done' \"\$said slot B is up to date\""
   "  its migrations failed|^UPDATE FAIL: at the restart after the update: .*: SteamOS's migrations in slot B failed$||update_end \"\$said SteamOS's migrations in slot B failed\""
