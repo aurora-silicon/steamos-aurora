@@ -50,7 +50,7 @@ status=0
 for wine in "$steamapps"/common/*/files/lib/wine; do
   [[ -f $wine/${dlls[0]} ]] || continue
   files=("${dlls[@]}")
-  [[ ! -f $wine/${libraries[0]} ]] || files=("${libraries[@]}" "${dlls[@]}")
+  [[ ! -f $wine/${libraries[0]} && ! -f $wine/${libraries[1]} ]] || files=("${libraries[@]}" "${dlls[@]}")
   other=()
   for file in "${files[@]}"; do
     cmp -s "$aurora/usr/lib/wine/$file" "$wine/$file" || other+=("$file")
