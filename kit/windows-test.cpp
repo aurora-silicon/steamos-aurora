@@ -9,7 +9,7 @@
 //               the checks notice?
 //
 // Prints "ok ...", "FAIL ..." and "note ..." lines. Exit status 0 only without
-// a FAIL, and never later than two minutes after the start.
+// a FAIL, and never later than a minute after the start.
 #define WIN32_LEAN_AND_MEAN
 #define WIDL_EXPLICIT_AGGREGATE_RETURNS
 #include <windows.h>
@@ -24,7 +24,7 @@
 #include <string.h>
 
 static const char *part = "";
-static int failures, frames = 300;
+static int failures, frames = 600;
 static bool software, wrong_work;
 
 static void say(const char *word, const char *format, ...) {
@@ -50,11 +50,12 @@ static void say(const char *word, const char *format, ...) {
   } while (0)
 
 // The same shaders for both: a rectangle of one colour, and squares of numbers.
+// (Wine's compiler cannot write to a structured buffer.)
 static const char shaders[] =
   "cbuffer Constants : register(b0) { float4 place; float4 colour; uint4 numbers; };\n"
   "float4 vs(uint id : SV_VertexID) : SV_Position { return float4(place.xy + float2(id & 1, id >> 1) * place.zw, 0, 1); }\n"
   "float4 ps() : SV_Target { return colour; }\n"
-  "RWStructuredBuffer<uint> squares : register(u0);\n"
+  "RWBuffer<uint> squares : register(u0);\n"
   "[numthreads(64, 1, 1)] void cs(uint3 id : SV_DispatchThreadID) { squares[id.x] = id.x * id.x + numbers.x; }\n";
 struct Constants { float place[4], colour[4]; uint32_t numbers[4]; };
 static const int size = 64, count = 1024, draws = 1000;
@@ -201,7 +202,9 @@ static void d3d12() {
   D3D12_ROOT_PARAMETER parameters[2] = {};
   parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
   parameters[0].Constants.Num32BitValues = sizeof(Constants) / 4;
-  parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+  D3D12_DESCRIPTOR_RANGE range = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0};
+  parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+  parameters[1].DescriptorTable = {1, &range};
   D3D12_ROOT_SIGNATURE_DESC layout = {2, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
   ID3DBlob *text;
   TRY(D3D12SerializeRootSignature(&layout, D3D_ROOT_SIGNATURE_VERSION_1, &text, nullptr));
@@ -230,8 +233,10 @@ static void d3d12() {
   TRY(device->CreateComputePipelineState(&compute, IID_PPV_ARGS(&computing)));
 
   D3D12_DESCRIPTOR_HEAP_DESC three = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
-  ID3D12DescriptorHeap *views;
+  D3D12_DESCRIPTOR_HEAP_DESC one = {D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+  ID3D12DescriptorHeap *views, *access;
   TRY(device->CreateDescriptorHeap(&three, IID_PPV_ARGS(&views)));
+  TRY(device->CreateDescriptorHeap(&one, IID_PPV_ARGS(&access)));
   auto view = [&](int number) {
     D3D12_CPU_DESCRIPTOR_HANDLE handle = views->GetCPUDescriptorHandleForHeapStart();
     handle.ptr += number * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -271,16 +276,20 @@ static void d3d12() {
   const UINT64 picture = size * 256;
   TRY(buffer(device, D3D12_HEAP_TYPE_READBACK, picture + count * 4, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, &back));
   device->CreateRenderTargetView(target, nullptr, view(2));
+  D3D12_UNORDERED_ACCESS_VIEW_DESC typed = {};
+  typed.Format = DXGI_FORMAT_R32_UINT, typed.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, typed.Buffer.NumElements = count;
+  device->CreateUnorderedAccessView(numbers, nullptr, &typed, access->GetCPUDescriptorHandleForHeapStart());
 
   prepare(view(2), size, size);
   list->SetGraphicsRoot32BitConstants(0, sizeof half / 4, &half, 0);
   list->DrawInstanced(4, 1, 0, 0);
+  list->SetDescriptorHeaps(1, &access);
   list->SetComputeRootSignature(root);
   list->SetPipelineState(computing);
   list->SetComputeRoot32BitConstants(0, sizeof half / 4, &half, 0);
   D3D12_RESOURCE_BARRIER write = change(numbers, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   list->ResourceBarrier(1, &write);
-  list->SetComputeRootUnorderedAccessView(1, numbers->GetGPUVirtualAddress());
+  list->SetComputeRootDescriptorTable(1, access->GetGPUDescriptorHandleForHeapStart());
   list->Dispatch(count / 64, 1, 1);
   D3D12_RESOURCE_BARRIER read[] = {change(target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
     change(numbers, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)};
@@ -405,13 +414,15 @@ static void d3d11() {
   TRY(device->CreateTexture2D(&square, nullptr, &picture));
   ID3D11RenderTargetView *view;
   TRY(device->CreateRenderTargetView(target, nullptr, &view));
-  D3D11_BUFFER_DESC many = {count * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4};
+  D3D11_BUFFER_DESC many = {count * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0, 0};
   ID3D11Buffer *numbers, *copy;
   TRY(device->CreateBuffer(&many, nullptr, &numbers));
   many.Usage = D3D11_USAGE_STAGING, many.BindFlags = 0, many.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   TRY(device->CreateBuffer(&many, nullptr, &copy));
+  D3D11_UNORDERED_ACCESS_VIEW_DESC typed = {};
+  typed.Format = DXGI_FORMAT_R32_UINT, typed.ViewDimension = D3D11_UAV_DIMENSION_BUFFER, typed.Buffer.NumElements = count;
   ID3D11UnorderedAccessView *access;
-  TRY(device->CreateUnorderedAccessView(numbers, nullptr, &access));
+  TRY(device->CreateUnorderedAccessView(numbers, &typed, &access));
 
   TRY(set(half));
   prepare(view, size, size);
@@ -487,23 +498,29 @@ static bool together(int number, LPTHREAD_START_ROUTINE one, LPTHREAD_START_ROUT
   HANDLE threads[4];
   for (int i = 0; i < number; i++)
     if (!(threads[i] = CreateThread(nullptr, 0, i ? other : one, nullptr, 0, nullptr))) return false;
-  return WaitForMultipleObjects(number, threads, TRUE, 60000) == WAIT_OBJECT_0;
+  return WaitForMultipleObjects(number, threads, TRUE, 40000) == WAIT_OBJECT_0;
+}
+static uint64_t third() {
+  volatile long double one = 1, three = 3, result = one / three;
+  uint64_t mantissa;
+  memcpy(&mantissa, (const void *)&result, sizeof mantissa);
+  return mantissa;
 }
 static void cpu() {
   part = "processor";
   SYSTEM_INFO system;
   GetNativeSystemInfo(&system);
   say("note", "%lu processors, architecture %u, level %u", system.dwNumberOfProcessors, system.wProcessorArchitecture, system.wProcessorLevel);
-  // The 80 bits of the old floating point unit.
-  volatile long double one = 1, three = 3, third = one / three;
-  uint8_t bits[10];
-  memcpy(bits, (const void *)&third, sizeof bits);
-  uint64_t mantissa;
-  uint16_t exponent;
-  memcpy(&mantissa, bits, 8);
-  memcpy(&exponent, bits + 8, 2);
-  if (mantissa == 0xaaaaaaaaaaaaaaabull && exponent == 0x3ffd) say("ok", "a third has 80 bits");
-  else say("FAIL", "a third is %04x %016llx", exponent, (unsigned long long)mantissa);
+  // The old floating point unit: Windows starts a program with 53 bits of
+  // precision. One that asks for all 64 gets them only if Proton's settings for
+  // FEX say so (X87ReducedPrecision, a matter of speed).
+  uint64_t windows = third();
+  const uint16_t full = 0x37f;
+  __asm__ volatile("fldcw %0" : : "m"(full));
+  uint64_t all = third();
+  if (windows == 0xaaaaaaaaaaaaa800) say("ok", "a third has 53 bits");
+  else say("FAIL", "a third is %016llx", (unsigned long long)windows);
+  say("note", "a third with all bits is %016llx", (unsigned long long)all);
   CHECK(together(4, adder, adder), "four threads that add did not end");
   if (sum == 4000000) say("ok", "no thread lost an addition");
   else say("FAIL", "four threads added up to %ld, not 4000000", sum);
@@ -513,8 +530,8 @@ static void cpu() {
 }
 
 static DWORD WINAPI limit(void *) {
-  Sleep(120000);
-  say("FAIL", "it did not get to its end in two minutes");
+  Sleep(60000);
+  say("FAIL", "it did not get to its end in a minute");
   ExitProcess(3);
 }
 

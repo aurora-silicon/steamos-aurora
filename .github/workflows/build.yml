@@ -74,6 +74,13 @@ jobs:
           sudo mkdir "$WORK/rootfs"
           sudo mount -t btrfs -o ro,loop "$WORK/steamos/rootfs.img" "$WORK/rootfs"
           df -h "$WORK"
+      - name: The programs the kit's checks call are SteamOS's own
+        run: |
+          missing=0
+          for program in coredumpctl curl df findmnt fstrim jq pgrep pw-dump runuser systemd-run udevadm vulkaninfo wpctl xprop xwininfo; do
+            [[ -x $WORK/rootfs/usr/bin/$program ]] || { echo "SteamOS has no $program"; missing=1; }
+          done
+          exit "$missing"
       # As a pull request does it: with main's compiler cache, or this branch's own.
       - name: Reuse this pull request's compiled packages
         id: stage
@@ -154,6 +161,40 @@ jobs:
         with:
           name: layer-build-logs
           path: /home/runner/steamos-aurora/logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Real Windows programs through Proton and the layer's FEX, as the kit runs them
+  # on a Mac, with a GPU of software.
+  windows:
+    needs: layer
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: layer
+          path: /home/runner/steamos-aurora/layer
+      - name: A screen and a GPU of software
+        run: |
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q xvfb mesa-vulkan-drivers zstd > /dev/null
+          # Proton's container is made without root.
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Windows programs
+        run: tests/kit-windows "$WORK/layer" "$RUNNER_TEMP/windows"
+      # Logs only: Proton and its container stay on the runner.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: kit-windows-logs
+          path: |
+            ${{ runner.temp }}/windows
+            !${{ runner.temp }}/windows/downloads
+            !${{ runner.temp }}/windows/stand-in
           if-no-files-found: ignore
           retention-days: 14
 

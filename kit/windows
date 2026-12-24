@@ -85,6 +85,8 @@ pages=()
 (( $(getconf PAGESIZE) == 4096 )) || pages=(userpages 4k)
 
 # Game Mode shows the window of the game that Steam names. Then a picture of it.
+layer() { DISPLAY=:0 xprop -root -f GAMESCOPECTRL_BASELAYER_APPID 32c -set GAMESCOPECTRL_BASELAYER_APPID "$1"; }
+[[ -z ${client:-} ]] || before=$(DISPLAY=:0 xprop -root GAMESCOPECTRL_BASELAYER_APPID | sed -n 's/^[^=]*= //p')
 show() { # NAME
   local window=''
   [[ -n ${client:-} ]] || return 0
@@ -93,16 +95,15 @@ show() { # NAME
     window=$(DISPLAY=$games xwininfo -name windows-test 2> /dev/null | sed -n 's/.*Window id: \(0x[0-9a-f]*\).*/\1/p')
   done
   DISPLAY=$games xprop -id "$window" -f STEAM_GAME 32c -set STEAM_GAME "$app"
-  DISPLAY=:0 xprop -root -f GAMESCOPECTRL_BASELAYER_APPID 32c -set GAMESCOPECTRL_BASELAYER_APPID "$app"
-  sleep 3
+  layer "$app"
+  sleep 2
   GAMESCOPE_WAYLAND_DISPLAY=gamescope-0 gamescopectl screenshot "$out/$1.png" > /dev/null 2>&1
 }
-steams_page() { [[ -z ${client:-} ]] || DISPLAY=:0 xprop -root -f GAMESCOPECTRL_BASELAYER_APPID 32c -set GAMESCOPECTRL_BASELAYER_APPID 769; }
 
 # One program. All that it started ends with it, also when it hangs.
 run() { # ROUND WORDS PROTON BITS TEST
-  local name=$1-$4-$5 words=$2 proton=$3 status=0 good=0 bad=0 word rest shower
-  local unit=kit-windows-$name.scope seconds=${KIT_WINDOWS_LIMIT:-180}
+  local name=$1-$4-$5 words=$2 proton=$3 status=0 good=0 bad=0 word rest shower log library
+  local unit=kit-windows-$name.scope seconds=${KIT_WINDOWS_LIMIT:-90}
   # The first one makes the prefix.
   [[ -d $work/prefix-$1 ]] || seconds=$(( seconds * 2 ))
   mkdir -p "$work/prefix-$1" "$work/logs/$name" "$out/$name"
@@ -116,7 +117,7 @@ run() { # ROUND WORDS PROTON BITS TEST
     < /dev/null > "$out/$name/proton.txt" 2>&1 || status=$?
   systemctl --user stop "$unit" 2> /dev/null
   kill "$shower" 2> /dev/null; wait "$shower" 2> /dev/null
-  steams_page
+  [[ -z ${client:-} ]] || layer "${before:-769}"
   cp -r "$work/logs/$name/." "$out/$name/"; rm -rf -- "${work:?}/logs/$name"
   while read -r word rest; do
     rest=${rest%$'\r'}
@@ -126,6 +127,13 @@ run() { # ROUND WORDS PROTON BITS TEST
       note) echo "note $words: $rest" ;;
     esac
   done < <(cat "$out/$name/output.txt" 2>&1)
+  # That these are DXVK and vkd3d-proton, on the layer's driver, and not Wine's own.
+  if [[ $5 != cpu ]]; then
+    log=$(cat "$out/$name"/steam-*.log 2> /dev/null)
+    echo "note $words: the driver is $(sed -n 's/^.*Found device: //p' <<< "$log" | tail -n 1)"
+    if [[ $5 == d3d12 ]]; then library=d3d12core; else library=d3d11; fi
+    grep -qiE "Loaded .*[^a-z0-9]$library\.dll\" .*: native" <<< "$log" || { bad=1; echo "FAIL $words: $5, $4 bit, ran without Proton's own $library.dll ($name/)"; }
+  fi
   # Each test has three things to say.
   (( bad )) || { (( status == 0 && good == 3 )) || echo "FAIL $words: windows-test $5, $4 bit, ended with status $status and $good of 3 results ($name/)"; }
 }
@@ -146,6 +154,7 @@ round() { # NAME WORDS PROTON WHOSE
     cmp -s "$work/prefix-$1/pfx/drive_c/windows/system32/$test.dll" "$3/files/lib/wine/aarch64-windows/$test.dll" \
       || echo "FAIL $2: the prefix has another $test.dll than Proton"
   done
+  echo "note $2: $(df -h --output=avail,size "$work" | tail -n 1 | awk '{print $1 " of " $2}') of the home directory's disk are free"
   rm -rf -- "${work:?}/prefix-$1"
 }
 

@@ -52,7 +52,7 @@ expect() { # NAME PATTERN...
 }
 left() { # Nothing may be left of a run but its logs.
   local found
-  found=$(ls -d ~/kit-windows ~/.local/share/Steam/steamapps/{kit-windows.tmp,common/kit-windows} 2> /dev/null; systemctl --user --no-legend --plain list-units 'kit-windows-*'; pgrep -a wineserver)
+  found=$(ls -d ~/kit-windows ~/.local/share/Steam/steamapps/{kit-windows.tmp,common/kit-windows} 2> /dev/null; systemctl --user --no-legend --plain list-units 'kit-windows-*'; pgrep -a wineserver) || :
   [[ -z $found ]] || { echo "FAIL  $1 left: $found"; failed=1; }
 }
 
@@ -71,7 +71,7 @@ left wrong
 rm -r "$out/downloads"
 
 # Stand-ins for Proton and its container: what does the kit say of theirs?
-stand_in() { # NAME, what PROTON does for a program ("$1" is its name, "$2" the test)
+stand_in() { # NAME WHAT-PROTON-DOES [SHA256]
   local proton=$out/stand-in/proton file
   rm -rf "$out/stand-in"
   mkdir -p "$proton"/files/lib/wine/{aarch64-unix,aarch64-windows,dxvk,vkd3d-proton} "$out/stand-in/runtime"
@@ -79,8 +79,18 @@ stand_in() { # NAME, what PROTON does for a program ("$1" is its name, "$2" the 
   touch "$proton"/files/lib/wine/{dxvk,vkd3d-proton}/version
   echo '1 stand-in' > "$proton/version"
   printf '#!/bin/bash\nshift 2; exec "$@"\n' > "$out/stand-in/runtime/_v2-entry-point"
-  { printf '#!/bin/bash\nshift\nwindows=$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/system32\nmkdir -p "$windows"\n'
-    printf 'cp "$(dirname "$0")"/files/lib/wine/aarch64-windows/*.dll "$windows/"\nexec > "${4#Z:}"\n%s\n' "$2"; } > "$proton/proton"
+  cat > "$proton/proton" <<'PROTON'
+#!/bin/bash
+# waitforexitandrun PROGRAM TEST --to Z:FILE
+shift
+windows=$STEAM_COMPAT_DATA_PATH/pfx/drive_c/windows/system32
+log=$PROTON_LOG_DIR/steam-1.log
+mkdir -p "$windows"
+cp "$(dirname "$0")"/files/lib/wine/aarch64-windows/*.dll "$windows/"
+for library in d3d12core d3d11; do echo "Loaded L\"C:\\\\$library.dll\" at 1: native"; done > "$log"
+exec > "${4#Z:}"
+PROTON
+  printf '%s\n' "$2" >> "$proton/proton"
   chmod +x "$proton/proton" "$out/stand-in/runtime/_v2-entry-point"
   tar -C "$out/stand-in" -cf "$out/stand-in/proton.tar" proton
   tar -C "$out/stand-in" -cf "$out/stand-in/runtime.tar" runtime
@@ -102,6 +112,8 @@ stand_in crashes "$three; exit 5"
 expect crashes "^FAIL .*ended with status 5 and 3 of 3"
 stand_in copies "$three; echo another > \"\$windows/libwow64fex.dll\""
 expect copies "^FAIL Aurora's FEX: the prefix has another libwow64fex.dll than Proton"
+stand_in builtin "$three; sed -i s/native/builtin/ \"\$log\""
+expect builtin "^FAIL Aurora's FEX: d3d12, 64 bit, ran without Proton's own d3d12core.dll" "^FAIL Aurora's FEX: d3d11, 32 bit, ran without Proton's own d3d11.dll"
 systemctl --user stop steamos-aurora-steam-fex.path
 stand_in unnoticed "$three"
 expect unnoticed "^FAIL SteamOS did not put Aurora's FEX into a new Proton by itself: own" "^ok Aurora's FEX: three$"

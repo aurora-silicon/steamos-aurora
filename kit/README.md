@@ -203,7 +203,7 @@ A MacBook's trackpad and light sensor need the Mac's own firmware, as Wi-Fi does
 
 With `kit.windows=1` the first checks in slot A end with real Windows programs ([windows](windows)). Nobody has to sign in to Steam: the Mac downloads GE-Proton for ARM from GitHub and its container, the Steam Linux Runtime, from Valve, 0.8 GB together ([windows-sources](windows-sources)). Not Valve's Proton, because 11.0-3 crashes on an M4 and Experimental needs a sign-in. So this says nothing about these two.
 
-[windows-test.cpp](windows-test.cpp) is built for 64- and 32-bit x86. With Direct3D 12 and with Direct3D 11 it draws a picture and computes numbers on the GPU, reads both back and compares them, then shows 300 frames of 1000 draws each in a window. A third test looks at the processor that FEX makes of the Mac's: 80-bit floating point, additions by four threads at once, and the order in which another thread sees two writes.
+[windows-test.cpp](windows-test.cpp) is built for 64- and 32-bit x86. With Direct3D 12 and with Direct3D 11 it draws a picture and computes numbers on the GPU, reads both back and compares them, then shows 600 frames of 1000 draws each in a window. A third test looks at the processor that FEX makes of the Mac's: the old floating point unit, additions by four threads at once, and the order in which another thread sees two writes.
 
 All of that runs twice: first with the FEX that comes with that Proton, then with Aurora's. Before the second round the kit does what Steam does when it installs a Proton, and SteamOS must put Aurora's FEX into it by itself. A failure in both rounds is one of Proton, the GPU's driver or the kernel; one in the second round alone is Aurora's FEX.
 
