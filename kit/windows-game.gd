@@ -93,7 +93,9 @@ func look() -> void:
 	camera.current = true
 
 
-# With the view as a GPU of software drew it: 16 x 9 fields, the mean colour of each.
+# With the view as a GPU of software drew it: 16 x 9 fields, the mean colour of
+# each. A few may be off, where sparks fly and coins turn: 3 were in CI, and 128
+# with another view.
 func compare(image: Image) -> void:
 	image.save_png(arguments[1].replace(".png", "-view.png"))
 	image.convert(Image.FORMAT_RGB8)
@@ -101,13 +103,17 @@ func compare(image: Image) -> void:
 	var seen := image.get_data()
 	var right := REFERENCE.hex_decode()
 	var sum := 0
-	var most := 0
-	for i in seen.size():
-		sum += absi(seen[i] - right[i])
-		most = maxi(most, absi(seen[i] - right[i]))
+	var off := 0
+	for field in range(0, seen.size(), 3):
+		var most := 0
+		for i in range(field, field + 3):
+			sum += absi(seen[i] - right[i])
+			most = maxi(most, absi(seen[i] - right[i]))
+		if most > 20:
+			off += 1
 	var mean := float(sum) / seen.size()
-	var words := "%.1f of 255 off in the mean, %d at most" % [mean, most]
-	if mean < 5 and most < 50:
+	var words := "%d of 144 fields are off, %.1f of 255 in the mean" % [off, mean]
+	if off <= 6 and mean < 5:
 		say("ok", "the view of the level is right (%s)" % words)
 	else:
 		say("FAIL", "the view of the level is wrong (%s): %s" % [words, seen.hex_encode()])

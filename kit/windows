@@ -109,8 +109,8 @@ show() { # NAME
 run() { # ROUND WORDS PROTON BITS TEST
   local name=$1-$4-$5 words=$2 proton=$3 status=0 good=0 bad=0 results=3 word rest shower log library program
   local unit=kit-windows-$name.scope seconds=${KIT_WINDOWS_LIMIT:-90}
-  # The first one makes the prefix. The import makes the game's files what the engine draws.
-  [[ -d $work/prefix-$1 && $5 != game-import ]] || seconds=$(( seconds * 2 ))
+  # The first one makes the prefix. A game makes the driver compile a lot.
+  [[ -d $work/prefix-$1 && $5 != game-* ]] || seconds=$(( seconds * 2 ))
   program=("$work/windows-test-$4.exe" "$5" --to "Z:$work/logs/$name/output.txt" "${arguments[@]}")
   if [[ $5 == game-* ]]; then
     program=("$work/engine-$4"/Godot_*_win"$4".exe --path "Z:$work/game" --audio-driver Dummy)
