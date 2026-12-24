@@ -68,6 +68,22 @@ KIT_WINDOWS_LIMIT=240 "$out/kit/windows" "$out/real" "$out/programs" --software 
 echo "$SECONDS seconds"
 # Three results of each program, in two rounds, and Aurora's FEX in its place.
 if [[ $(grep -c '^ok ' "$out/real.txt") != $(( 2 * 2 * 5 * 3 + 1 )) ]] || grep -q '^FAIL' "$out/real.txt"; then echo "FAIL  real"; failed=1; fi
+# Proton's log stays small: +seh/+unwind are off, +loaddll stays on.
+real_logs=("$out"/real/*/steam-*.log)
+if (( ${#real_logs[@]} == 0 )) || [[ ! -f ${real_logs[0]} ]]; then
+  echo "FAIL  real: no steam-*.log"; failed=1
+else
+  for log in "${real_logs[@]}"; do
+    if (( $(stat -c %s "$log") > 4194304 )); then
+      echo "FAIL  real: oversized log $log ($(stat -c %s "$log") bytes)"; failed=1
+    fi
+  done
+  if ! grep -q '^Effective WINEDEBUG:.*+loaddll' "$out"/real/1-64-d3d12/steam-*.log \
+    || grep -qE '^Effective WINEDEBUG:.*\+(seh|unwind)' "$out"/real/1-64-d3d12/steam-*.log; then
+    echo "FAIL  real: unexpected WINEDEBUG: $(grep -m1 '^Effective WINEDEBUG:' "$out"/real/1-64-d3d12/steam-*.log || :)"
+    failed=1
+  fi
+fi
 left real
 
 # The same, but the GPU does something else than what must come out of it, and
@@ -132,6 +148,18 @@ stand_in copies "$three; echo another > \"\$windows/libwow64fex.dll\""
 expect copies "^FAIL Aurora's FEX: the prefix has another libwow64fex.dll than Proton"
 stand_in builtin "$three; sed -i s/native/builtin/ \"\$log\""
 expect builtin "^FAIL Aurora's FEX: d3d12, 64 bit, ran without Proton's own d3d12core.dll" "^FAIL Aurora's FEX: d3d11, 32 bit, ran without Proton's own d3d11.dll"
+# Earlier stand-in runs fire PathChanged rapidly enough to trip systemd's
+# trigger/start limit on steamos-aurora-steam-fex.{path,service}; re-arm it
+# before checking that hugelog produces zero FAIL lines.
+systemctl --user reset-failed steamos-aurora-steam-fex.service steamos-aurora-steam-fex.path || :
+systemctl --user restart steamos-aurora-steam-fex.path
+stand_in hugelog "$three; if [[ \$PROTON_LOG_DIR == */1-64-d3d12 ]]; then dd if=/dev/zero bs=2560K count=1 2>/dev/null | tr '\0' '\n' >> \"\$log\"; echo 'info:  Found device: Stand-In GPU' >> \"\$log\"; dd if=/dev/zero bs=2560K count=1 2>/dev/null | tr '\0' '\n' >> \"\$log\"; fi"
+expect hugelog "^ok Aurora's FEX: three$" "^note Proton's own FEX: the driver is Stand-In GPU$"
+if grep '^FAIL' "$out/hugelog.txt"; then failed=1; fi
+if (( $(stat -c %s "$out/hugelog/1-64-d3d12/steam-1.log") >= 4194304 )) \
+  || ! grep -q '^\.\.\. truncated [0-9]\+ bytes of steam-1\.log \.\.\.$' "$out/hugelog/1-64-d3d12/steam-1.log"; then
+  echo "FAIL  hugelog: steam-1.log was not capped"; failed=1
+fi
 systemctl --user stop steamos-aurora-steam-fex.path
 stand_in unnoticed "$three"
 expect unnoticed "^FAIL SteamOS did not put Aurora's FEX into a new Proton by itself: own" "^ok Aurora's FEX: three$"

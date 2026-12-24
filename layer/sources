@@ -13,9 +13,9 @@
 AURORA_SNAPSHOT=testing-20261223.15
 AURORA_DB_SHA256=1727b0bc4e7ecf98029bca81c846977fdb1eee783d087cfee1aa1265d6f4fbaf
 
-# mesa-aurora (alarm-aurora packages/mesa-aurora/PKGBUILD _commit), with
-# layer/patches/mesa/, if any, until they are in it.
-MESA_COMMIT=31cd8f72b079169ecf32322f4fb6bc5d0f85a94f
+# mesa-aurora (aurora-wip 3d0fdefd83, includes mesa#4284/#4219/#4299),
+# with layer/patches/mesa/, if any.
+MESA_COMMIT=3d0fdefd833e1481c5ad4de7a6618e2d5b08d324
 # Mesa needs wayland-protocols 1.50 and meson 1.7 or newer; SteamOS has 1.49 and
 # 1.4.0. wayland-protocols, XML files only, comes from layer/x86-headers, and
 # meson, plain Python, from its release. Only the two Mesa builds use them.

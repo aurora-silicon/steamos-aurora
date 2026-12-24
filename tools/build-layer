@@ -242,10 +242,9 @@ build() {
 # mesa-aurora's native GL and Borealis tree: its _options, LLVM-free, for the
 # Mac's own GPU (its PCIe eGPU drivers and VA-API front end are left out). With
 # the newer wayland-protocols and meson (layer/sources), for this build only.
-# Two of its tests, hk_agx3c_direct_refit and hk_gen1_plan_fused, execute
-# shaders on a Vulkan CPU device. SteamOS has none, only a driver that fails
-# here, so they do not run: without a driver they skip. Any other skipped test
-# fails the build.
+# Mesa's lavapipe-suite tests execute shaders on a Vulkan CPU device. SteamOS
+# has none, only a driver that fails here, so they do not run: without a driver
+# they skip. Any other skipped test fails the build.
 build mesa '
 meson() { python3 /src/dl/meson/meson.py "$@"; }
 mkdir -p /build/wayland-protocols
@@ -266,7 +265,13 @@ import json, sys
 tests = [json.loads(line) for line in open(sys.argv[1])]
 skipped = {t["name"].split(":")[-1] for t in tests if t["result"] == "SKIP"}
 print("Mesa tests that did not run:", *sorted(skipped))
-sys.exit(bool(skipped - {"hk_agx3c_direct_refit", "hk_gen1_plan_fused"}))
+allowed = {
+    "hk_agx3c_build", "hk_agx3c_direct_refit", "hk_as_refused_bounds",
+    "hk_as_update_counts_gen1", "hk_as_update_counts_m5",
+    "hk_as_update_counts_software", "hk_gen1_plan_fused",
+    "hk_instance_bounds", "hk_soft_bvh", "hk_vertex_table",
+}
+sys.exit(bool(skipped - allowed))
 PYTHON
 DESTDIR=/out/mesa meson install -C /build/mesa --no-rebuild
 strings /out/mesa/usr/lib/libvulkan_aurora.so | grep -F "(git-${MESA_GIT_SHA1_OVERRIDE:0:10}), Borealis"
