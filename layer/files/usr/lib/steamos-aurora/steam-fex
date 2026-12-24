@@ -6,9 +6,9 @@
 #   fex-compat-tool. That entry point becomes a launcher of the layer's "FEX
 #   (Aurora)" FEXCompatTool, which takes its FEX, emulator.json and config
 #   from its own directory.
-# - Proton ARM64 runs x86 Windows code with FEX's Windows DLLs from its own
-#   files. The layer's builds go in their place: copies, as Proton's
-#   container doesn't see the layer's /usr where it is.
+# - Proton ARM64 runs x86 Windows code with FEX's Windows DLLs and their Unix
+#   libraries from its own files. The layer's builds go in their place: copies,
+#   as Proton's container doesn't see the layer's /usr where it is.
 # Steam's updates bring Valve's files back; steam (at each start) and
 # steamos-aurora-steam-fex.path (on each change) run this again.
 # shortcut: only Steam's own library, not other library folders, which another
@@ -19,12 +19,11 @@ steamapps=${XDG_DATA_HOME:-$HOME/.local/share}/Steam/steamapps
 aurora=/usr/share/steam/compatibilitytools.d/fex-aurora
 
 # Written beside and renamed over, so Steam never runs half a file.
-replace() {
+beside() {
   local from=$1 to=$2
-  cp -- "$from" "$to.aurora"
-  chmod --reference="$from" -- "$to.aurora"
-  mv -f -- "$to.aurora" "$to"
+  cp -- "$from" "$to.aurora" && chmod --reference="$from" -- "$to.aurora"
 }
+over() { mv -f -- "$1.aurora" "$1"; }
 
 entry=$steamapps/common/FEX-Emu/fex-compat-tool
 if [[ -d ${entry%/*} ]]; then
@@ -34,17 +33,37 @@ if [[ -d ${entry%/*} ]]; then
     "$aurora/FEXCompatTool" > "$launcher"
   chmod 755 "$launcher"
   if ! cmp -s "$launcher" "$entry"; then
-    replace "$launcher" "$entry"
+    beside "$launcher" "$entry"
+    over "$entry"
     echo "steam-fex: Steam's FEX app runs Aurora's FEX"
   fi
 fi
 
-for dir in "$steamapps"/common/*/files/lib/wine/aarch64-windows; do
-  [[ -f $dir/libarm64ecfex.dll ]] || continue
-  for dll in libarm64ecfex.dll libwow64fex.dll; do
-    if ! cmp -s "$aurora/usr/lib/wine/aarch64-windows/$dll" "$dir/$dll"; then
-      replace "$aurora/usr/lib/wine/aarch64-windows/$dll" "$dir/$dll"
-      echo "steam-fex: ${dir%/files/*}: Aurora's $dll"
-    fi
+# The DLLs call functions of their Unix libraries by number, and Aurora's DLLs
+# call some that Valve's libraries don't have. So the files go in as one set,
+# from one build: all of them, or none if one can't be written. The libraries
+# go first, as they also have every function that Valve's DLLs call. Proton
+# 11.0-1 has no such libraries and gets the DLLs only.
+dlls=(aarch64-windows/libarm64ecfex.dll aarch64-windows/libwow64fex.dll)
+libraries=(aarch64-unix/libarm64ecfex.so aarch64-unix/libwow64fex.so)
+status=0
+for wine in "$steamapps"/common/*/files/lib/wine; do
+  [[ -f $wine/${dlls[0]} ]] || continue
+  files=("${dlls[@]}")
+  [[ ! -f $wine/${libraries[0]} && ! -f $wine/${libraries[1]} ]] || files=("${libraries[@]}" "${dlls[@]}")
+  other=()
+  for file in "${files[@]}"; do
+    cmp -s "$aurora/usr/lib/wine/$file" "$wine/$file" || other+=("$file")
   done
+  (( ${#other[@]} )) || continue
+  for file in "${other[@]}"; do
+    beside "$aurora/usr/lib/wine/$file" "$wine/$file" && continue
+    echo "steam-fex: ${wine%/files/*}: can't write Aurora's ${file##*/}, FEX stays as it is" >&2
+    for written in "${other[@]}"; do rm -f -- "$wine/$written.aurora"; done
+    status=1
+    continue 2
+  done
+  for file in "${other[@]}"; do over "$wine/$file"; done
+  echo "steam-fex: ${wine%/files/*}: Aurora's ${other[*]##*/}"
 done
+exit "$status"
