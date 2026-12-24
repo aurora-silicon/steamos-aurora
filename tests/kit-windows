@@ -148,6 +148,11 @@ stand_in copies "$three; echo another > \"\$windows/libwow64fex.dll\""
 expect copies "^FAIL Aurora's FEX: the prefix has another libwow64fex.dll than Proton"
 stand_in builtin "$three; sed -i s/native/builtin/ \"\$log\""
 expect builtin "^FAIL Aurora's FEX: d3d12, 64 bit, ran without Proton's own d3d12core.dll" "^FAIL Aurora's FEX: d3d11, 32 bit, ran without Proton's own d3d11.dll"
+# Earlier stand-in runs fire PathChanged rapidly enough to trip systemd's
+# trigger/start limit on steamos-aurora-steam-fex.{path,service}; re-arm it
+# before checking that hugelog produces zero FAIL lines.
+systemctl --user reset-failed steamos-aurora-steam-fex.service steamos-aurora-steam-fex.path || :
+systemctl --user restart steamos-aurora-steam-fex.path
 stand_in hugelog "$three; if [[ \$PROTON_LOG_DIR == */1-64-d3d12 ]]; then dd if=/dev/zero bs=2560K count=1 2>/dev/null | tr '\0' '\n' >> \"\$log\"; echo 'info:  Found device: Stand-In GPU' >> \"\$log\"; dd if=/dev/zero bs=2560K count=1 2>/dev/null | tr '\0' '\n' >> \"\$log\"; fi"
 expect hugelog "^ok Aurora's FEX: three$" "^note Proton's own FEX: the driver is Stand-In GPU$"
 if grep '^FAIL' "$out/hugelog.txt"; then failed=1; fi
