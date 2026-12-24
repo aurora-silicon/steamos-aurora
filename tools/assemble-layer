@@ -75,8 +75,9 @@ def main():
     tree = work / 'tree'
     repositories = {'aurora': aurora_layer.database(cache)}
     versions = {}
-    # The drivers and FEX rebuilt here are the ones the snapshot's kernel ships with.
-    for name, commit in (('mesa-aurora', 'MESA_COMMIT'), ('fex-emu-steam', 'FEX_COMMIT')):
+    # FEX rebuilt here is the one the snapshot's kernel ships with; Mesa is
+    # pinned ahead on aurora-wip on this branch.
+    for name, commit in (('fex-emu-steam', 'FEX_COMMIT'),):
         version = repositories['aurora'][name]['VERSION'][0]
         revision = version.rsplit('-', 1)[0].rsplit('.', 1)[1]
         if len(revision) < 7 or not sources[commit].startswith(revision):
