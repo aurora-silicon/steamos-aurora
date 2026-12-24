@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DjDeveloperr <hey@djdev.me>
+Date: Wed, 23 Dec 2026 17:33:31 -0500
+Subject: [PATCH] JIT: convert the carry flag of a divide error stub explicitly
+
+DebugDataGuestOpcode keeps CarryInverted in a one-bit uint64_t field, and the
+stub in a bool. clang 19.1.7, SteamOS's compiler, rejects the implicit
+conversion in the braced initializer (-Wc++11-narrowing); 23.1.3 accepts it.
+
+Signed-off-by: DjDeveloperr <hey@djdev.me>
+---
+ FEXCore/Source/Interface/Core/JIT/ALUOps.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
+index 377c3af..541a52f 100644
+--- a/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/ALUOps.cpp
+@@ -1099,7 +1099,7 @@ void Arm64JITCore::EmitDivllu(ARMEmitter::Register Quotient, ARMEmitter::Registe
+ ARMEmitter::ForwardLabel* Arm64JITCore::AddDivideErrorStub() {
+   const auto& GuestOpcode = DebugData->GuestOpcodes.back();
+   return &PendingDivideErrorStubs
+-            .emplace_back(PendingDivideErrorStub {.GuestEntryOffset = GuestOpcode.GuestEntryOffset, .CarryInverted = GuestOpcode.CarryInverted})
++            .emplace_back(PendingDivideErrorStub {.GuestEntryOffset = GuestOpcode.GuestEntryOffset, .CarryInverted = GuestOpcode.CarryInverted != 0})
+             .Label;
+ }
+ 
+-- 
+2.56.0
+

@@ -1,9 +1,9 @@
 # Pinned sources the image build fetches and checks. Same pins as
-# alarm-aurora's sources.json (aurora-firstboot) at 212eb37.
-AURORA_PLATFORM_URL=https://codeload.github.com/aurora-silicon/aurora-platform/tar.gz/3ef4cd0df1703c17966f24f92a19431f85c492e9
-AURORA_PLATFORM_SHA256=e2bbbcc308991b922ee8e2f022c1be03e7b745a1a2557156cbcdedeab3c7bbff
-AURORA_PLATFORM_ROOT=aurora-platform-3ef4cd0df1703c17966f24f92a19431f85c492e9
-CTXR_STAGE2_URL=https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/212eb379fd676063a7d32ad1d54d53712015c06a/scripts/prepare-ctxr-stage2.py
+# alarm-aurora's sources.json (aurora-firstboot) at cc9cb61.
+AURORA_PLATFORM_URL=https://codeload.github.com/aurora-silicon/aurora-platform/tar.gz/230e393eb5855a1ab0a426e3ebe236a9d977087c
+AURORA_PLATFORM_SHA256=e82725c62ca452f06b539eddd2314acac1c580090cceb686887428c535c16b52
+AURORA_PLATFORM_ROOT=aurora-platform-230e393eb5855a1ab0a426e3ebe236a9d977087c
+CTXR_STAGE2_URL=https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/cc9cb6192b6fbe377c2c82327edbebd859a78c1c/scripts/prepare-ctxr-stage2.py
 CTXR_STAGE2_SHA256=b5bca03d8d1d0635ece68a307bbb54b5952be53e12ed79c679394a41e9fd84b4
 # desync, which rebuilds SteamOS's root filesystem from Valve's chunk store.
 DESYNC_URL=https://codeload.github.com/folbricht/desync/tar.gz/ad89f62cc216376f1747dae60f74a890f0a53940
