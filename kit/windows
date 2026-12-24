@@ -52,6 +52,8 @@ mkdir -p "$work/logs" "${installed%/*}"
 cp "$programs"/windows-test-*.exe "$work/"
 cd "$work" || exit 1
 
+room() { df -h --output=avail,size "$work" | tail -n 1 | awk '{print $1 " of " $2}'; }
+echo "note $(room) of the home directory's disk are free before the downloads"
 fetch() { # NAME URL SHA256
   local file=$work/$1.archive
   if ! curl -sSfL --connect-timeout 20 --retry 3 --max-time 1200 -o "$file" "$2" 2> "$out/$1-download.txt"; then
@@ -176,7 +178,7 @@ round() { # NAME WORDS PROTON WHOSE
     cmp -s "$work/prefix-$1/pfx/drive_c/windows/system32/$test.dll" "$3/files/lib/wine/aarch64-windows/$test.dll" \
       || echo "FAIL $2: the prefix has another $test.dll than Proton"
   done
-  echo "note $2: $(df -h --output=avail,size "$work" | tail -n 1 | awk '{print $1 " of " $2}') of the home directory's disk are free"
+  echo "note $2: $(room) of the home directory's disk are free"
   rm -rf -- "${work:?}/prefix-$1"
 }
 

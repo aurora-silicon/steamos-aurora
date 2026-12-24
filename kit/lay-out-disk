@@ -5,7 +5,8 @@
 # MiB one, as macOS's container ends. The other system's partition gets random
 # data, for a test to show nothing wrote to it.
 #
-# usage: lay-out-disk BUNDLE DISK INSTALL_CONF   prints the ESP's partition
+# usage: lay-out-disk BUNDLE DISK INSTALL_CONF [MORE]
+#                                                prints the ESP's partition
 #                                                UUID, which m1n1 puts in the
 #                                                device tree
 #        lay-out-disk --ours DISK                exit status 0 if this laid DISK
@@ -14,6 +15,7 @@
 #                 makes of its payload (kit/installer-esp) as its esp/
 #   DISK          a block device without any partition or signature on it
 #   INSTALL_CONF  what the installer writes as omarchy/install.conf on the ESP
+#   MORE          bytes for Root beyond the least that SteamOS takes: /home gets them
 #
 # Needs root. Refuses a disk that holds anything: it never replaces a system.
 set -euo pipefail
@@ -24,7 +26,7 @@ if [[ ${1:-} == --ours ]]; then
   [[ $(sfdisk -J "$2" 2> /dev/null | jq -r '.partitiontable.partitions[0].name') == "$other_name" ]]
   exit
 fi
-(( $# == 3 )) || fail "usage: lay-out-disk BUNDLE DISK INSTALL_CONF"
+(( $# == 3 || $# == 4 )) || fail "usage: lay-out-disk BUNDLE DISK INSTALL_CONF [MORE]"
 bundle=$(realpath "$1") disk=$(realpath "$2") conf=$(realpath "$3")
 [[ -b $disk ]] || fail "$disk is not a block device"
 signatures=$(wipefs --noheadings "$disk") && names=$(lsblk -nro NAME "$disk") || fail "what is on $disk could not be read"
@@ -37,7 +39,7 @@ image() { jq -er "$1" "$bundle/image.json"; }
 sector=$(blockdev --getss "$disk")
 sectors() { echo $(( $1 / sector )); }
 mib=1048576
-efi_bytes=$(image .efi_bytes) boot_bytes=$(image '.images["boot.img"].bytes') root_bytes=$(image .root_bytes)
+efi_bytes=$(image .efi_bytes) boot_bytes=$(image '.images["boot.img"].bytes') root_bytes=$(( $(image .root_bytes) + ${4:-0} ))
 other_bytes=$(( 64 * mib ))
 esp_start=$(( mib + other_bytes + 140 * 4096 ))
 boot_start=$(( esp_start + efi_bytes ))

@@ -60,19 +60,22 @@ case ${1:-} in
     else
       # In RAM, compressed, and never more than 60% of it: a full disk fails
       # the test rather than the Mac. A loop device on it has the partitions.
-      # Not zram0, which SteamOS may set up as its swap.
+      # Not zram0, which SteamOS may set up as its swap. /home gets 4 GiB more than
+      # SteamOS's least, 8: Steam's client takes about 3 there, and kit/windows
+      # another 4.
       zram=zram$(< /sys/class/zram-control/hot_add)
       [[ $zram != zram0 ]] || zram=zram$(< /sys/class/zram-control/hot_add)
       echo zstd > "/sys/block/$zram/comp_algorithm"
-      echo "$(( $(jq .root_bytes /bundle/image.json) + 4 * 1073741824 ))" > "/sys/block/$zram/disksize"
+      echo "$(( $(jq .root_bytes /bundle/image.json) + 8 * 1073741824 ))" > "/sys/block/$zram/disksize"
       echo "$(( $(< /kit/memory) * 6 / 10 ))" > "/sys/block/$zram/mem_limit"
       echo "ram $zram" > "$state"
+      more=$(( 4 * 1073741824 ))
       disk=$("$0" attach)
     fi
     if /kit/lay-out-disk --ours "$disk"; then
       echo "test-disk: going on with the installation on $disk"
     else
-      /kit/lay-out-disk /bundle "$disk" /kit/install.conf > /kit/esp-uuid || fail "$disk was not laid out"
+      /kit/lay-out-disk /bundle "$disk" /kit/install.conf "${more:-0}" > /kit/esp-uuid || fail "$disk was not laid out"
       esp=$(sfdisk -J "$disk" | jq -r '.partitiontable.partitions[1].node')
       mkdir -p /mnt/esp
       mount -t vfat "$esp" /mnt/esp
