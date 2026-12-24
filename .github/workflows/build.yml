@@ -38,6 +38,8 @@ jobs:
           done
       - name: Steam's default compatibility tool
         run: tools/test-steam-compat-default
+      - name: The Mac's own kernel arguments in each slot
+        run: tools/test-slot-arguments
       - name: Steam's default for Bluetooth
         run: tools/test-steam-bluetooth-default
       - name: No name for the speakers' PCM
@@ -45,6 +47,11 @@ jobs:
       - name: The partitions' names in the initramfs
         # As root: Ubuntu lets no other user mount in a namespace of its own.
         run: sudo tools/test-partsets
+      # The guard's part that needs no container.
+      - name: No speakers without their protection
+        run: |
+          tools/test-speaker-rule
+          tools/test-speaker-guard
 
   layer:
     runs-on: ubuntu-24.04-arm

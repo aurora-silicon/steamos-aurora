@@ -1,0 +1,20 @@
+[Unit]
+Description=Watch for the end of speakerguardd v2 and for speakers linked or dropped without it
+# "systemctl isolate" stops speakerguardd v2, and leaves the user's PipeWire.
+IgnoreOnIsolate=yes
+# Nobody has a reason to stop only this.
+RefuseManualStop=yes
+
+[Path]
+# speakerguardd v2 has ended, and not for a sleep (speakers-off ended). It stays
+# until speakers-off looks: an end during its last look is not missed.
+PathExists=/run/steamos-aurora-supervisor-ended
+# For what the units do not tell: an upgrade started by hand, and provisioning
+# that drops the speakers without failing.
+# speakerguardd writes it each time it links or drops the speakers.
+PathChanged=/run/speakerguardd-graph/state
+# An upgrade closes it when it ends, also when it is killed.
+PathChanged=/run/aurora-speaker-upgrade.lock
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+[Unit]
+Description=See the end of speakerguardd v2
+# It is up while speakerguardd v2 runs (speakerguardd-v2.service.d/50-steamos-aurora.conf)
+# and stops with it, whatever ends it. The supervisor's own unit cannot be
+# relied on for that: "systemctl mask" and "systemctl edit" change it while it runs.
+BindsTo=speakerguardd-v2.service
+# So it stops after the supervisor. Without this order systemd would also start
+# this again right after each crash, and the supervisor with it, and
+# speakers-off would wait for one start after another.
+Before=speakerguardd-v2.service
+OnFailure=steamos-aurora-speakers-off.service
+# As in speakerguardd-v2.service.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+# Nobody has a reason to start or stop only this.
+RefuseManualStart=yes
+RefuseManualStop=yes
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStopPost=/usr/lib/steamos-aurora/speakers-off ended

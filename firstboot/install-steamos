@@ -188,7 +188,7 @@ done
 
 # Slot A: the Aurora layer for this build, its initramfs, kernel and GRUB.
 say "setting slot A up with the Aurora layer"
-"$lib/slot-setup" "$steam/layer" "$mnt/rootfs" "$mnt/var" "$mnt/efi-A"
+"$lib/slot-setup" "$steam/layer" "$mnt/rootfs" "$mnt/var" "$mnt/efi-A" "$esp"
 
 # The ESP: SteamOS's chainloader, limited to this disk, and slot A's boot
 # configuration. Aurora's GRUB stays as aurora/firstboot.efi.
