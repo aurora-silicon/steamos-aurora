@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DjDeveloperr <hey@djdev.me>
+Date: Thu, 24 Dec 2026 10:32:00 -0500
+Subject: [PATCH] vulkan: build test-hk-sync-prior at -O0 for SteamOS GCC 15.1.1
+
+SteamOS's gcc 15.1.1 (20250729) hits an internal compiler error (cc1
+segfault while emitting assembly) when compiling the 831 KB monolithic
+main() in test-hk-sync-prior.c at -O2.
+
+Disable optimization after the includes in this unit test only so the
+test compiles and runs under SteamOS's toolchain without touching the
+driver build.
+
+Signed-off-by: DjDeveloperr <hey@djdev.me>
+---
+ src/aurora/vulkan/tests/test-hk-sync-prior.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/aurora/vulkan/tests/test-hk-sync-prior.c b/src/aurora/vulkan/tests/test-hk-sync-prior.c
+--- a/src/aurora/vulkan/tests/test-hk-sync-prior.c
++++ b/src/aurora/vulkan/tests/test-hk-sync-prior.c
+@@ -18,6 +18,7 @@
+ #include "hk_queue.h"
+ #include "agx_chip.h"
+ #include "agx_vdm_barrier_core.h"
++#pragma GCC optimize("O0")
+ _Static_assert(sizeof(struct drm_asahi_cmd_render) == 320, "legacy render");
+ _Static_assert(sizeof(struct drm_asahi_cmd_compute) == 128,
+                "legacy Mesa compute");
+-- 
+2.56.0
