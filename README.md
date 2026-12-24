@@ -37,3 +37,12 @@ tools/vm-test OUT/image/bundle QEMU_EFI.fd OUT/vm
 A Mac with only a Bluetooth keyboard needs it connected by its cable, or a USB one, until you have signed in to Steam: the first boot has no Bluetooth, and Steam's sign-in page can't pair a keyboard.
 
 Build roots are owned by the account's subordinate IDs; remove them with `unshare --map-auto --map-root-user rm -r -- DIR`.
+
+## Licence
+
+[MIT](LICENSE), except for:
+
+- `layer/patches/gamescope/`: under [gamescope's licence](https://github.com/ValveSoftware/gamescope/blob/master/LICENSE), like the code they change.
+- `keys/`: the public keys and certificates of the projects named in [its README](keys/README.md).
+
+What the build puts into the layer and the image also includes the work of others, each under its own licence.
