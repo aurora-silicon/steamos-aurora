@@ -1,10 +1,21 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# Steam's gamepad UI for Game Mode on a Mac's own screen. Started by
-# steam.service (the layer's drop-in) in place of the Steam Frame's launcher,
-# which runs the same client in the Frame's VR gamepad UI. The client is the
-# one SteamOS installs for the user; SteamOS's own helper finds it.
+# Steam in Desktop Mode (steam.desktop) and Game Mode (steam.service).
 set -euo pipefail
+
+# Valve links the client for the Frame's 4K pages: its segments sit on 4K
+# boundaries, which a kernel with bigger pages cannot map, so it crashes
+# before main. The kernel gives a process and its children 4K pages on
+# request (user4k, which the layer's kernel command line turns on).
+pages=()
+(( $(getconf PAGESIZE) == 4096 )) || pages=(userpages 4k)
+
+# Keep SteamOS's desktop launcher for first installation and steam:// links.
+# Only Game Mode needs the Frame launcher replaced and the gamepad UI flags.
+if [[ ${1-} == --desktop ]]; then
+  shift
+  exec "${pages[@]}" /usr/bin/steam "$@"
+fi
 
 root=$(/usr/share/deckard/select_steam.sh --print)
 # The client's arm64 runtime and SDK directories; older clients name both linuxarm64.
@@ -34,12 +45,6 @@ link "$root/ubuntu12_64" ~/.steam/bin64
 
 export LD_LIBRARY_PATH=$root/$runtime
 export STEAM_RUNTIME=$root/ubuntu12_32/steam-runtime
-# Valve links the client for the Frame's 4K pages: its segments sit on 4K
-# boundaries, which a kernel with bigger pages cannot map, so it crashes
-# before main. The kernel gives a process and its children 4K pages on
-# request (user4k, which the layer's kernel command line turns on).
-pages=()
-(( $(getconf PAGESIZE) == 4096 )) || pages=(userpages 4k)
 
 # Steam's FEX app (3127680, every x86 runtime) and Proton ARM64 run Aurora's FEX.
 /usr/lib/steamos-aurora/steam-fex || echo "steam: Steam keeps Valve's FEX" >&2

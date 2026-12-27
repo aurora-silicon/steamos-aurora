@@ -37,6 +37,8 @@
 # starts it, in place of the Steam Frame's (Plasma inside its VR session,
 # from deckard-steamvr-session).
 /usr/share/wayland-sessions/plasma.desktop
+# Launch the desktop client with the same page size as Game Mode.
+/usr/share/applications/steam.desktop
 # Aurora's x86 Mesa from tools/build-layer in FEX's x86 guest image, in place
 # of Valve's (no driver for the Mac's GPU); Valve's freedreno Vulkan driver
 # and its ICDs stay beside it.
