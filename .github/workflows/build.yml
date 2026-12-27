@@ -40,6 +40,8 @@ jobs:
         run: tools/test-steam-compat-default
       - name: Steam's default for Bluetooth
         run: tools/test-steam-bluetooth-default
+      - name: Game Mode's DRM scanout device
+        run: tools/test-gamescope-session
       - name: No name for the speakers' PCM
         run: tools/test-speaker-pcm
       - name: The partitions' names in the initramfs

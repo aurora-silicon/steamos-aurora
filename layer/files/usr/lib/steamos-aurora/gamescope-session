@@ -30,18 +30,47 @@ if [[ -r /run/steamos-aurora/keyboard/keyboard.env ]]; then
   set +a
 fi
 
-# The screen is the DRM device with connectors. On a Mac that is the display
+# The screen is a DRM device with connectors. On a Mac that is a display
 # controller, not the GPU: the GPU's own node has none, so gamescope, which
-# otherwise uses the GPU's node, is told which device scans out.
-for card in /sys/class/drm/card*; do
-  name=${card##*/}
-  [[ $name =~ ^card[0-9]+$ ]] || continue
-  if compgen -G "$card/$name-*" > /dev/null; then
-    export GAMESCOPE_PREFER_DRM=/dev/dri/$name
-    break
+# otherwise uses the GPU's node, is told which device scans out. Macs with
+# several outputs expose each as its own card in non-deterministic order, so
+# prefer the lowest-numbered card with a connected connector and fall back to
+# the lowest-numbered card with any connector if none reports connected.
+if [[ -z ${GAMESCOPE_PREFER_DRM:-} ]]; then
+  cards=()
+  for card in /sys/class/drm/card*; do
+    [[ -d $card ]] || continue
+    name=${card##*/}
+    [[ $name =~ ^card(0|[1-9][0-9]*)$ ]] || continue
+    idx=${BASH_REMATCH[1]}
+    cards[idx]=$card
+  done
+  fallback=
+  for card in "${cards[@]}"; do
+    name=${card##*/}
+    has_connector=0
+    for connector in "$card/$name"-*; do
+      [[ -d $connector ]] || continue
+      has_connector=1
+      status=
+      if [[ -f $connector/status && -r $connector/status ]]; then
+        { IFS= read -r status < "$connector/status"; } 2>/dev/null || :
+      fi
+      if [[ $status == connected ]]; then
+        GAMESCOPE_PREFER_DRM=/dev/dri/$name
+        break 2
+      fi
+    done
+    if (( has_connector )) && [[ -z $fallback ]]; then
+      fallback=/dev/dri/$name
+    fi
+  done
+  if [[ -z ${GAMESCOPE_PREFER_DRM:-} && -n $fallback ]]; then
+    GAMESCOPE_PREFER_DRM=$fallback
   fi
-done
+fi
 [[ -n ${GAMESCOPE_PREFER_DRM:-} ]] || { echo "gamescope-session: no DRM device with connectors" >&2; exit 1; }
+export GAMESCOPE_PREFER_DRM
 
 # --keep-alive: the child, gamescope-onready, only announces the session and
 # exits; Steam is steam.service, not gamescope's child.
