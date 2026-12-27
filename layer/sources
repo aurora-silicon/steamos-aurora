@@ -57,3 +57,12 @@ LLVM_MINGW_SHA256=ca16bb0f4f485876496fa46ad8d353c525eba57d0cf9e9e49ec1738fe48101
 # Its release tarball, as Arch Linux's wayland 1.23.1 PKGBUILD pins it.
 WAYLAND_URL=https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.23.1/downloads/wayland-1.23.1.tar.xz
 WAYLAND_SHA256=864fb2a8399e2d0ec39d56e9d9b753c093775beadc6022ce81f441929a81e5ed
+
+# kscreen 6.2.5 (Plasma's Display & Monitor settings page, OSD service and
+# kded daemon), matching SteamOS's Plasma 6.2.5 and libkscreen 6.2.5. SteamOS
+# omits kscreen from its image, so Desktop Mode's System Settings has no
+# Display page. extra-cmake-modules is used at build time only.
+KSCREEN_URL=https://download.kde.org/Attic/plasma/6.2.5/kscreen-6.2.5.tar.xz
+KSCREEN_SHA256=6237c47fe70384d10e6f20d7f058c6aacca51a493da928077fcec91b0ef69642
+ECM_URL=https://download.kde.org/Attic/frameworks/6.9/extra-cmake-modules-6.9.0.tar.xz
+ECM_SHA256=cec06b25e166edb71a1a973641c4f5fc3c8712dde3fb3e639db586515cc1642e
