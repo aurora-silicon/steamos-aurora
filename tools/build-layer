@@ -80,6 +80,8 @@ if [[ ${STEAMOS_AURORA_IN_NAMESPACE:-0} != 1 ]]; then
   fetch "$alarm/$LSP_PATCH" sha256 "$LSP_PATCH_SHA256" "$out/dl/lsp-plugins.patch"
   fetch "$alarm/$LSP_CHECK" sha256 "$LSP_CHECK_SHA256" "$out/dl/lsp-latency-check.c"
   fetch "$ALSA_LIB_URL" sha512 "$ALSA_LIB_SHA512" "$out/dl/alsa-lib.tar.bz2"
+  fetch "$KSCREEN_URL" sha256 "$KSCREEN_SHA256" "$out/dl/kscreen.tar.xz"
+  fetch "$ECM_URL" sha256 "$ECM_SHA256" "$out/dl/extra-cmake-modules.tar.xz"
   fetch "$WAYLAND_URL" sha256 "$WAYLAND_SHA256" "$out/dl/wayland.tar.xz"
   fetch "$MESON_URL" sha256 "$MESON_SHA256" "$out/dl/meson.tar.gz"
   mkdir -p "$out/dl/meson"
@@ -316,6 +318,35 @@ cp -a /build/alsa-root/usr/lib/libasound.so* /out/alsa-lib/usr/lib/
 cp -a /build/alsa-root/usr/share/alsa/alsa.conf /build/alsa-root/usr/share/alsa/cards \
   /build/alsa-root/usr/share/alsa/ctl /build/alsa-root/usr/share/alsa/pcm /out/alsa-lib/usr/share/alsa/
 install -m644 COPYING /out/alsa-lib/usr/share/licenses/alsa-lib/
+'
+
+# kscreen 6.2.5: Plasma's Display & Monitor settings page, OSD service and
+# kded daemon, built against SteamOS's Qt and KDE Frameworks (SteamOS ships
+# libkscreen 6.2.5 but omits kscreen). extra-cmake-modules is build-time only.
+build kscreen '
+mkdir -p /build
+tar -xJf /src/dl/extra-cmake-modules.tar.xz -C /build
+cmake -S /build/extra-cmake-modules-* -B /build/ecm-build -G Ninja \
+  -DCMAKE_INSTALL_PREFIX=/build/ecm -DBUILD_TESTING=OFF \
+  -DBUILD_HTML_DOCS=OFF -DBUILD_MAN_DOCS=OFF -DBUILD_QTHELP_DOCS=OFF
+cmake --install /build/ecm-build
+tar -xJf /src/dl/kscreen.tar.xz -C /build
+cmake -S /build/kscreen-* -B /build/kscreen-build -G Ninja \
+  -DCMAKE_PREFIX_PATH=/build/ecm -DCMAKE_INSTALL_PREFIX=/usr \
+  -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_LIBEXECDIR=lib \
+  -DBUILD_TESTING=OFF
+cmake --build /build/kscreen-build -j "$JOBS"
+DESTDIR=/out/kscreen cmake --install /build/kscreen-build
+install -d /out/kscreen/usr/share/licenses/kscreen
+install -m644 /build/kscreen-*/LICENSES/* /out/kscreen/usr/share/licenses/kscreen/
+test -f /out/kscreen/usr/lib/qt6/plugins/plasma/kcms/systemsettings/kcm_kscreen.so
+test -f /out/kscreen/usr/lib/qt6/plugins/kf6/kded/kscreen.so
+test -f /out/kscreen/usr/lib/qt6/plugins/plasma/applets/org.kde.kscreen.so
+test -x /out/kscreen/usr/lib/kscreen_osd_service
+test -x /out/kscreen/usr/bin/kscreen-console
+test -f /out/kscreen/usr/share/applications/kcm_kscreen.desktop
+grep -qx "ExecStart=/usr/lib/kscreen_osd_service" /out/kscreen/usr/lib/systemd/user/plasma-kscreen-osd.service
+grep -qx "Exec=/usr/lib/kscreen_osd_service" /out/kscreen/usr/share/dbus-1/services/org.kde.kscreen.osdService.service
 '
 
 # FEX as the Steam compatibility tool "FEX (Aurora)", as fex-emu-steam builds
