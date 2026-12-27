@@ -1,0 +1,84 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Launch the desktop entry and Game Mode service against fake clients."""
+import configparser
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+layer = Path(__file__).resolve().parents[1] / 'layer'
+files = layer / 'files'
+launcher = '/usr/lib/steamos-aurora/steam'
+entry = '/usr/share/applications/steam.desktop'
+service = files / 'usr/lib/systemd/user/steam.service.d/50-steamos-aurora.conf'
+game = shlex.split(next(line.removeprefix('ExecStart=') for line in service.read_text().splitlines()
+                        if line.startswith('ExecStart=/')))
+desktop = configparser.ConfigParser(interpolation=None)
+desktop.read(files / entry[1:])
+app = desktop['Desktop Entry']
+command = shlex.split(app['Exec'])
+assert app['Type'] == 'Application' and app['TryExec'] == '/usr/bin/steam'
+assert 'x-scheme-handler/steam' in app['MimeType'].split(';')
+assert entry in (layer / 'overrides').read_text().splitlines()
+assert '/usr/bin/steam' not in (layer / 'overrides').read_text().splitlines()
+assert not os.path.lexists(files / 'usr/bin/steam')
+assert command[0] == game[0] == launcher
+assert command[-1] == '%U'
+
+
+def script(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('#!/bin/bash\nset -eu\n' + body + '\n')
+    path.chmod(0o755)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    bin_dir = home / 'bin'
+    root = home / 'Steam Library'
+    log = home / 'calls'
+    fake = home / 'launcher'
+    # Replace all absolute helper paths before executing either mode.
+    source = (files / launcher[1:]).read_text()
+    for name in ('/usr/bin/steam', '/usr/share/deckard/select_steam.sh',
+                 launcher + '-fex', launcher + '-compat-default', launcher + '-bluetooth-default'):
+        source = source.replace(name, shlex.quote(str(home / name[1:])))
+    fake.write_text(source)
+    fake.chmod(0o755)
+    script(bin_dir / 'getconf', '[[ $1 == PAGESIZE ]]\necho "$SIZE"')
+    script(bin_dir / 'userpages', '''[[ $1 == 4k ]]
+echo pages >> "$LOG"
+shift
+exec "$@"''')
+    script(home / 'usr/bin/steam', '''echo desktop >> "$LOG"
+for arg; do echo "$arg" >> "$LOG"; done''')
+    script(home / 'usr/share/deckard/select_steam.sh', '[[ $1 == --print ]]\necho "$ROOT"')
+    for helper in ('fex', 'compat-default', 'bluetooth-default'):
+        script(home / (launcher[1:] + '-' + helper), 'echo game-setup >> "$LOG"')
+
+    def check(size, args, expected):
+        log.write_text('')
+        env = dict(HOME=tmp, ROOT=str(root), LOG=str(log), SIZE=str(size),
+                   PATH=f'{bin_dir}:/usr/bin:/bin')
+        subprocess.run([fake, *args], env=env, cwd=home, check=True)
+        assert log.read_text().splitlines() == expected, log.read_text()
+
+    links = ['steam://run/123', 'steam://open/url/hello%20world?x=1&y=2', 'steam://open/a b']
+    for size in (16384, 4096):
+        pages = ['pages'] if size != 4096 else []
+        # No Steam installation yet. The distribution launcher must be reachable.
+        for args in ([], links):
+            check(size, command[1:-1] + args, pages + ['desktop'] + args)
+        assert not (home / '.steam').exists()
+
+    script(root / 'steamrtarm64/steam', '''echo game >> "$LOG"
+for arg; do echo "$arg" >> "$LOG"; done''')
+    for size in (16384, 4096):
+        pages = ['pages'] if size != 4096 else []
+        check(size, game[1:], ['game-setup'] * 3 + pages +
+              ['game', '-gamepadui', '-steamdeck', '-steamos3'])
+        check(size, command[1:-1] + links, pages + ['desktop'] + links)
+
+print('Steam launcher: desktop, links, first start and Game Mode passed for 4K and 16K pages')

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Steam
+Icon=steam
+Exec=/usr/lib/steamos-aurora/steam --desktop %U
+TryExec=/usr/bin/steam
+Terminal=false
+Categories=Game;
+MimeType=x-scheme-handler/steam;x-scheme-handler/steamlink;
+StartupWMClass=Steam
