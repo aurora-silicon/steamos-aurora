@@ -1,0 +1,329 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Checks layer/files/usr/lib/steamos-aurora/gamescope-session DRM card
+selection against synthetic /sys/class/drm trees and a stand-in gamescope.
+usage: tools/test-gamescope-session"""
+import json
+import os
+import pathlib
+import shlex
+import subprocess
+import tempfile
+
+repo = pathlib.Path(__file__).resolve().parent.parent
+session_script = repo / 'layer/files/usr/lib/steamos-aurora/gamescope-session'
+source_text = session_script.read_text()
+
+STANDIN_GAMESCOPE = '''#!/usr/bin/python3
+import json, os, sys
+print(json.dumps({
+    'prefer_drm': os.environ.get('GAMESCOPE_PREFER_DRM'),
+    'stats': os.environ.get('GAMESCOPE_STATS'),
+    'notify_fwd': os.environ.get('GAMESCOPE_READY_NOTIFY_SOCKET'),
+    'notify_raw': os.environ.get('NOTIFY_SOCKET'),
+    'xkb_layout': os.environ.get('XKB_DEFAULT_LAYOUT'),
+    'argv': sys.argv[1:],
+}))
+'''
+
+
+def run_case(cards, *, extra_entries=(), env_extra=None, keyboard_env=None):
+    """Run gamescope-session against a synthetic sysfs tree.
+
+    cards: {card_name: {connector_suffix: status_or_None_or_'unreadable'}}
+      e.g. {'card0': {}, 'card1': {'DP-1': 'disconnected'}, 'card3': {'HDMI-A-1': 'connected'}}
+    extra_entries: iterable of (relpath, kind) under /sys/class/drm, kind in ('dir', 'file', 'broken_link')
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        drm = root / 'sys/class/drm'
+        drm.mkdir(parents=True)
+        unreadable = []
+        for card_name, connectors in cards.items():
+            card_dir = drm / card_name
+            card_dir.mkdir(parents=True, exist_ok=True)
+            for suffix, status in connectors.items():
+                conn_dir = card_dir / f'{card_name}-{suffix}'
+                conn_dir.mkdir(parents=True, exist_ok=True)
+                # Linux sysfs also places top-level cardN-CONN symlinks in /sys/class/drm.
+                top_link = drm / f'{card_name}-{suffix}'
+                if not top_link.exists():
+                    top_link.symlink_to(conn_dir)
+                if status is None:
+                    continue
+                status_file = conn_dir / 'status'
+                if status == 'unreadable':
+                    status_file.write_text('connected\n')
+                    status_file.chmod(0o000)
+                    unreadable.append(status_file)
+                elif status == 'dir':
+                    status_file.mkdir()
+                else:
+                    status_file.write_text(status)
+        for rel, kind in extra_entries:
+            p = drm / rel
+            if kind == 'dir':
+                p.mkdir(parents=True, exist_ok=True)
+            elif kind == 'file':
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('x\n')
+            elif kind == 'broken_link':
+                p.symlink_to(root / 'nonexistent-target')
+
+        cleanup = root / 'gamescope-cleanup'
+        cleanup.write_text('# stand-in cleanup\n')
+        kbd = root / 'keyboard.env'
+        if keyboard_env is not None:
+            kbd.write_text(keyboard_env)
+        bin_dir = root / 'bin'
+        bin_dir.mkdir()
+        gs = bin_dir / 'gamescope'
+        gs.write_text(STANDIN_GAMESCOPE)
+        gs.chmod(0o755)
+        runtime = root / 'runtime'
+        runtime.mkdir()
+
+        patched = source_text
+        assert '/sys/class/drm' in patched
+        assert '/usr/lib/steamos/gamescope-cleanup' in patched
+        assert '/run/steamos-aurora/keyboard/keyboard.env' in patched
+        patched = patched.replace('/sys/class/drm', shlex.quote(str(drm)))
+        patched = patched.replace('/usr/lib/steamos/gamescope-cleanup', shlex.quote(str(cleanup)))
+        patched = patched.replace('/run/steamos-aurora/keyboard/keyboard.env', shlex.quote(str(kbd)))
+        script = root / 'gamescope-session'
+        script.write_text(patched)
+        script.chmod(0o755)
+
+        env = {
+            'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+            'XDG_RUNTIME_DIR': str(runtime),
+            'NOTIFY_SOCKET': '/run/fake-notify.sock',
+        }
+        if env_extra:
+            env.update(env_extra)
+        try:
+            proc = subprocess.run([script], env=env, capture_output=True, text=True)
+        finally:
+            for f in unreadable:
+                f.chmod(0o600)
+        data = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else None
+        return proc.returncode, data, proc.stderr
+
+
+checks = 0
+
+
+def check_ok(what, expected_drm, cards, **kwargs):
+    global checks
+    checks += 1
+    rc, data, stderr = run_case(cards, **kwargs)
+    assert rc == 0, f'{what}: expected rc=0, got rc={rc}, stderr={stderr!r}'
+    assert data['prefer_drm'] == expected_drm, f'{what}: expected {expected_drm!r}, got {data["prefer_drm"]!r}'
+    assert '--backend' in data['argv'] and 'drm' in data['argv'], f'{what}: unexpected argv {data["argv"]!r}'
+    assert data['notify_fwd'] == '/run/fake-notify.sock' and data['notify_raw'] is None, f'{what}: notify forwarding broken'
+    assert data['stats'] and data['stats'].endswith('/stats.pipe'), f'{what}: stats pipe missing'
+    return data
+
+
+def check_fail(what, expected_err, cards, **kwargs):
+    global checks
+    checks += 1
+    rc, data, stderr = run_case(cards, **kwargs)
+    assert rc != 0, f'{what}: expected failure, got rc=0 data={data!r}'
+    assert data is None, f'{what}: gamescope should not have been launched'
+    assert expected_err in stderr, f'{what}: expected {expected_err!r} in stderr {stderr!r}'
+
+
+# 1. Exact J873g bug (#35): card0 headless GPU, card1/card2 disconnected DP, card3 connected HDMI.
+check_ok(
+    'J873g card1/card2 disconnected, card3 HDMI connected',
+    '/dev/dri/card3',
+    {
+        'card0': {},
+        'card1': {'DP-2': 'disconnected\n'},
+        'card2': {'DP-1': 'disconnected\n'},
+        'card3': {'HDMI-A-1': 'connected\n'},
+    },
+    extra_entries=[('renderD128', 'dir'), ('version', 'file')],
+)
+
+# 2. Card0 render/no-connector, card1 disconnected, card2 connected.
+check_ok(
+    'card0 no connectors, card1 disconnected, card2 connected',
+    '/dev/dri/card2',
+    {
+        'card0': {},
+        'card1': {'DP-1': 'disconnected\n'},
+        'card2': {'HDMI-A-1': 'connected\n'},
+    },
+    extra_entries=[('renderD128', 'dir')],
+)
+
+# 3. Single display controller (MacBook panel on card1): regression check.
+check_ok(
+    'MacBook single display controller on card1',
+    '/dev/dri/card1',
+    {
+        'card0': {},
+        'card1': {'eDP-1': 'connected\n'},
+    },
+)
+
+# 4. Card with multiple connectors where the first is disconnected and second is connected.
+check_ok(
+    'card1 has disconnected DP-1 and connected HDMI-A-1',
+    '/dev/dri/card1',
+    {
+        'card0': {},
+        'card1': {'DP-1': 'disconnected\n', 'HDMI-A-1': 'connected\n'},
+        'card2': {'DP-2': 'connected\n'},
+    },
+)
+
+# 5. Multiple connected cards: picks lowest-numbered connected card.
+check_ok(
+    'multiple connected cards pick lowest number',
+    '/dev/dri/card1',
+    {
+        'card0': {},
+        'card1': {'DP-1': 'connected\n'},
+        'card3': {'HDMI-A-1': 'connected\n'},
+    },
+)
+
+# 6. Numeric ordering: card2 must beat card10 even though "card10" sorts before "card2" lexicographically.
+check_ok(
+    'numeric sort: card2 beats card10 when both connected',
+    '/dev/dri/card2',
+    {
+        'card0': {},
+        'card1': {'DP-1': 'disconnected\n'},
+        'card10': {'HDMI-A-1': 'connected\n'},
+        'card2': {'DP-2': 'connected\n'},
+    },
+)
+
+# 7. Numeric ordering when only card10 is connected.
+check_ok(
+    'numeric sort: card10 picked when card2 disconnected',
+    '/dev/dri/card10',
+    {
+        'card0': {},
+        'card2': {'DP-2': 'disconnected\n'},
+        'card10': {'HDMI-A-1': 'connected\n'},
+    },
+)
+
+# 8. All disconnected fallback: picks lowest-numbered card with connectors (numeric, card2 beats card10).
+check_ok(
+    'all disconnected falls back to lowest-numbered card with connectors',
+    '/dev/dri/card2',
+    {
+        'card0': {},
+        'card10': {'HDMI-A-1': 'disconnected\n'},
+        'card2': {'DP-1': 'disconnected\n'},
+    },
+)
+
+# 9. Status file without trailing newline still recognized as connected.
+check_ok(
+    'status without trailing newline',
+    '/dev/dri/card2',
+    {
+        'card1': {'DP-1': 'disconnected'},
+        'card2': {'HDMI-A-1': 'connected'},
+    },
+)
+
+# 10. Status "unknown" or prefix "connected-extra" is not treated as connected.
+check_ok(
+    'unknown and non-exact status skipped in favor of connected',
+    '/dev/dri/card3',
+    {
+        'card1': {'DP-1': 'unknown\n'},
+        'card2': {'DP-2': 'connected-extra\n'},
+        'card3': {'HDMI-A-1': 'connected\n'},
+    },
+)
+
+# 11. Missing, directory, or unreadable status files do not abort under set -euo pipefail.
+check_ok(
+    'missing, directory, and unreadable status files handled gracefully',
+    '/dev/dri/card4',
+    {
+        'card1': {'DP-1': None},
+        'card2': {'DP-2': 'dir'},
+        'card3': {'DP-3': 'unreadable'},
+        'card4': {'HDMI-A-1': 'connected\n'},
+    },
+)
+
+# 12. Missing/unreadable status still counts as a fallback card with connectors if none connected.
+check_ok(
+    'missing status card used as fallback when none connected',
+    '/dev/dri/card1',
+    {
+        'card0': {},
+        'card1': {'DP-1': None},
+        'card2': {'DP-2': 'disconnected\n'},
+    },
+)
+
+# 13. Non-card entries (renderD128, card01 leading zero, cardfoo, broken symlink, plain file card5) ignored.
+check_ok(
+    'non-card and malformed entries ignored',
+    '/dev/dri/card2',
+    {
+        'card01': {'DP-1': 'connected\n'},
+        'cardfoo': {'DP-1': 'connected\n'},
+        'card2': {'HDMI-A-1': 'connected\n'},
+    },
+    extra_entries=[('renderD128', 'dir'), ('card1', 'broken_link'), ('card0', 'file')],
+)
+
+# 14. Empty /sys/class/drm fails cleanly without launching gamescope.
+check_fail(
+    'empty drm dir fails cleanly',
+    'no DRM device with connectors',
+    {},
+)
+
+# 15. Only headless GPU card0 (no connectors) fails cleanly.
+check_fail(
+    'headless card0 only fails cleanly',
+    'no DRM device with connectors',
+    {'card0': {}},
+    extra_entries=[('renderD128', 'dir')],
+)
+
+# 16. Explicit GAMESCOPE_PREFER_DRM in environment is respected unchanged.
+check_ok(
+    'explicit GAMESCOPE_PREFER_DRM respected over connected card',
+    '/dev/dri/card9',
+    {
+        'card1': {'DP-1': 'connected\n'},
+    },
+    env_extra={'GAMESCOPE_PREFER_DRM': '/dev/dri/card9'},
+)
+
+# 17. Empty GAMESCOPE_PREFER_DRM in environment triggers auto-selection.
+check_ok(
+    'empty GAMESCOPE_PREFER_DRM triggers auto-selection',
+    '/dev/dri/card2',
+    {
+        'card1': {'DP-1': 'disconnected\n'},
+        'card2': {'HDMI-A-1': 'connected\n'},
+    },
+    env_extra={'GAMESCOPE_PREFER_DRM': ''},
+)
+
+# 18. Keyboard env file sourcing still works alongside DRM selection.
+data = check_ok(
+    'keyboard.env sourced when present',
+    '/dev/dri/card1',
+    {'card1': {'eDP-1': 'connected\n'}},
+    keyboard_env='XKB_DEFAULT_LAYOUT=gb\n',
+)
+assert data['xkb_layout'] == 'gb', f'expected XKB_DEFAULT_LAYOUT=gb, got {data["xkb_layout"]!r}'
+
+print(f'gamescope-session: all {checks} checks passed')
