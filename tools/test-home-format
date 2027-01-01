@@ -1,0 +1,90 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Run install-steamos's change of the partition table and its format of home on
+# a disk image, twice in the same place, as when SteamOS was removed from macOS
+# and is installed again. The second install must not take the first one's home
+# for its own, and an install that is resumed must keep the home it formatted.
+# sfdisk, blkid and mkfs.ext4 are the real ones; the kernel and udev are not
+# asked about the partitions.
+#
+# usage: test-home-format [SCRIPT]    needs no root, disk or network
+set -euo pipefail
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+script=$(realpath "${1:-$repo/firstboot/install-steamos}")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+# The two steps, as they are in the script.
+change=$(sed -n '/^old=\$(part_by_uuid/,/^fi$/p' "$script")
+format=$(sed -n '/^if \[\[ .*LABEL "\${dev\[home\]}"/,/^fi$/p' "$script")
+[[ $change == *sfdisk*--append* && $format == *mkfs.ext4* ]] || { echo "FAIL  the steps are not in $script"; exit 1; }
+
+# What they use of the rest of the script, with smaller partitions.
+# shellcheck disable=SC2034 # read by the two steps
+{
+disk=$work/disk.img sector=512 mib=2048
+efi_sectors=$(( 4 * mib )) rootfs_sectors=$(( 16 * mib )) var_sectors=$(( 8 * mib )) home_minimum=$(( 32 * mib ))
+linux_type=0FC63DAF-8483-4772-8E79-3D69D8477DE4
+names=(efi-A rootfs-A var-A efi-B rootfs-B var-B home)
+ROOT_UUID=$(cat /proc/sys/kernel/random/uuid)
+declare -A dev=([home]=home)
+}
+say() { :; }
+fail() { echo "FAIL  $*"; exit 1; }
+part_by_uuid() { sfdisk -J "$disk" | jq -r --arg u "${1^^}" '.partitiontable.partitions[] | select((.uuid | ascii_upcase) == $u)'; }
+partx() { :; }
+udevadm() { :; }
+# A partition is its bytes in the image.
+blkid() { # OPTION... PARTITION
+  local node=${*: -1} offset size
+  [[ $node == home ]] || { command blkid -p -O $(( first_mib * 1048576 )) "${@:1:$#-1}" "$disk"; return; }
+  read -r offset size < <(home)
+  command blkid -p -O "$offset" -S "$size" "${@:1:$#-1}" "$disk"
+}
+mkfs.ext4() { # OPTION... PARTITION
+  local offset size
+  [[ ${*: -1} == home ]] || fail "mkfs.ext4 ${*: -1}"
+  read -r offset size < <(home)
+  command mkfs.ext4 "${@:1:$#-1}" -E "offset=$offset" "$disk" "$(( size / 1024 ))k"
+}
+home() { part_by_uuid "${uuids[6]}" | jq -r '"\(.start * 512) \(.size * 512)"'; }
+
+first_mib=1
+failed=0
+check() { # WHAT FOUND EXPECTED
+  if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: $2, not $3"; failed=1; fi
+}
+aurora_installer() { # MIB: a new table with the Root placeholder alone
+  root_uuid=$(cat /proc/sys/kernel/random/uuid)
+  uuids=()
+  for _ in "${names[@]}"; do uuids+=("$(cat /proc/sys/kernel/random/uuid)"); done
+  sfdisk -q "$disk" <<< "label: gpt
+start=$(( first_mib * mib )), size=$(( $1 * mib )), uuid=$root_uuid"
+  command mkfs.ext4 -q -F -U "$ROOT_UUID" -E "offset=$(( first_mib * 1048576 ))" "$disk" 2m
+}
+install() { eval "$change"; eval "$format"; }
+# What e2fsprogs finds in home.
+look() { read -r offset _ < <(home); debugfs "$@" "$disk?offset=$offset" 2> /dev/null; }
+login() { look -R 'cat login'; }
+check_home() { # WHAT LOGIN
+  local offset size
+  read -r offset size < <(home)
+  check "$1: its login" "$(login)" "$2"
+  check "$1: the file system fills the partition" \
+    "$(look -R stats | awk -F': *' '/^Block count/ {n = $2} /^Block size/ {print n * $2}')" "$size"
+}
+
+truncate -s 400M "$disk"
+for second in 300 200; do
+  rm -- "$disk"; truncate -s 400M "$disk"
+  aurora_installer 300
+  install
+  echo first > "$work/login"
+  look -w -R "write $work/login login" > /dev/null
+  install
+  check_home "an install that is resumed" first
+  aurora_installer "$second"
+  install
+  check_home "a new install with $second MiB after one with 300" ""
+done
+exit "$failed"

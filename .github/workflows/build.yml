@@ -42,6 +42,8 @@ jobs:
         run: tools/test-steam-bluetooth-default
       - name: No name for the speakers' PCM
         run: tools/test-speaker-pcm
+      - name: A new install's home
+        run: tools/test-home-format
       - name: The partitions' names in the initramfs
         # As root: Ubuntu lets no other user mount in a namespace of its own.
         run: sudo tools/test-partsets

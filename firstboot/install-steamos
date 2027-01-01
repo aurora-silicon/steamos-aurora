@@ -107,7 +107,9 @@ if [[ -n $old ]]; then
   exec {lock}< "$disk"
   flock "$lock"
   sfdisk -q --no-reread --no-tell-kernel --delete "$disk" "$number"
-  sfdisk -q --no-reread --no-tell-kernel --append "$disk" < "$layout"
+  # After a removal from macOS, an earlier install's home can still be at the
+  # same place. Without its signature the format below can't take it for ours.
+  sfdisk -q --no-reread --no-tell-kernel --wipe-partitions always --append "$disk" < "$layout"
   partx --delete --nr "$number" "$disk"
   partx --add "$disk" 2> /dev/null || :
   partx --update "$disk"
