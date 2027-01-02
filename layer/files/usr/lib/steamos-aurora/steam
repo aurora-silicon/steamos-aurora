@@ -69,6 +69,10 @@ fi
 # foveation for the headset (VK_LAYER_VALVE_rpo, VK_LAYER_VALVE_fdm_injection).
 export STEAM_LAUNCH_WRAPPER_RPO=0 STEAM_LAUNCH_WRAPPER_FDM=0
 
+# Valve's arm64 steamwebhelper.sh hard-codes `taskset 0x7c` for the Frame's
+# cores 2-6; prepend the wrapper so steamwebhelper can use every Mac core.
+export PATH=/usr/lib/steamos-aurora/bin${PATH:+:$PATH}
+
 mkdir -p ~/.local/share/Steam/logs
 cd "$root"
 # shellcheck disable=SC2086 # STEAM_EXTRA_ARGS is a word list, as in SteamOS's unit.

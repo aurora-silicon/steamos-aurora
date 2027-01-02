@@ -1,0 +1,102 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Checks layer/files/usr/lib/steamos-aurora/bin/taskset: drops Valve's
+hard-coded Steam Frame affinity mask (`taskset 0x7c .../steamwebhelper`) so
+Steam's UI keeps the caller's full CPU affinity, while forwarding every other
+taskset invocation unchanged to /usr/bin/taskset.
+usage: tools/test-steam-taskset"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+root = pathlib.Path(__file__).resolve().parent.parent
+libexec = root / 'layer/files/usr/lib/steamos-aurora'
+wrapper = libexec / 'bin/taskset'
+steam_script = (libexec / 'steam').read_text()
+
+assert os.access(wrapper, os.X_OK), f'{wrapper} must be executable'
+export_line = '\nexport PATH=/usr/lib/steamos-aurora/bin${PATH:+:$PATH}\n'
+assert export_line in steam_script, 'steam launcher must prepend /usr/lib/steamos-aurora/bin to PATH'
+assert steam_script.index(export_line) < steam_script.index('\nexec '), 'PATH export must precede exec'
+
+parent_affinity = sorted(os.sched_getaffinity(0))
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_path = pathlib.Path(tmp)
+    probe_body = (
+        f'#!{sys.executable}\n'
+        'import json, os, sys\n'
+        'print(json.dumps({"argv": sys.argv[1:], "affinity": sorted(os.sched_getaffinity(0))}))\n'
+    )
+    helper = tmp_path / 'steamrtarm64/steamwebhelper'
+    helper.parent.mkdir(parents=True)
+    helper.write_text(probe_body)
+    helper.chmod(0o755)
+
+    other = tmp_path / 'other-tool'
+    other.write_text(probe_body)
+    other.chmod(0o755)
+
+    # 1. Valve's Frame pin (`taskset 0x7c .../steamwebhelper ...`) is bypassed
+    #    with exact arguments and full caller affinity preserved.
+    res = subprocess.run(
+        [str(wrapper), '0x7c', str(helper), '--flag', 'value with spaces'],
+        capture_output=True, text=True, check=True,
+    )
+    got = json.loads(res.stdout)
+    assert got['argv'] == ['--flag', 'value with spaces'], got
+    assert got['affinity'] == parent_affinity, (got['affinity'], parent_affinity)
+
+    # 2. Basename invocation (`taskset 0x7c steamwebhelper ...`) also bypasses.
+    env = dict(os.environ, PATH=f'{helper.parent}:{os.environ["PATH"]}')
+    res = subprocess.run(
+        [str(wrapper), '0x7c', 'steamwebhelper', '--bare'],
+        capture_output=True, text=True, env=env, check=True,
+    )
+    got = json.loads(res.stdout)
+    assert got['argv'] == ['--bare'], got
+    assert got['affinity'] == parent_affinity, (got['affinity'], parent_affinity)
+
+    # 3. Unrelated `taskset 0x7c` target still forwards to /usr/bin/taskset.
+    single_cpu = parent_affinity[0]
+    single_mask = hex(1 << single_cpu)
+    res = subprocess.run(
+        [str(wrapper), single_mask, str(other), 'arg'],
+        capture_output=True, text=True, check=True,
+    )
+    got = json.loads(res.stdout)
+    assert got['argv'] == ['arg'], got
+    assert got['affinity'] == [single_cpu], (got['affinity'], [single_cpu])
+
+    # 4. Different affinity mask on steamwebhelper itself is honored verbatim.
+    res = subprocess.run(
+        [str(wrapper), single_mask, str(helper), '--pinned'],
+        capture_output=True, text=True, check=True,
+    )
+    got = json.loads(res.stdout)
+    assert got['argv'] == ['--pinned'], got
+    assert got['affinity'] == [single_cpu], (got['affinity'], [single_cpu])
+
+    # 5. Query mode (`taskset -p <pid>`) forwards to /usr/bin/taskset.
+    res = subprocess.run(
+        [str(wrapper), '-p', str(os.getpid())],
+        capture_output=True, text=True, check=True,
+    )
+    assert 'affinity mask' in res.stdout, res.stdout
+
+    # 6. 0x7c on an unrelated binary forwards to /usr/bin/taskset (when any of
+    #    cores 2..6 are online in parent_affinity).
+    mask_7c_cpus = [c for c in range(2, 7) if c in parent_affinity]
+    if mask_7c_cpus:
+        res = subprocess.run(
+            [str(wrapper), '0x7c', str(other), '--kept'],
+            capture_output=True, text=True, check=True,
+        )
+        got = json.loads(res.stdout)
+        assert got['argv'] == ['--kept'], got
+        assert got['affinity'] == mask_7c_cpus, (got['affinity'], mask_7c_cpus)
+
+print('steam-taskset: ok')
