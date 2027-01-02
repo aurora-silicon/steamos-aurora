@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Valve's arm64 steamwebhelper.sh runs `taskset 0x7c .../steamwebhelper` to
+# pin Steam's UI to the Steam Frame's cores 2-6. On Apple Silicon Macs those
+# cores are mostly or entirely efficiency cores (for example cores 1-6 on M6
+# and cores 0-5 on 10-core M4); let the kernel scheduler place steamwebhelper
+# on every core while forwarding every other taskset call unchanged.
+set -euo pipefail
+
+if [[ $# -ge 2 && $1 == 0x7c && ($2 == steamwebhelper || $2 == */steamwebhelper) ]]; then
+  shift
+  exec "$@"
+fi
+exec /usr/bin/taskset "$@"
